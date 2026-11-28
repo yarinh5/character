@@ -33,9 +33,9 @@ The [Definition of Done](../definition-of-done.md) separates engineering complet
 | AC26      | Local synthetic account deletion, Auth, and Finalize pass on M206                                      |
 | AC27      | Local DB, UI, and notifications pass                                                                   |
 | AC28      | Local DB and analytics pass                                                                            |
-| AC29      | Local historical migration pass through M205                                                           |
-| AC30      | Local integrated technical gates passed on M205                                                        |
-| AC31      | Prior browser scope passed. M206 handoff failed; database regression passes with the fix.              |
+| AC29      | Local historical migration pass through M205; scoped forward upgrade from M206 to M207 passed          |
+| AC30      | Integrated technical gates passed on M205; targeted database regression passed for M207                |
+| AC31      | Four-role browser handoff and Realtime passed on M207; prior journey evidence retains its scope        |
 | AC32      | Local synthetic database and media restore, nonempty Replay, and signed Release pass on an M206 target |
 | AC33      | Local legacy HTTP pass on M199 and legacy DB continuity on M205                                        |
 | AC34      | Local synthetic conversation and scoped media deletion and Finalize pass on M205                       |
@@ -43,7 +43,8 @@ The [Definition of Done](../definition-of-done.md) separates engineering complet
 ### Latest local verification
 
 - The M206 financial-retention evaluator recognizes an expressly approved rule pinned to a request. Unknown, unapproved, unsupported, or expired rules and active holds remain blocking. The default policy was not approved or changed. The focused PostgreSQL suites passed 107 assertions.
-- On M206, both DB passes ran all 1,811 assertions, and the exact local build passed cold startup and restart. The integrated browser journey exposed a server-side handoff failure when the wall clock moved behind the active cycle start. The forward fix preserves authorization and the order of live cycle and message timestamps. Six affected suites passed 422 assertions in rollback-only database verification. A browser run on the corrected revision is still required.
+- On M206, both DB passes ran all 1,811 assertions, and the exact local build passed cold startup and restart. The browser journey exposed a server-side handoff failure when the wall clock moved behind the active cycle start. The forward fix preserves authorization and orders live cycle and message timestamps. Six affected SQL suites passed 422 assertions before the corrected migration was installed.
+- On the exact corrected revision `38f3e14cbe00d0bc2a59ac893dc434d66c14cc69`, the isolated forward upgrade installed only M207. A Client, two Operators and an Admin stayed in the same browser documents through handoff. The former owner became read-only and the server rejected the stale token. Four messages produced 12 single Realtime deliveries, an audited transfer, the expected credit balance and two score entries. This run was limited to the affected path; it was not a complete Product run.
 - A local recovery rehearsal restored PostgreSQL and separately rehydrated exact archived media through the Storage API. It replayed one pending deletion, matched the source receipt, and reopened access only after current-version Admin approval and a separate signed release. The replayed media stayed absent; control records and shared media were preserved.
 - These results are tied to the scopes and migration baselines above. A new complete Product run was not performed on M206. Neither this ledger nor green CI is a declaration of `PRODUCT ACCEPTED`.
 
