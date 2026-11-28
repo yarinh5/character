@@ -65,7 +65,7 @@ VALUES (
   'client', '00000000-0000-4000-8000-0000000d0101', 'pending request for atomic claim', clock_timestamp()
 );
 
-SELECT plan(19);
+SELECT plan(26);
 SELECT ok(NOT has_function_privilege('anon', 'public.send_operator_message(uuid, text, uuid, uuid)', 'execute'),
   'Anonymous sessions cannot use keyed sends');
 SELECT ok(NOT has_table_privilege('authenticated', 'private.operator_text_send_receipts', 'SELECT'),
@@ -139,7 +139,13 @@ RESET ROLE;
 SELECT is((SELECT count(*) FROM public.conversation_handling_cycles WHERE conversation_id = '00000000-0000-4000-8000-0000000d3102'),
   1::bigint, 'Replay creates no additional handling cycle');
 
-UPDATE public.conversation_handling_cycles SET ended_at = clock_timestamp(), end_reason = 'released' WHERE id = '00000000-0000-4000-8000-0000000d6101';
+SET LOCAL ROLE authenticated;
+SET LOCAL request.jwt.claims = '{"role":"authenticated","sub":"00000000-0000-4000-8000-0000000d0104"}';
+INSERT INTO operator_retry_response VALUES ('transfer', public.admin_reassign_conversation(
+  '00000000-0000-4000-8000-0000000d3101', '00000000-0000-4000-8000-0000000d1103', 'Synthetic clock regression handoff'
+));
+RESET ROLE;
+
 SET LOCAL ROLE authenticated;
 SET LOCAL request.jwt.claims = '{"role":"authenticated","sub":"00000000-0000-4000-8000-0000000d0102"}';
 SELECT throws_ok(
@@ -149,6 +155,81 @@ SELECT throws_ok(
 RESET ROLE;
 SELECT is((SELECT count(*) FROM private.operator_text_send_receipts WHERE request_id IN ('00000000-0000-4000-8000-0000000d9101', '00000000-0000-4000-8000-0000000d9102')),
   2::bigint, 'Only the two original sends created receipts');
+
+-- Model a backward clock step after handoff without changing the host clock.
+UPDATE public.conversation_handling_cycles
+SET started_at = clock_timestamp() + interval '60 seconds'
+WHERE id = (SELECT (response->>'cycle_id')::uuid FROM operator_retry_response WHERE attempt = 'transfer');
+
+SET LOCAL ROLE authenticated;
+SET LOCAL request.jwt.claims = '{"role":"authenticated","sub":"00000000-0000-4000-8000-0000000d0102"}';
+SELECT throws_ok(
+  $$SELECT public.send_operator_message('00000000-0000-4000-8000-0000000d3101', 'Former worker denied',
+    (SELECT (response->>'cycle_id')::uuid FROM operator_retry_response WHERE attempt = 'transfer'),
+    '00000000-0000-4000-8000-0000000d9103')$$,
+  'P0001', 'conversation_not_responsible_operator', 'A backwards clock does not allow the former worker to send'
+);
+SET LOCAL request.jwt.claims = '{"role":"authenticated","sub":"00000000-0000-4000-8000-0000000d0103"}';
+SELECT lives_ok(
+  $$INSERT INTO operator_retry_response VALUES ('after-transfer', public.send_operator_message(
+    '00000000-0000-4000-8000-0000000d3101', 'New owner after a backwards clock step',
+    (SELECT (response->>'cycle_id')::uuid FROM operator_retry_response WHERE attempt = 'transfer'),
+    '00000000-0000-4000-8000-0000000d9104'))$$,
+  'The new owner can send after handoff even when the wall clock is behind the cycle'
+);
+RESET ROLE;
+SELECT ok(EXISTS (
+  SELECT 1 FROM private.operator_text_send_receipts receipt
+  JOIN private.handling_send_authority_evidence evidence ON evidence.message_id = receipt.message_id
+  JOIN public.messages message ON message.id = evidence.message_id
+  JOIN public.conversation_handling_cycles cycle ON cycle.id = evidence.handling_cycle_id
+  WHERE receipt.request_id = '00000000-0000-4000-8000-0000000d9104'
+    AND cycle.id = (SELECT (response->>'cycle_id')::uuid FROM operator_retry_response WHERE attempt = 'transfer')
+    AND cycle.started_at > clock_timestamp()
+    AND message.created_at = cycle.started_at
+    AND message.handling_cycle_id = cycle.id
+    AND message.handling_effect = 'staff_response'
+    AND evidence.operator_id = '00000000-0000-4000-8000-0000000d1103'
+), 'The stored business timestamp and authority evidence agree with the new cycle');
+SELECT is((SELECT count(*) FROM public.messages
+  WHERE conversation_id = '00000000-0000-4000-8000-0000000d3101'
+    AND content IN ('Former worker denied', 'New owner after a backwards clock step')
+), 1::bigint, 'Only the authorized send is stored');
+
+SET LOCAL ROLE authenticated;
+SET LOCAL request.jwt.claims = '{"role":"authenticated","sub":"00000000-0000-4000-8000-0000000d0104"}';
+INSERT INTO operator_retry_response VALUES ('transfer-back', public.admin_reassign_conversation(
+  '00000000-0000-4000-8000-0000000d3101', '00000000-0000-4000-8000-0000000d1102', 'Synthetic second handoff during clock regression'
+));
+RESET ROLE;
+SELECT ok(EXISTS (
+  SELECT 1 FROM private.operator_text_send_receipts receipt
+  JOIN private.handling_send_authority_evidence evidence ON evidence.message_id = receipt.message_id
+  JOIN public.messages message ON message.id = evidence.message_id
+  JOIN public.conversation_handling_cycles cycle ON cycle.id = evidence.handling_cycle_id
+  WHERE receipt.request_id = '00000000-0000-4000-8000-0000000d9104'
+    AND cycle.started_at > clock_timestamp()
+    AND cycle.end_reason = 'reassigned'
+    AND message.created_at BETWEEN cycle.started_at AND cycle.ended_at
+), 'A second handoff keeps the committed send inside its closed cycle, even while the clock is behind');
+SELECT ok(EXISTS (
+  SELECT 1 FROM public.conversation_handling_cycles previous
+  JOIN public.conversation_handling_cycles successor ON successor.conversation_id = previous.conversation_id
+  WHERE previous.id = (SELECT (response->>'cycle_id')::uuid FROM operator_retry_response WHERE attempt = 'transfer')
+    AND successor.id = (SELECT (response->>'cycle_id')::uuid FROM operator_retry_response WHERE attempt = 'transfer-back')
+    AND successor.started_at > previous.ended_at
+), 'The successor starts after the preserved end of the previous cycle');
+SET LOCAL ROLE authenticated;
+SET LOCAL request.jwt.claims = '{"role":"authenticated","sub":"00000000-0000-4000-8000-0000000d0102"}';
+SELECT lives_ok(
+  $$INSERT INTO operator_retry_response VALUES ('after-transfer-back', public.send_operator_message(
+    '00000000-0000-4000-8000-0000000d3101', 'Returned owner during a backwards clock step',
+    (SELECT (response->>'cycle_id')::uuid FROM operator_retry_response WHERE attempt = 'transfer-back'),
+    '00000000-0000-4000-8000-0000000d9105'))$$,
+  'The returned owner can send using the new cycle while the clock is behind'
+);
+RESET ROLE;
+
 SET LOCAL ROLE service_role;
 SET LOCAL request.jwt.claims = '{"role":"service_role"}';
 SELECT results_eq(

@@ -221,6 +221,7 @@ VALUES
   ('private.return_stale_work_items_to_new()', 'delegated_writer', 'only calls the barrier-protected overload with a null fresh operator'),
   ('private.return_stale_work_items_to_new(uuid)', 'relevant_writer', 'locks conversations and releases stale ownership'),
   ('private.finish_handling_cycle(uuid, uuid, text, timestamptz, uuid)', 'relevant_writer', 'ends a cycle and updates the conversation and work item'),
+  ('private.preserve_handling_cycle_time()', 'relevant_writer', 'orders live cycle intervals and preserves committed staff responses when closing'),
   ('private.allocate_new_conversations(integer, uuid)', 'relevant_writer', 'claims pending work and creates its active cycle'),
   ('public.run_handling_allocation(integer)', 'delegated_writer', 'checks admin then delegates both stale release and allocation'),
   ('private.close_handling_cycle_on_staff_message()', 'relevant_writer', 'message trigger closes active cycles'),
