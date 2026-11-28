@@ -131,7 +131,7 @@ SET
   lifetime_earned = EXCLUDED.lifetime_earned,
   lifetime_spent = EXCLUDED.lifetime_spent;
 
-SELECT plan(17);
+SELECT plan(19);
 
 SET LOCAL ROLE authenticated;
 SET LOCAL "request.jwt.claim.role" = 'authenticated';
@@ -265,6 +265,35 @@ SELECT ok(
   ),
   'Sticker payout is linked to the message with the correct Operator, type, and signed amount'
 );
+
+-- Model a clock step backwards after the Operator's cycle was opened.
+UPDATE public.conversations SET assigned_operator_id = '00000000-0000-4000-8000-000000002401'
+WHERE id = '00000000-0000-4000-8000-000000004401';
+UPDATE public.conversation_handling_cycles SET started_at = clock_timestamp() + interval '60 seconds'
+WHERE id = '00000000-0000-4000-8000-000000006601';
+
+SET LOCAL ROLE authenticated;
+SET LOCAL "request.jwt.claim.sub" = '00000000-0000-4000-8000-000000000401';
+SELECT lives_ok(
+  $$SELECT public.send_operator_sticker_message('00000000-0000-4000-8000-000000004401',
+    '00000000-0000-4000-8000-000000008801', '00000000-0000-4000-8000-000000009903',
+    '00000000-0000-4000-8000-000000006601')$$,
+  'The authorized Operator can send a Sticker while the wall clock is behind the active cycle'
+);
+RESET ROLE;
+SELECT ok(EXISTS (
+  SELECT 1 FROM private.sticker_send_attempts attempt
+  JOIN public.messages message ON message.id = attempt.message_id
+  JOIN private.handling_send_authority_evidence evidence ON evidence.message_id = message.id
+  JOIN public.conversation_handling_cycles cycle ON cycle.id = evidence.handling_cycle_id
+  WHERE attempt.actor_user_id = '00000000-0000-4000-8000-000000000401'
+    AND attempt.idempotency_key = '00000000-0000-4000-8000-000000009903'
+    AND cycle.id = '00000000-0000-4000-8000-000000006601'
+    AND cycle.started_at > clock_timestamp()
+    AND message.created_at = cycle.started_at
+    AND message.handling_cycle_id = cycle.id
+    AND message.handling_effect = 'staff_response'
+), 'The saved Operator Sticker is classified inside its authorized cycle');
 
 SELECT * FROM finish();
 ROLLBACK;
