@@ -1267,6 +1267,13 @@ DELETE FROM private.gift_reward_events WHERE purchase_id IN (
     tracked.messages.push(ownerSendResult.message.id);
     tracked.attachments.push(ownerSendResult.attachment.id);
 
+    const sentAttachment = {
+      kind: "message_attachment",
+      attachment_id: ownerSendResult.attachment.id,
+    };
+    await expectSignedMedia(await invokeMediaView(owner, sentAttachment), 60);
+    await expectUnavailable(await invokeMediaView(otherClient, sentAttachment));
+
     await insertRow(service, "messages", {
       id: ids.permanentMessage,
       conversation_id: ids.conversation,

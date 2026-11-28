@@ -15,6 +15,8 @@ VALUES ('00000000-0000-4000-8000-000000340104', '00000000-0000-4000-8000-0000003
 INSERT INTO public.characters (id, name) VALUES
   ('00000000-0000-4000-8000-000000340105', 'AC34 shared character'),
   ('00000000-0000-4000-8000-000000340109', 'AC34 unrelated character');
+INSERT INTO public.character_operator_assignments (character_id, operator_id)
+VALUES ('00000000-0000-4000-8000-000000340105', '00000000-0000-4000-8000-000000340104');
 INSERT INTO public.conversations (id, client_id, character_id, status) VALUES
   ('00000000-0000-4000-8000-000000340106', '00000000-0000-4000-8000-000000340102', '00000000-0000-4000-8000-000000340105', 'open'),
   ('00000000-0000-4000-8000-000000340107', '00000000-0000-4000-8000-000000340102', '00000000-0000-4000-8000-000000340109', 'open');
@@ -83,11 +85,35 @@ VALUES ('00000000-0000-4000-8000-000000340102', '00000000-0000-4000-8000-0000003
 SET LOCAL ROLE authenticated;
 SET LOCAL "request.jwt.claim.role" = 'authenticated';
 SET LOCAL "request.jwt.claim.sub" = '00000000-0000-4000-8000-000000340101';
+SELECT set_config('ac34.cycle', public.admin_reassign_conversation(
+  '00000000-0000-4000-8000-000000340106', '00000000-0000-4000-8000-000000340104', 'AC34 synthetic assignment'
+) ->> 'cycle_id', true);
+RESET ROLE;
+
+-- Simulate a clock step backwards after the cycle was opened.
+UPDATE public.conversation_handling_cycles
+SET started_at = clock_timestamp() + interval '60 seconds'
+WHERE id = current_setting('ac34.cycle')::uuid;
+SELECT ok(EXISTS (
+  SELECT FROM public.conversation_handling_cycles
+  WHERE id = current_setting('ac34.cycle')::uuid
+    AND started_at > clock_timestamp()
+    AND ended_at IS NULL
+), 'Synthetic deletion starts with an active cycle ahead of the wall clock');
+
+SET LOCAL ROLE authenticated;
 SELECT set_config('ac34.request', (SELECT id::text FROM public.request_conversation_deletion(
   '00000000-0000-4000-8000-000000340106', 'AC34 synthetic deletion', '00000000-0000-4000-8000-000000340601', true)), true);
 RESET ROLE;
 SELECT is((SELECT status FROM public.conversation_deletion_requests WHERE id = current_setting('ac34.request')::uuid), 'access_blocked', 'Request blocks access before destructive execution');
 SELECT is((SELECT count(*) FROM private.conversation_deletion_steps WHERE request_id = current_setting('ac34.request')::uuid), 3::bigint, 'Request creates the three workflow steps');
+SELECT ok(EXISTS (
+  SELECT FROM public.conversation_handling_cycles
+  WHERE id = current_setting('ac34.cycle')::uuid
+    AND end_reason = 'closed'
+    AND started_at > clock_timestamp()
+    AND ended_at >= started_at
+), 'Deletion closes the active cycle without invalidating its interval');
 
 UPDATE public.system_settings SET value = 'true'::jsonb WHERE key = 'conversation_deletion_irreversible_enabled';
 SET LOCAL ROLE service_role;
