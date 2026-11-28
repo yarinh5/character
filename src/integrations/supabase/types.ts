@@ -3472,7 +3472,7 @@ export type Database = {
         Returns: string;
       };
       admin_adjust_client_credits: {
-        Args: { _amount: number; _reason: string; _user_id: string };
+        Args: { _amount: number; _idempotency_key: string; _reason: string; _user_id: string };
         Returns: Json;
       };
       admin_list_clients_page: {
@@ -4652,7 +4652,7 @@ export type Database = {
         Returns: Json;
       };
       send_client_message: {
-        Args: { _content: string; _conversation_id: string };
+        Args: { _content: string; _conversation_id: string; _idempotency_key?: string };
         Returns: Json;
       };
       send_client_sticker_message: {
@@ -4718,6 +4718,15 @@ export type Database = {
               _content: string;
               _conversation_id: string;
               _expected_cycle_id: string;
+            };
+            Returns: Json;
+          }
+        | {
+            Args: {
+              _content: string;
+              _conversation_id: string;
+              _expected_cycle_id: string;
+              _idempotency_key: string;
             };
             Returns: Json;
           };
@@ -4793,6 +4802,25 @@ export type Database = {
       };
       start_or_get_conversation: {
         Args: { _character_id: string };
+        Returns: string;
+      };
+      submit_client_conversation_report: {
+        Args: {
+          _conversation_id: string;
+          _details: string | null;
+          _reason: string;
+          _request_id: string;
+        };
+        Returns: string;
+      };
+      submit_operator_chat_report: {
+        Args: {
+          _client_id: string;
+          _conversation_id: string;
+          _notes: string | null;
+          _reason: string;
+          _request_id: string;
+        };
         Returns: string;
       };
       touch_active_conversation: {

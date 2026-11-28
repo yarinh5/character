@@ -147,10 +147,12 @@ export function OperatorChatPage() {
   const { conversationId } = Route.useParams();
   const { user } = useAuth();
   const { operator, isAdmin } = useOperator();
+  const operatorId = operator?.id;
   const navigate = useNavigate();
   const readAccess = useConversationReadAccess(conversationId);
   const readAllowed = readAccess.state === "allowed";
   const suspendReadAccess = readAccess.suspend;
+  const draftScopeRef = useRef({ conversationId, userId: user?.id });
   const readScopeRef = useRef({
     conversationId,
     userId: user?.id,
@@ -211,6 +213,12 @@ export function OperatorChatPage() {
   const [clientActionNotes, setClientActionNotes] = useState("");
   const [clientActionBusy, setClientActionBusy] = useState(false);
   const clientActionOpener = useRef<HTMLButtonElement | null>(null);
+  const reportScope = JSON.stringify([conversationId, user?.id, operatorId]);
+  const reportScopeRef = useRef(reportScope);
+  reportScopeRef.current = reportScope;
+  const reportDialogScope = useRef<string | null>(null);
+  const pendingReport = useRef<{ scope: string; payload: string; id: string } | null>(null);
+  const reportInFlight = useRef<typeof pendingReport.current>(null);
   const [, setLockClock] = useState(0);
   const [loading, setLoading] = useState(true);
   const [loadingOlderMessages, setLoadingOlderMessages] = useState(false);
@@ -221,7 +229,8 @@ export function OperatorChatPage() {
   const initialScrollDoneRef = useRef(false);
   const shouldStickToBottomRef = useRef(true);
   const loadingOlderRef = useRef(false);
-  const activeTextRequestRef = useRef<number | null>(null);
+  const activeTextRequestRef = useRef<{ dispatchedContent: string | null } | null>(null);
+  const pendingText = useRef<{ content: string; key: string } | null>(null);
   const attachmentIds = useMemo(
     () =>
       [
@@ -255,7 +264,12 @@ export function OperatorChatPage() {
   });
 
   useEffect(() => {
-    if (readAllowed) return;
+    const scopeChanged =
+      draftScopeRef.current.conversationId !== conversationId ||
+      draftScopeRef.current.userId !== user?.id;
+    draftScopeRef.current = { conversationId, userId: user?.id };
+    if (readAllowed && !scopeChanged) return;
+    const unconfirmedContent = activeTextRequestRef.current?.dispatchedContent ?? null;
     invalidateSendScope();
     activeTextRequestRef.current = null;
     setSending(false);
@@ -270,16 +284,53 @@ export function OperatorChatPage() {
     setNotes([]);
     setCustomerInfoEntries([]);
     setConversationLock(null);
-    setInput("");
+    if (scopeChanged || readAccess.state === "denied") {
+      pendingText.current = null;
+      setInput("");
+    } else if (unconfirmedContent !== null) {
+      if (pendingText.current?.content === unconfirmedContent) pendingText.current = null;
+      setInput((latest) => (latest.trim() === unconfirmedContent ? "" : latest));
+    }
     setNoteInput("");
     setCustomerInfoInput("");
     setLoading(true);
-  }, [invalidateSendScope, readAccess.generation, readAllowed]);
+  }, [
+    conversationId,
+    invalidateSendScope,
+    readAccess.generation,
+    readAccess.state,
+    readAllowed,
+    user?.id,
+  ]);
 
   useEffect(() => {
     activeTextRequestRef.current = null;
     setSending(false);
   }, [sendScope.generation]);
+
+  useEffect(
+    () => () => {
+      reportInFlight.current = null;
+    },
+    [],
+  );
+
+  useEffect(() => {
+    const denied = readAccess.state === "denied";
+    if (denied || pendingReport.current?.scope !== reportScope) pendingReport.current = null;
+    if (
+      reportDialogScope.current === null ||
+      (!denied && reportDialogScope.current === reportScope)
+    ) {
+      return;
+    }
+    reportDialogScope.current = null;
+    reportInFlight.current = null;
+    setClientAction(null);
+    setClientActionBusy(false);
+    setClientActionReason("");
+    setClientActionNotes("");
+  }, [reportScope, readAccess.state]);
 
   const refreshClientBlockStatus = useCallback(
     async (clientId: string) => {
@@ -392,7 +443,7 @@ export function OperatorChatPage() {
         return;
       }
       if (!isAdmin) {
-        if (!operator) {
+        if (!operatorId) {
           setForbidden(true);
           setLoading(false);
           return;
@@ -400,7 +451,7 @@ export function OperatorChatPage() {
         const { data: assignment } = await supabase
           .from("character_operator_assignments")
           .select("id")
-          .eq("operator_id", operator.id)
+          .eq("operator_id", operatorId)
           .eq("character_id", c.character_id)
           .maybeSingle();
         if (!assignment) {
@@ -521,7 +572,7 @@ export function OperatorChatPage() {
     };
   }, [
     conversationId,
-    operator,
+    operatorId,
     isAdmin,
     readAccess.generation,
     readAllowed,
@@ -833,50 +884,100 @@ export function OperatorChatPage() {
   };
 
   const openClientAction = (action: "block" | "report", opener: HTMLButtonElement) => {
+    reportDialogScope.current = action === "report" ? reportScope : null;
     clientActionOpener.current = opener;
     setClientAction(action);
   };
 
   const closeClientAction = () => {
-    if (clientActionBusy) return;
+    if (clientActionBusy || reportInFlight.current) return;
+    reportDialogScope.current = null;
     setClientAction(null);
     setClientActionReason("");
     setClientActionNotes("");
   };
 
   const submitClientAction = async () => {
-    if (!conv || !clientAction) return;
+    if (!conv || !clientAction || clientActionBusy || reportInFlight.current) return;
     const reason = clientActionReason.trim();
     if (reason.length < 3) {
       toast.error("נא להזין סיבה של לפחות 3 תווים");
       return;
     }
 
-    setClientActionBusy(true);
-    const { error } = await supabase.rpc(
-      clientAction === "block" ? "block_client_for_operator" : "report_client_as_operator",
-      {
-        _client_id: conv.client_id,
-        _conversation_id: conversationId,
-        _reason: reason,
-        _notes: clientActionNotes.trim() || undefined,
-        _source: "chat",
-      },
-    );
-    setClientActionBusy(false);
-
-    if (error) {
-      toast.error(clientAction === "block" ? "חסימת הלקוח נכשלה" : "דיווח הלקוח נכשל");
+    const notes = clientActionNotes.trim() || null;
+    if (clientAction === "report") {
+      if (
+        !user ||
+        !operator ||
+        !readAllowed ||
+        conv.id !== conversationId ||
+        reportDialogScope.current !== reportScope
+      )
+        return;
+      const payload = JSON.stringify([conv.client_id, reason, notes]);
+      const request =
+        pendingReport.current?.scope === reportScope && pendingReport.current.payload === payload
+          ? pendingReport.current
+          : { scope: reportScope, payload, id: crypto.randomUUID() };
+      pendingReport.current = request;
+      reportInFlight.current = request;
+      const stillCurrent = () =>
+        reportInFlight.current === request &&
+        reportDialogScope.current === reportScope &&
+        reportScopeRef.current === reportScope;
+      setClientActionBusy(true);
+      const unconfirmed = "לא התקבל אישור לדיווח. אפשר לנסות שוב בלי לערוך את הדיווח.";
+      try {
+        const { data, error, status } = await supabase.rpc("submit_operator_chat_report", {
+          _client_id: conv.client_id,
+          _conversation_id: conversationId,
+          _reason: reason,
+          _notes: notes,
+          _request_id: request.id,
+        });
+        if (!stillCurrent()) return;
+        if (error || data !== request.id) {
+          toast.error(
+            !error || status === 0 || status === 408 || status >= 500
+              ? unconfirmed
+              : "דיווח הלקוח נכשל",
+          );
+          return;
+        }
+        pendingReport.current = null;
+        toast.success("הדיווח נשלח לאדמין");
+      } catch {
+        if (stillCurrent()) toast.error(unconfirmed);
+        return;
+      } finally {
+        if (reportInFlight.current === request) {
+          reportInFlight.current = null;
+          setClientActionBusy(false);
+        }
+      }
+      closeClientAction();
       return;
     }
 
-    if (clientAction === "block") {
-      setClientBlocked(true);
-      await newQueue.refetch();
-      toast.success("הלקוח נחסם עבורך בלבד");
-    } else {
-      toast.success("הדיווח נשלח לאדמין");
+    setClientActionBusy(true);
+    const { error } = await supabase.rpc("block_client_for_operator", {
+      _client_id: conv.client_id,
+      _conversation_id: conversationId,
+      _reason: reason,
+      _notes: notes ?? undefined,
+      _source: "chat",
+    });
+    setClientActionBusy(false);
+
+    if (error) {
+      toast.error("חסימת הלקוח נכשלה");
+      return;
     }
+
+    setClientBlocked(true);
+    await newQueue.refetch();
+    toast.success("הלקוח נחסם עבורך בלבד");
     closeClientAction();
   };
 
@@ -917,11 +1018,18 @@ export function OperatorChatPage() {
       toast.error("הודעה ארוכה מדי");
       return;
     }
+    const pending =
+      pendingText.current?.content === content
+        ? pendingText.current
+        : { content, key: crypto.randomUUID() };
+    pendingText.current = pending;
+    const unconfirmed = "לא התקבל אישור לשליחה. אפשר לנסות שוב בלי לערוך את הטיוטה.";
     const request = sendScope.beginRequest();
-    activeTextRequestRef.current = request.requestId;
+    const submission: { dispatchedContent: string | null } = { dispatchedContent: null };
+    activeTextRequestRef.current = submission;
     setSending(true);
     const current = () =>
-      activeTextRequestRef.current === request.requestId &&
+      activeTextRequestRef.current === submission &&
       readScopeRef.current === access &&
       sendScope.isCurrent(request);
     try {
@@ -942,10 +1050,12 @@ export function OperatorChatPage() {
       if (!current()) return;
       const ticket = { ...request, expectedCycleId };
       stopTyping();
-      const { data, error } = await supabase.rpc("send_operator_message", {
+      submission.dispatchedContent = content;
+      const { data, error, status } = await supabase.rpc("send_operator_message", {
         _conversation_id: ticket.conversationId,
         _content: content,
         _expected_cycle_id: ticket.expectedCycleId,
+        _idempotency_key: pending.key,
       });
       if (!current()) return;
       if (error) {
@@ -957,12 +1067,16 @@ export function OperatorChatPage() {
           toast.error("השיחה נעולה לעובד אחר");
           return;
         }
-        toast.error("שליחה נכשלה");
+        toast.error(status === 0 || status === 408 || status >= 500 ? unconfirmed : "שליחה נכשלה");
         return;
       }
       const result = data as { message?: Msg; cycle_id?: unknown } | null;
-      if (!result) return;
+      if (!result) {
+        toast.error(unconfirmed);
+        return;
+      }
       applySuccessfulSendCycle(ticket, result, () => {
+        if (pendingText.current === pending) pendingText.current = null;
         if (result.message) {
           const message = {
             ...result.message,
@@ -974,9 +1088,9 @@ export function OperatorChatPage() {
         setInput((latest) => (latest === draft ? "" : latest));
       });
     } catch {
-      if (current()) toast.error("שליחה נכשלה");
+      if (current()) toast.error(unconfirmed);
     } finally {
-      if (activeTextRequestRef.current === request.requestId) {
+      if (activeTextRequestRef.current === submission) {
         activeTextRequestRef.current = null;
         setSending(false);
       }
@@ -1164,7 +1278,7 @@ export function OperatorChatPage() {
   );
 
   return (
-    <div className="flex flex-col h-[100dvh] bg-background" dir="rtl">
+    <div className="flex h-full min-h-0 flex-col bg-background" dir="rtl">
       {/* Header */}
       <header className="h-16 px-4 flex items-center gap-3 border-b border-border bg-card shrink-0">
         <Button
@@ -1499,6 +1613,9 @@ export function OperatorChatPage() {
                     value={input}
                     onFocus={handleComposerActivity}
                     onChange={(e) => {
+                      if (e.target.value.trim() !== pendingText.current?.content) {
+                        pendingText.current = null;
+                      }
                       setInput(e.target.value);
                       if (e.target.value.trim()) {
                         handleComposerActivity();

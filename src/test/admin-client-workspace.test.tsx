@@ -1,6 +1,7 @@
 import type { ComponentType, ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.stubGlobal(
@@ -107,6 +108,69 @@ const archived = {
   display_name: "לקוח ארכיון",
   deleted_at: "2026-10-30T00:00:00Z",
 };
+
+it("resubmits the same credit intent after dismissing and reopening an unconfirmed dialog", async () => {
+  io.credits.mockRejectedValueOnce(new Error("connection lost")).mockResolvedValueOnce({});
+  mount();
+  await screen.findByText(clientA.display_name);
+  function fillAndSubmit() {
+    fireEvent.click(screen.getAllByTitle("ניהול קרדיטים")[0]);
+    const dialog = within(screen.getByRole("dialog"));
+    fireEvent.change(dialog.getByLabelText("כמות"), { target: { value: "7" } });
+    fireEvent.change(dialog.getByLabelText("Reason"), { target: { value: "Adjustment" } });
+    fireEvent.click(dialog.getByRole("button", { name: "בצע פעולה" }));
+  }
+  fillAndSubmit();
+  await waitFor(() => expect(io.error).toHaveBeenCalledTimes(1));
+  expect(io.success).not.toHaveBeenCalled();
+  const first = io.credits.mock.calls[0];
+  expect(first).toEqual([
+    {
+      data: {
+        user_id: clientA.user_id,
+        amount: 7,
+        reason: "Adjustment",
+        idempotency_key: expect.any(String),
+      },
+    },
+  ]);
+  fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "ביטול" }));
+  fillAndSubmit();
+  await waitFor(() => expect(io.success).toHaveBeenCalledTimes(1));
+  expect(io.credits.mock.calls[1]).toEqual(first);
+});
+
+it.each(["Escape", "successful submit"])(
+  "restores focus to the actual credit opener after %s",
+  async (dismissal) => {
+    const user = userEvent.setup();
+    mount();
+    await screen.findByText(clientA.display_name);
+    const rows = screen.getAllByTitle("ניהול קרדיטים");
+    const opener = rows[0];
+    opener.focus();
+    await user.keyboard("{Enter}");
+    const dialog = await screen.findByRole("dialog", { name: "ניהול קרדיטים" });
+    expect(dialog).toContainElement(document.activeElement as HTMLElement);
+
+    if (dismissal === "Escape") {
+      await user.keyboard("{Escape}");
+      expect(io.credits).not.toHaveBeenCalled();
+    } else {
+      const controls = within(dialog);
+      fireEvent.change(controls.getByLabelText("כמות"), { target: { value: "7" } });
+      fireEvent.change(controls.getByLabelText("Reason"), { target: { value: "Adjustment" } });
+      controls.getByRole("button", { name: "בצע פעולה" }).focus();
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(io.credits).toHaveBeenCalledTimes(1));
+    }
+
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(opener).toHaveFocus();
+    });
+  },
+);
 
 function makeDetails(profile: typeof clientA | null = clientA) {
   return {

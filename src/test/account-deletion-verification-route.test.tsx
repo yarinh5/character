@@ -59,7 +59,33 @@ describe("account deletion verification route", () => {
     io.invoke.mockResolvedValue({ data: { status: "cancellation_window" }, error: null });
     render(<VerifyAccountDeletionPage />);
     fireEvent.click(screen.getByRole("button", { name: "אשר את בקשת המחיקה" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("האימות נכשל");
+    expect(await screen.findByRole("alert")).toHaveTextContent("לא התקבל אישור");
     expect(io.signOut).not.toHaveBeenCalled();
+    expect(io.navigate).not.toHaveBeenCalled();
+  });
+
+  it("lets the owner check the status without resubmitting a proof after the reply is lost", async () => {
+    io.invoke.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    render(<VerifyAccountDeletionPage />);
+    const action = screen.getByRole("button", { name: "אשר את בקשת המחיקה" });
+    action.focus();
+    fireEvent.click(action);
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("לא התקבל אישור");
+    expect(alert).not.toHaveTextContent("הבקשה לא סומנה כמאושרת");
+    expect(screen.queryByRole("button", { name: "אשר את בקשת המחיקה" })).not.toBeInTheDocument();
+    expect(io.signOut).not.toHaveBeenCalled();
+    expect(io.navigate).not.toHaveBeenCalled();
+
+    const statusAction = screen.getByRole("button", { name: "בדיקת מצב הבקשה" });
+    expect(statusAction).toBe(action);
+    fireEvent.click(statusAction);
+    expect(io.navigate).toHaveBeenCalledWith({
+      to: "/cancel-account-deletion",
+      search: { request: null, token: null },
+      replace: true,
+    });
+    expect(io.invoke).toHaveBeenCalledTimes(1);
   });
 });

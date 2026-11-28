@@ -16,6 +16,7 @@ import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { supabase } from "@/integrations/supabase/client";
 import { SkipLink } from "@/components/common/SkipLink";
+import { toast } from "sonner";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -260,6 +261,12 @@ export function RequireClient({ children }: { children: ReactNode }) {
         setCheckedStatusUserId(sessionUserId);
         setStatusLoading(false);
         if (status !== "active") {
+          if (status === "deletion_requested") {
+            toast.warning("הגישה לחשבון נחסמה לאחר אישור בקשת המחיקה.", {
+              description: "לבדיקת מצב הבקשה, השתמשו בקישור האימות שקיבלתם בדוא״ל.",
+              duration: 12000,
+            });
+          }
           await signOut();
           navigate({ to: "/login" });
         }

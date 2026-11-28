@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, Loader2 } from "lucide-react";
@@ -44,67 +44,7 @@ function readDeletionStatus(value: unknown): DeletionStatus | null {
 export function CancelAccountDeletionPage() {
   const { loading, session, signOut } = useAuth();
   const navigate = useNavigate();
-  const queryClient = useQueryClient();
-  const [cancelling, setCancelling] = useState(false);
-  const search = Route.useSearch();
-  const verification = { requestId: search.request, token: search.token };
-  const identityId = !loading && session?.user.id ? session.user.id : null;
-
-  const statusQuery = useQuery({
-    queryKey: ["my-account-deletion", identityId],
-    enabled: Boolean(identityId),
-    retry: false,
-    queryFn: async () => {
-      const { data, error } = await supabase.rpc("get_my_account_deletion_status");
-      if (error) throw error;
-      return readDeletionStatus(data);
-    },
-  });
-
-  const cancel = async () => {
-    const request = statusQuery.data;
-    if (!request || request.status !== "cancellation_window" || cancelling) return;
-    setCancelling(true);
-    try {
-      const functionName =
-        verification.requestId && verification.token
-          ? "account-deletion-cancel"
-          : "account-deletion-cancel-request";
-      const body =
-        verification.requestId && verification.token
-          ? { request_id: verification.requestId, token: verification.token }
-          : {};
-      const { data, error } = await supabase.functions.invoke(functionName, { body });
-      const confirmed =
-        functionName === "account-deletion-cancel" &&
-        data &&
-        typeof data === "object" &&
-        data.status === "cancelled" &&
-        data.requires_new_login === true;
-      const emailPrepared =
-        functionName === "account-deletion-cancel-request" &&
-        data &&
-        typeof data === "object" &&
-        data.request_id === request.id &&
-        data.delivery_status === "provider_requested";
-      if (error || (!confirmed && !emailPrepared)) {
-        toast.error("ביטול בקשת המחיקה נכשל");
-        return;
-      }
-      if (confirmed) {
-        await queryClient.invalidateQueries({ queryKey: ["my-account-deletion", identityId] });
-        toast.success("בקשת המחיקה בוטלה. יש להתחבר מחדש כדי להמשיך.");
-      } else {
-        toast.success("בקשת קישור הביטול הועברה לספק הדוא״ל");
-      }
-      await signOut();
-      await navigate({ to: "/login", replace: true });
-    } catch {
-      toast.error("ביטול בקשת המחיקה נכשל");
-    } finally {
-      setCancelling(false);
-    }
-  };
+  const identityId = session?.user.id;
 
   if (loading) {
     return <PageMessage icon={<Loader2 className="h-5 w-5 animate-spin" />} text="מאמת זהות…" />;
@@ -118,6 +58,151 @@ export function CancelAccountDeletionPage() {
       />
     );
   }
+  return <OwnerDeletionStatus key={identityId} identityId={identityId} signOut={signOut} />;
+}
+
+function OwnerDeletionStatus({
+  identityId,
+  signOut,
+}: {
+  identityId: string;
+  signOut: () => Promise<void>;
+}) {
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const [submitting, setSubmitting] = useState<"cancel" | "resume" | null>(null);
+  const [unconfirmedRequest, setUnconfirmedRequest] = useState<string | null>(null);
+  const [expiredDeadline, setExpiredDeadline] = useState<number | null>(null);
+  const submission = useRef<"idle" | "pending" | "inactive">("inactive");
+  const search = Route.useSearch();
+  const proof =
+    search.request && search.token ? { request_id: search.request, token: search.token } : null;
+
+  useLayoutEffect(() => {
+    submission.current = "idle";
+    return () => {
+      submission.current = "inactive";
+    };
+  }, []);
+
+  const statusQuery = useQuery({
+    queryKey: ["my-account-deletion", identityId],
+    retry: false,
+    queryFn: async () => {
+      const { data, error } = await supabase.rpc("get_my_account_deletion_status");
+      if (error) throw error;
+      return readDeletionStatus(data);
+    },
+  });
+
+  const request = statusQuery.data;
+  const canCancel = request?.status === "cancellation_window";
+  const reviewPending = canCancel && unconfirmedRequest === request.id;
+  const resumeDeadline =
+    request &&
+    !statusQuery.isError &&
+    canCancel &&
+    request.failure_code === "auth_session_revocation_failed" &&
+    !search.request &&
+    !search.token &&
+    !reviewPending
+      ? getRecoveryDeadline(request)
+      : null;
+  const canResume =
+    resumeDeadline !== null && resumeDeadline !== expiredDeadline && resumeDeadline > Date.now();
+
+  useEffect(() => {
+    if (!canResume || resumeDeadline === null) return;
+    const delay = resumeDeadline - Date.now();
+    if (delay > 2_147_483_647) return;
+    const timer = setTimeout(() => setExpiredDeadline(resumeDeadline), delay);
+    return () => clearTimeout(timer);
+  }, [canResume, resumeDeadline]);
+
+  const isOwnerActive = () => submission.current !== "inactive";
+
+  const finishSubmission = () => {
+    if (!isOwnerActive()) return;
+    submission.current = "idle";
+    setSubmitting(null);
+  };
+
+  const cancel = async () => {
+    if (!request || !canCancel || reviewPending || submission.current !== "idle") return;
+    const reportUnconfirmed = () => {
+      if (!isOwnerActive()) return;
+      if (proof) {
+        setUnconfirmedRequest(request.id);
+        void statusQuery.refetch();
+        return;
+      }
+      toast.error("ביטול בקשת המחיקה נכשל");
+    };
+    submission.current = "pending";
+    setSubmitting("cancel");
+    try {
+      const functionName = proof ? "account-deletion-cancel" : "account-deletion-cancel-request";
+      const { data, error } = await supabase.functions.invoke(functionName, { body: proof ?? {} });
+      if (!isOwnerActive()) return;
+      const confirmed =
+        functionName === "account-deletion-cancel" &&
+        data &&
+        typeof data === "object" &&
+        data.status === "cancelled" &&
+        data.requires_new_login === true;
+      const emailPrepared =
+        functionName === "account-deletion-cancel-request" &&
+        data &&
+        typeof data === "object" &&
+        data.request_id === request.id &&
+        data.delivery_status === "provider_requested";
+      if (error || (!confirmed && !emailPrepared)) {
+        reportUnconfirmed();
+        return;
+      }
+      if (confirmed) {
+        await queryClient.invalidateQueries({ queryKey: ["my-account-deletion", identityId] });
+        if (!isOwnerActive()) return;
+        toast.success("בקשת המחיקה בוטלה. יש להתחבר מחדש כדי להמשיך.");
+      } else {
+        toast.success("בקשת קישור הביטול הועברה לספק הדוא״ל");
+      }
+      await signOut();
+      await navigate({ to: "/login", replace: true });
+    } catch {
+      reportUnconfirmed();
+    } finally {
+      finishSubmission();
+    }
+  };
+
+  const resume = async () => {
+    if (
+      !request ||
+      !canResume ||
+      resumeDeadline === null ||
+      resumeDeadline <= Date.now() ||
+      submission.current !== "idle"
+    )
+      return;
+
+    submission.current = "pending";
+    setSubmitting("resume");
+    try {
+      const { data, error } = await supabase.functions.invoke("account-deletion-request", {
+        body: { resume_request_id: request.id },
+      });
+      if (error || !isRecoveryAcknowledged(data, request.id)) {
+        throw new Error("account_deletion_recovery_unconfirmed");
+      }
+      if (isOwnerActive()) toast.success("בקשת קישור האימות הועברה לספק הדוא״ל");
+    } catch {
+      if (isOwnerActive()) toast.error("לא התקבל אישור לבקשת קישור אימות חדש");
+    } finally {
+      finishSubmission();
+    }
+  };
+
   if (statusQuery.isLoading) {
     return (
       <PageMessage icon={<Loader2 className="h-5 w-5 animate-spin" />} text="טוען את מצב הבקשה…" />
@@ -133,9 +218,7 @@ export function CancelAccountDeletionPage() {
     );
   }
 
-  const request = statusQuery.data;
   if (!request) return <PageMessage text="לא נמצאה בקשת מחיקה לחשבון זה." />;
-  const canCancel = request.status === "cancellation_window";
   return (
     <main className="mx-auto flex min-h-screen max-w-xl items-center p-4" dir="rtl">
       <Card className="w-full">
@@ -169,22 +252,80 @@ export function CancelAccountDeletionPage() {
               הטיפול נעצר ונדרש בירור מורשה. לא דווחה השלמת מחיקה.
             </p>
           )}
+          {reviewPending && (
+            <p role="alert">
+              לא התקבל אישור לביטול. אפשר לבדוק את מצב הבקשה בלי לשלוח שוב את הקישור.
+            </p>
+          )}
           {canCancel ? (
-            <Button className="w-full" onClick={() => void cancel()} disabled={cancelling}>
-              {cancelling
+            <Button
+              className="w-full"
+              onClick={() => (reviewPending ? void statusQuery.refetch() : void cancel())}
+              disabled={submitting !== null || (reviewPending && statusQuery.isFetching)}
+            >
+              {submitting === "cancel"
                 ? "מאמת…"
-                : verification.requestId && verification.token
-                  ? "אשר ביטול לאחר אימות"
-                  : "שלח קישור לביטול הבקשה"}
+                : reviewPending
+                  ? "בדיקת מצב הבקשה"
+                  : proof
+                    ? "אשר ביטול לאחר אימות"
+                    : "שלח קישור לביטול הבקשה"}
             </Button>
           ) : (
             <p className="text-sm text-muted-foreground">
               הבקשה אינה נמצאת בחלון שבו ניתן לבטל אותה דרך המסלול הרגיל.
             </p>
           )}
+          {canResume && (
+            <Button
+              variant="outline"
+              className="h-auto min-h-9 w-full whitespace-normal py-2"
+              disabled={submitting !== null}
+              onClick={() => void resume()}
+            >
+              שלח קישור אימות חדש להמשך המחיקה
+            </Button>
+          )}
         </CardContent>
       </Card>
     </main>
+  );
+}
+
+function getRecoveryDeadline(request: DeletionStatus): number | null {
+  const isTimestamp = (value: unknown): value is string =>
+    typeof value === "string" &&
+    /^\d{4}-\d{2}-\d{2}T.*(?:Z|[+-]\d{2}:\d{2})$/.test(value) &&
+    Number.isFinite(Date.parse(value));
+
+  if (
+    !/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(request.id) ||
+    !isTimestamp(request.requested_at) ||
+    !isTimestamp(request.cancellation_deadline) ||
+    ![
+      request.confirmed_at,
+      request.content_deletion_due_at,
+      request.active_system_completed_at,
+    ].every((value) => value === null || isTimestamp(value))
+  ) {
+    return null;
+  }
+  return Date.parse(request.cancellation_deadline);
+}
+
+function isRecoveryAcknowledged(value: unknown, requestId: string): boolean {
+  return (
+    !!value &&
+    typeof value === "object" &&
+    "delivery_status" in value &&
+    value.delivery_status === "provider_requested" &&
+    "request" in value &&
+    !!value.request &&
+    typeof value.request === "object" &&
+    "id" in value.request &&
+    value.request.id === requestId &&
+    "status" in value.request &&
+    value.request.status === "cancellation_window"
   );
 }
 

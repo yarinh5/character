@@ -10,6 +10,9 @@ export type DeletionStorageObject = { bucket_id: string; object_path: string };
 
 export type DeletionWorkflowIo = {
   claim(kind: DeletionKind, requestId: string): Promise<DeletionClaim | null>;
+  beforeMutation?(kind: DeletionKind, requestId: string, claim: DeletionClaim): Promise<void>;
+  beginMutation?(kind: DeletionKind, requestId: string, claim: DeletionClaim): Promise<void>;
+  confirmMutation?(kind: DeletionKind, requestId: string): Promise<void>;
   executeDatabase(
     kind: DeletionKind,
     requestId: string,
@@ -44,11 +47,7 @@ export type DeletionWorkflowIo = {
   ): Promise<void>;
   getAccountSubject(requestId: string, stepName: string, claimToken: string): Promise<string>;
   softDeleteAuthUser(userId: string): Promise<void>;
-  recordFinalization(
-    kind: DeletionKind,
-    requestId: string,
-    claimToken: string,
-  ): Promise<Record<string, unknown>>;
+  finalize(kind: DeletionKind, requestId: string, claimToken: string): Promise<void>;
   complete(
     kind: DeletionKind,
     requestId: string,
@@ -77,25 +76,42 @@ export async function runDeletionWorkflowStep(
 ) {
   const claim = await io.claim(kind, requestId);
   if (!claim) return { status: "blocked_or_idle" as const, step: null };
+  const checkLease = () => io.beforeMutation?.(kind, requestId, claim);
+  let mutationUncertain = false;
+  const mutate = async <T>(operation: () => Promise<T>) => {
+    if (io.beginMutation) {
+      mutationUncertain = true;
+      await io.beginMutation(kind, requestId, claim);
+    } else {
+      await checkLease();
+    }
+    const result = await operation();
+    await io.confirmMutation?.(kind, requestId);
+    mutationUncertain = false;
+    return result;
+  };
   try {
     let evidence: Record<string, unknown>;
     if (claim.step_name === "session_revocation") {
       throw new Error("session_revocation_requires_verified_user_token");
     } else if (claim.step_name === "database_content") {
-      evidence = await io.executeDatabase(kind, requestId, claim.claim_token);
+      evidence = await mutate(() => io.executeDatabase(kind, requestId, claim.claim_token));
     } else if (claim.step_name === "storage") {
       const objects = await io.listStorage(kind, requestId, claim.claim_token);
       for (const object of objects) {
-        await io.removeStorage(object.bucket_id, object.object_path);
-        if (await io.storageObjectExists(object.bucket_id, object.object_path)) {
-          throw new Error("storage_object_still_present");
-        }
+        await mutate(async () => {
+          await io.removeStorage(object.bucket_id, object.object_path);
+          if (await io.storageObjectExists(object.bucket_id, object.object_path)) {
+            throw new Error("storage_object_still_present");
+          }
+        });
+        await checkLease();
         await io.completeStorageObject(kind, requestId, claim.claim_token, object);
       }
       evidence = await io.summarizeStorage(kind, requestId, claim.claim_token);
     } else if (claim.step_name === "retention_minimization") {
       if (kind !== "account") throw new Error("invalid_deletion_step");
-      evidence = await io.executeRetentionMinimization(requestId, claim.claim_token);
+      evidence = await mutate(() => io.executeRetentionMinimization(requestId, claim.claim_token));
       if (evidence.completion_ready !== true) {
         await io.blockRetention(requestId, claim.claim_token, evidence);
         return { status: "blocked" as const, step: claim.step_name };
@@ -103,20 +119,24 @@ export async function runDeletionWorkflowStep(
     } else if (claim.step_name === "auth_delete") {
       if (kind !== "account") throw new Error("invalid_deletion_step");
       const userId = await io.getAccountSubject(requestId, claim.step_name, claim.claim_token);
-      await io.softDeleteAuthUser(userId);
+      await mutate(() => io.softDeleteAuthUser(userId));
       evidence = { operation: "supabase_auth_soft_delete", provider_confirmed: true };
     } else if (claim.step_name === "finalize") {
-      evidence = await io.recordFinalization(kind, requestId, claim.claim_token);
+      await mutate(() => io.finalize(kind, requestId, claim.claim_token));
+      return { status: "completed" as const, step: claim.step_name };
     } else {
       throw new Error("invalid_deletion_step");
     }
+    await checkLease();
     await io.complete(kind, requestId, claim.step_name, claim.claim_token, evidence);
     return { status: "completed" as const, step: claim.step_name };
   } catch (error) {
-    try {
-      await io.fail(kind, requestId, claim.step_name, claim.claim_token, failureCode(error));
-    } catch {
-      // Preserve the primary operation failure.
+    if (!mutationUncertain) {
+      try {
+        await io.fail(kind, requestId, claim.step_name, claim.claim_token, failureCode(error));
+      } catch {
+        // Preserve the primary operation failure.
+      }
     }
     throw error;
   }

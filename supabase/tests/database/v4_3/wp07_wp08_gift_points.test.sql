@@ -1,7 +1,7 @@
 BEGIN;
 CREATE EXTENSION IF NOT EXISTS pgtap WITH SCHEMA extensions;
 SET LOCAL search_path = extensions, public, pg_catalog;
-SELECT plan(38);
+SELECT plan(40);
 
 SELECT is(
   (SELECT value #>> '{}' FROM public.system_settings WHERE key = 'operator_points_rule_version'),
@@ -374,6 +374,30 @@ SELECT is(
   current_setting('wp08.ac22_wallet_balances')::jsonb,
   'AC22: replay leaves the eligible operators'' Point wallet balances unchanged'
 );
+
+-- The Sticker score trigger must use the same message order as text and media.
+INSERT INTO public.messages (id, conversation_id, sender_type, sender_id, content, created_at)
+VALUES ('00000000-0000-4000-8000-000000078941', '00000000-0000-4000-8000-000000078501',
+  'client', '00000000-0000-4000-8000-000000078001', 'Client before Sticker', clock_timestamp() + interval '1 minute');
+INSERT INTO public.messages (id, conversation_id, sender_type, sender_id, operator_id, content, created_at)
+VALUES ('00000000-0000-4000-8000-000000078942', '00000000-0000-4000-8000-000000078501',
+  'operator', '00000000-0000-4000-8000-000000078002', '00000000-0000-4000-8000-000000078102',
+  '[sticker]', clock_timestamp());
+
+SELECT lives_ok($$
+  INSERT INTO public.message_stickers
+    (message_id, sticker_id, sticker_name_snapshot, collection_name_snapshot, price_credits_snapshot)
+  VALUES ('00000000-0000-4000-8000-000000078942', '00000000-0000-4000-8000-000000078801',
+    'Exact Gift', 'WP07 Gifts', 100)
+$$, 'The Sticker score trigger accepts an ordered reply despite a later Client timestamp');
+
+SELECT results_eq($$
+  SELECT event.streak_position, event.points, points.amount
+  FROM public.operator_score_events event
+  JOIN public.operator_point_transactions points ON points.source_score_event_id = event.id
+  WHERE event.message_id = '00000000-0000-4000-8000-000000078942'
+$$, $$VALUES (1, 1, 1::numeric)$$,
+  'The Sticker is the first reply in the new turn and credits exactly one point');
 
 SELECT * FROM finish();
 ROLLBACK;

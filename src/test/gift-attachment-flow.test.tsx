@@ -174,37 +174,53 @@ describe("WP07 Gift attachment flow", () => {
     },
   );
 
-  it("releases a rejected Gift purchase for an explicit retry with the same idempotency key", async () => {
-    const refreshAccess = vi.fn().mockResolvedValue(giftPurchased);
-    rpc.mockRejectedValueOnce(new Error("transport unavailable")).mockResolvedValueOnce({
-      data: { purchase_id: giftPurchased.available_purchase_id, balance: 50 },
-      error: null,
-    });
+  it.each(["rejected promise", "network response"])(
+    "leaves the Gift purchase outcome unconfirmed after a %s and reuses its retry key",
+    async (failure) => {
+      const refreshAccess = vi.fn().mockResolvedValue(giftPurchased);
+      if (failure === "rejected promise") {
+        rpc.mockRejectedValueOnce(new Error("transport unavailable"));
+      } else {
+        rpc.mockResolvedValueOnce({
+          data: null,
+          error: { code: "", message: "TypeError: Failed to fetch" },
+          status: 0,
+        });
+      }
+      rpc.mockResolvedValueOnce({
+        data: { purchase_id: giftPurchased.available_purchase_id, balance: 50 },
+        error: null,
+      });
 
-    render(
-      <MessageAttachment
-        attachment={attachment}
-        access={giftRequired}
-        accessStatus="ready"
-        refreshAccess={refreshAccess}
-      />,
-    );
+      render(
+        <MessageAttachment
+          attachment={attachment}
+          access={giftRequired}
+          accessStatus="ready"
+          refreshAccess={refreshAccess}
+        />,
+      );
 
-    fireEvent.click(screen.getByRole("button", { name: "רכוש מתנה" }));
-    const confirm = (await screen.findAllByRole("button", { name: "רכוש מתנה" })).at(-1)!;
-    fireEvent.click(confirm);
+      fireEvent.click(screen.getByRole("button", { name: "רכוש מתנה" }));
+      const confirm = (await screen.findAllByRole("button", { name: "רכוש מתנה" })).at(-1)!;
+      fireEvent.click(confirm);
 
-    await waitFor(() => expect(toastError).toHaveBeenCalledWith("רכישת המתנה לא הושלמה."));
-    const retry = screen.getByRole("button", { name: "רכוש מתנה" });
-    expect(retry).toBeEnabled();
-    fireEvent.click(retry);
-    fireEvent.click((await screen.findAllByRole("button", { name: "רכוש מתנה" })).at(-1)!);
+      await waitFor(() =>
+        expect(toastError).toHaveBeenCalledWith(
+          "לא התקבל אישור לרכישת המתנה. נסו שוב לבדיקת התוצאה.",
+        ),
+      );
+      const retry = screen.getByRole("button", { name: "רכוש מתנה" });
+      expect(retry).toBeEnabled();
+      fireEvent.click(retry);
+      fireEvent.click((await screen.findAllByRole("button", { name: "רכוש מתנה" })).at(-1)!);
 
-    await waitFor(() => expect(refreshAccess).toHaveBeenCalled());
-    const purchaseCalls = rpc.mock.calls.filter(([name]) => name === "purchase_attachment_gift");
-    expect(purchaseCalls).toHaveLength(2);
-    expect(purchaseCalls[0][1]._idempotency_key).toBe(purchaseCalls[1][1]._idempotency_key);
-  });
+      await waitFor(() => expect(refreshAccess).toHaveBeenCalled());
+      const purchaseCalls = rpc.mock.calls.filter(([name]) => name === "purchase_attachment_gift");
+      expect(purchaseCalls).toHaveLength(2);
+      expect(purchaseCalls[0][1]._idempotency_key).toBe(purchaseCalls[1][1]._idempotency_key);
+    },
+  );
 
   it("binds the selected Gift to the reserved attachment send", async () => {
     rpc.mockImplementation(async (name: string) => {

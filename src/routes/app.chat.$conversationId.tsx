@@ -83,6 +83,22 @@ type SendClientMessageResponse = {
 function ChatPage() {
   const { conversationId } = Route.useParams();
   const { user } = useAuth();
+  return (
+    <ClientChat
+      key={`${user?.id ?? ""}:${conversationId}`}
+      conversationId={conversationId}
+      user={user}
+    />
+  );
+}
+
+function ClientChat({
+  conversationId,
+  user,
+}: {
+  conversationId: string;
+  user: ReturnType<typeof useAuth>["user"];
+}) {
   const navigate = useNavigate();
   const [conv, setConv] = useState<Conv | null>(null);
   const [messages, setMessages] = useState<Msg[]>([]);
@@ -103,6 +119,15 @@ function ChatPage() {
   const initialScrollDoneRef = useRef(false);
   const shouldStickToBottomRef = useRef(true);
   const loadingOlderRef = useRef(false);
+  const sendingRef = useRef(false);
+  const pendingText = useRef<{ content: string; key: string } | null>(null);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const attachmentIds = useMemo(
     () =>
       [
@@ -265,7 +290,7 @@ function ChatPage() {
     return () => {
       cancelled = true;
     };
-  }, [conversationId, navigate]);
+  }, [conversationId, navigate, user?.email, user?.id]);
 
   // Realtime
   useEffect(() => {
@@ -353,20 +378,26 @@ function ChatPage() {
 
   const send = async () => {
     const content = input.trim();
-    if (!content || !user || sending) return;
+    if (!content || !user || sendingRef.current) return;
     if (content.length > 2000) {
       toast.error("הודעה ארוכה מדי (מקסימום 2000 תווים)");
       return;
     }
     stopTyping();
+    sendingRef.current = true;
     setSending(true);
-    const { data, error } = await supabase.rpc("send_client_message", {
-      _conversation_id: conversationId,
-      _content: content,
-    });
-    setSending(false);
-    if (error) {
-      if (error.message.includes("insufficient_credits")) {
+    const unconfirmed = "לא התקבל אישור לשליחה. אפשר לנסות שוב בלי לערוך את הטיוטה.";
+    try {
+      const key =
+        pendingText.current?.content === content ? pendingText.current.key : crypto.randomUUID();
+      pendingText.current = { content, key };
+      const { data, error } = await supabase.rpc("send_client_message", {
+        _conversation_id: conversationId,
+        _content: content,
+        _idempotency_key: key,
+      });
+      if (!mounted.current) return;
+      if (error?.message.includes("insufficient_credits")) {
         void trackAnalyticsEvent({
           eventName: "insufficient_credits_shown",
           conversationId,
@@ -385,16 +416,23 @@ function ChatPage() {
         );
         return;
       }
-      toast.error("שליחה נכשלה");
-      return;
-    }
-    const result = data as SendClientMessageResponse | null;
-    if (typeof result?.balance === "number") setCreditBalance(result.balance);
-    if (result?.message) {
+      const result = data as SendClientMessageResponse | null;
+      const message = result?.message;
+      if (error || !message?.id || message.conversation_id !== conversationId) {
+        toast.error(unconfirmed);
+        return;
+      }
+      pendingText.current = null;
+      if (typeof result?.balance === "number") setCreditBalance(result.balance);
       shouldStickToBottomRef.current = true;
-      setMessages((prev) => mergeMessagesById(prev, [result.message!]));
+      setMessages((prev) => mergeMessagesById(prev, [message]));
+      setInput((draft) => (draft.trim() === content ? "" : draft));
+    } catch {
+      if (mounted.current) toast.error(unconfirmed);
+    } finally {
+      sendingRef.current = false;
+      if (mounted.current) setSending(false);
     }
-    setInput("");
   };
 
   const handleStickerSent = (result: StickerSendResult) => {
@@ -417,13 +455,17 @@ function ChatPage() {
     if (!user || deleting) return;
 
     setDeleting(true);
-    const { error } = await supabase.rpc("hide_conversation_for_client", {
+    const { error, status } = await supabase.rpc("hide_conversation_for_client", {
       _conversation_id: conversationId,
     });
     setDeleting(false);
 
     if (error) {
-      toast.error("הסתרת השיחה נכשלה");
+      toast.error(
+        status === 0 || status === 408 || status >= 500
+          ? "לא התקבל אישור להסתרת השיחה. אפשר לבדוק ברשימת השיחות או לנסות שוב."
+          : "הסתרת השיחה נכשלה",
+      );
       return;
     }
 
@@ -639,9 +681,12 @@ function ChatPage() {
           <Textarea
             aria-label="הודעה"
             value={input}
+            readOnly={sending}
             onChange={(e) => {
-              setInput(e.target.value);
-              if (e.target.value.trim()) startTyping();
+              const next = e.target.value;
+              if (next.trim() !== pendingText.current?.content) pendingText.current = null;
+              setInput(next);
+              if (next.trim()) startTyping();
               else stopTyping();
             }}
             onBlur={stopTyping}
@@ -765,28 +810,51 @@ function ReportDialog({
   const [reason, setReason] = useState("");
   const [details, setDetails] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const inFlight = useRef(false);
+  const pending = useRef<{ id: string; reason: string; details: string | null } | null>(null);
 
   const submit = async () => {
-    if (!userId || !reason.trim()) {
+    if (inFlight.current) return;
+    const brief = reason.trim().slice(0, 200);
+    const note = details.trim().slice(0, 1000) || null;
+    if (!userId || !brief) {
       toast.error("יש לציין סיבה");
       return;
     }
+    const request =
+      pending.current?.reason === brief && pending.current.details === note
+        ? pending.current
+        : { id: crypto.randomUUID(), reason: brief, details: note };
+    pending.current = request;
+    inFlight.current = true;
     setSubmitting(true);
-    const { error } = await supabase.from("reports").insert({
-      reporter_id: userId,
-      conversation_id: conversationId,
-      reason: reason.trim().slice(0, 200),
-      details: details.trim().slice(0, 1000) || null,
-    });
-    setSubmitting(false);
-    if (error) {
-      toast.error("שליחת הדיווח נכשלה");
-      return;
+    const unconfirmed = "לא התקבל אישור לדיווח. אפשר לנסות שוב בלי לערוך את הדיווח.";
+    try {
+      const { data, error, status } = await supabase.rpc("submit_client_conversation_report", {
+        _conversation_id: conversationId,
+        _request_id: request.id,
+        _reason: request.reason,
+        _details: request.details,
+      });
+      if (error || data !== request.id) {
+        toast.error(
+          !error || status === 0 || status === 408 || status >= 500
+            ? unconfirmed
+            : "שליחת הדיווח נכשלה",
+        );
+        return;
+      }
+      pending.current = null;
+      toast.success("הדיווח נשלח, נבדוק בהקדם");
+      setReason("");
+      setDetails("");
+      onOpenChange(false);
+    } catch {
+      toast.error(unconfirmed);
+    } finally {
+      inFlight.current = false;
+      setSubmitting(false);
     }
-    toast.success("הדיווח נשלח, נבדוק בהקדם");
-    setReason("");
-    setDetails("");
-    onOpenChange(false);
   };
 
   return (
@@ -804,7 +872,12 @@ function ReportDialog({
             <Input
               id={`${reportId}-reason`}
               value={reason}
-              onChange={(e) => setReason(e.target.value)}
+              disabled={submitting}
+              onChange={(e) => {
+                const next = e.target.value;
+                if (next.trim() !== pending.current?.reason) pending.current = null;
+                setReason(next);
+              }}
               maxLength={200}
               placeholder="למשל: תוכן פוגעני"
             />
@@ -816,7 +889,12 @@ function ReportDialog({
             <Textarea
               id={`${reportId}-details`}
               value={details}
-              onChange={(e) => setDetails(e.target.value)}
+              disabled={submitting}
+              onChange={(e) => {
+                const next = e.target.value;
+                if ((next.trim() || null) !== pending.current?.details) pending.current = null;
+                setDetails(next);
+              }}
               maxLength={1000}
               rows={4}
             />

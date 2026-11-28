@@ -859,6 +859,7 @@ function ProfileEditor() {
             <AccountSecurityCard
               userId={user?.id}
               email={account.email}
+              allowSelfDeletion
               onDeletionRequested={() =>
                 setAccount((current) => ({ ...current, status: "deletion_requested" }))
               }

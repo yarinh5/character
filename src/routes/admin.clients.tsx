@@ -64,6 +64,10 @@ import {
 import { adminPromoteClientToOperator } from "@/lib/admin-operators.functions";
 import { adminSendPasswordReset } from "@/lib/impersonation.functions";
 import { useAuth } from "@/lib/auth";
+import {
+  createAdminCreditAdjustmentRequests,
+  creditAdjustmentUnconfirmed,
+} from "@/lib/admin-credit-adjustment";
 
 export const Route = createFileRoute("/admin/clients")({
   component: ClientsPage,
@@ -155,6 +159,7 @@ function ClientWorkspace({ adminId }: { adminId: string }) {
   const qc = useQueryClient();
   const navigate = useNavigate();
   const listClients = useServerFn(adminListClients);
+  const [beginAdjustment] = useState(() => createAdminCreditAdjustmentRequests());
   const [search, setSearch] = useState("");
   const [committedSearch, setCommittedSearch] = useState("");
   const [filter, setFilter] = useState<"all" | "active" | "inactive" | "today">("all");
@@ -162,6 +167,7 @@ function ClientWorkspace({ adminId }: { adminId: string }) {
   const [selected, setSelected] = useState<ClientRow | null>(null);
   const [editing, setEditing] = useState<ClientRow | null>(null);
   const [creditsClient, setCreditsClient] = useState<ClientRow | null>(null);
+  const creditsOpener = useRef<HTMLButtonElement | null>(null);
   const [archiveClient, setArchiveClient] = useState<ClientRow | null>(null);
   const [piiArchiveClient, setPiiArchiveClient] = useState<ClientRow | null>(null);
   const [restoreClient, setRestoreClient] = useState<ClientRow | null>(null);
@@ -389,7 +395,10 @@ function ClientWorkspace({ adminId }: { adminId: string }) {
                       <Button
                         size="sm"
                         variant="ghost"
-                        onClick={() => setCreditsClient(client)}
+                        onClick={(event) => {
+                          creditsOpener.current = event.currentTarget;
+                          setCreditsClient(client);
+                        }}
                         title="ניהול קרדיטים"
                         disabled={Boolean(client.deleted_at) || client.credits_balance === null}
                       >
@@ -474,6 +483,13 @@ function ClientWorkspace({ adminId }: { adminId: string }) {
       {creditsClient && (
         <CreditsDialog
           client={creditsClient}
+          beginAdjustment={beginAdjustment}
+          restoreFocus={(event) => {
+            const opener = creditsOpener.current;
+            if (!opener?.isConnected) return;
+            event.preventDefault();
+            opener.focus();
+          }}
           onClose={() => setCreditsClient(null)}
           onDone={() => {
             setCreditsClient(null);
@@ -1171,10 +1187,14 @@ function EditClientDialog({
 
 function CreditsDialog({
   client,
+  beginAdjustment,
+  restoreFocus,
   onClose,
   onDone,
 }: {
   client: ClientRow;
+  beginAdjustment: ReturnType<typeof createAdminCreditAdjustmentRequests>;
+  restoreFocus: (event: Event) => void;
   onClose: () => void;
   onDone: () => void;
 }) {
@@ -1189,23 +1209,33 @@ function CreditsDialog({
   const submit = async () => {
     if (inFlight.current) return;
     const numericAmount = Number(amount);
-    if (!numericAmount || numericAmount <= 0) return toast.error("נא להזין כמות קרדיטים תקינה");
-    if (reason.trim().length < 3) return toast.error("Reason חובה לפעולת קרדיטים");
+    if (!Number.isInteger(numericAmount) || numericAmount <= 0)
+      return toast.error("נא להזין כמות קרדיטים תקינה");
+    const normalizedReason = reason.trim();
+    if (normalizedReason.length < 3) return toast.error("Reason חובה לפעולת קרדיטים");
+    const signedAmount = mode === "add" ? numericAmount : -numericAmount;
     inFlight.current = true;
     setBusy(true);
     try {
+      const request = beginAdjustment(client.user_id, signedAmount, normalizedReason);
       await adjust({
         data: {
           user_id: client.user_id,
-          amount: mode === "add" ? numericAmount : -numericAmount,
-          reason: reason.trim(),
+          amount: signedAmount,
+          reason: normalizedReason,
+          idempotency_key: request.key,
         },
       });
+      request.confirm();
       if (!mounted.current) return;
       toast.success("יתרת הקרדיטים עודכנה");
       onDone();
     } catch (error) {
-      if (mounted.current) toast.error((error as Error).message);
+      const detail = error instanceof Error && error.message;
+      if (mounted.current)
+        toast.error(
+          detail ? `${creditAdjustmentUnconfirmed} (${detail})` : creditAdjustmentUnconfirmed,
+        );
     } finally {
       inFlight.current = false;
       if (mounted.current) setBusy(false);
@@ -1213,8 +1243,8 @@ function CreditsDialog({
   };
 
   return (
-    <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent dir="rtl">
+    <Dialog open onOpenChange={(open) => !open && !inFlight.current && onClose()}>
+      <DialogContent dir="rtl" onCloseAutoFocus={restoreFocus}>
         <DialogHeader>
           <DialogTitle>ניהול קרדיטים</DialogTitle>
           <DialogDescription>
@@ -1227,7 +1257,11 @@ function CreditsDialog({
         <div className="space-y-3">
           <div>
             <Label htmlFor="client-credit-mode">פעולה</Label>
-            <Select value={mode} onValueChange={(value) => setMode(value as "add" | "remove")}>
+            <Select
+              value={mode}
+              disabled={busy}
+              onValueChange={(value) => setMode(value as "add" | "remove")}
+            >
               <SelectTrigger id="client-credit-mode">
                 <SelectValue />
               </SelectTrigger>
@@ -1243,6 +1277,7 @@ function CreditsDialog({
               id="client-credit-amount"
               type="number"
               min={1}
+              disabled={busy}
               value={amount}
               onChange={(event) => setAmount(event.target.value)}
             />
@@ -1251,6 +1286,7 @@ function CreditsDialog({
             <Label htmlFor="client-credit-reason">Reason</Label>
             <Textarea
               id="client-credit-reason"
+              disabled={busy}
               value={reason}
               onChange={(event) => setReason(event.target.value)}
               rows={3}
@@ -1261,7 +1297,7 @@ function CreditsDialog({
           <Button onClick={submit} disabled={busy}>
             {busy ? "שומר..." : "בצע פעולה"}
           </Button>
-          <Button variant="outline" onClick={onClose}>
+          <Button variant="outline" disabled={busy} onClick={onClose}>
             ביטול
           </Button>
         </DialogFooter>

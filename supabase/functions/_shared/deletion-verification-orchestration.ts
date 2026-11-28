@@ -4,6 +4,8 @@ export type DeletionRequest = {
   requested_at: string;
 };
 
+type DeletionRetryRequest = DeletionRequest & { failure_code: string | null };
+
 export type VerifiedIdentity = {
   id: string;
   email: string;
@@ -25,8 +27,19 @@ export type VerificationIo = {
   currentIdentity(): Promise<VerifiedIdentity>;
   prepareVerification(requestId: string, tokenHash: string, expiresAt: string): Promise<void>;
   sendMagicLink(email: string, redirectTo: string): Promise<void>;
-  verifyDeletion(requestId: string, tokenHash: string, userId: string): Promise<void>;
-  claimAccountStep(requestId: string): Promise<DeletionStepClaim | null>;
+  getRetryRequest(): Promise<DeletionRetryRequest | null>;
+  prepareRetry(
+    requestId: string,
+    userId: string,
+    tokenHash: string,
+    expiresAt: string,
+  ): Promise<void>;
+  verifyAndClaimRevocation(
+    requestId: string,
+    tokenHash: string,
+    userId: string,
+  ): Promise<DeletionStepClaim | null>;
+  authorizeRevocation(requestId: string, userId: string, claimToken: string): Promise<void>;
   revokeGlobalSessions(accessToken: string): Promise<void>;
   completeAccountStep(
     requestId: string,
@@ -63,11 +76,20 @@ type ConfirmVerificationIo = Pick<
   VerificationIo,
   | "sha256"
   | "currentIdentity"
-  | "verifyDeletion"
-  | "claimAccountStep"
+  | "verifyAndClaimRevocation"
+  | "authorizeRevocation"
   | "revokeGlobalSessions"
   | "completeAccountStep"
   | "failAccountStep"
+>;
+type RetryVerificationIo = Pick<
+  VerificationIo,
+  | "randomToken"
+  | "sha256"
+  | "currentIdentity"
+  | "getRetryRequest"
+  | "prepareRetry"
+  | "sendMagicLink"
 >;
 type RequestCancellationIo = Pick<
   VerificationIo,
@@ -111,6 +133,30 @@ export async function requestAccountDeletionVerification(
   return request;
 }
 
+export async function requestAccountDeletionRetry(
+  io: RetryVerificationIo,
+  requestId: string,
+  confirmRedirectUrl: string,
+): Promise<DeletionRequest> {
+  const identity = await io.currentIdentity();
+  if (!identity.emailConfirmed) throw new Error("verified_email_required");
+  const request = await io.getRetryRequest();
+  if (
+    request?.id !== requestId ||
+    request.status !== "cancellation_window" ||
+    request.failure_code !== "auth_session_revocation_failed"
+  ) {
+    throw new Error("deletion_request_not_retryable");
+  }
+  const token = io.randomToken();
+  await io.prepareRetry(request.id, identity.id, await io.sha256(token), expiry(30));
+  await io.sendMagicLink(
+    identity.email,
+    addQuery(confirmRedirectUrl, { request: request.id, token }),
+  );
+  return { id: request.id, status: request.status, requested_at: request.requested_at };
+}
+
 export async function confirmAccountDeletion(
   io: ConfirmVerificationIo,
   requestId: string,
@@ -118,18 +164,20 @@ export async function confirmAccountDeletion(
   accessToken: string,
 ) {
   const identity = await io.currentIdentity();
+  if (!identity.emailConfirmed) throw new Error("verified_email_required");
   const tokenHash = await io.sha256(token);
-  await io.verifyDeletion(requestId, tokenHash, identity.id);
-  const claim = await io.claimAccountStep(requestId);
-  if (!claim || claim.step_name !== "session_revocation") {
+  const claim = await io.verifyAndClaimRevocation(requestId, tokenHash, identity.id);
+  if (
+    !claim ||
+    claim.request_id !== requestId ||
+    claim.step_name !== "session_revocation" ||
+    !claim.claim_token
+  ) {
     throw new Error("session_revocation_claim_unavailable");
   }
+  await io.authorizeRevocation(requestId, identity.id, claim.claim_token);
   try {
     await io.revokeGlobalSessions(accessToken);
-    await io.completeAccountStep(requestId, claim.step_name, claim.claim_token, {
-      operation: "supabase_auth_global_signout",
-      provider_confirmed: true,
-    });
   } catch (error) {
     try {
       await io.failAccountStep(
@@ -143,6 +191,10 @@ export async function confirmAccountDeletion(
     }
     throw error;
   }
+  await io.completeAccountStep(requestId, claim.step_name, claim.claim_token, {
+    operation: "supabase_auth_global_signout",
+    provider_confirmed: true,
+  });
 }
 
 export async function requestAccountDeletionCancellation(

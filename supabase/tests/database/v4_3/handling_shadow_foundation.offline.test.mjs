@@ -406,21 +406,22 @@ test("no_plan accounts for the contract scenarios and maps the original assertio
     fixture.indexOf("CREATE OR REPLACE FUNCTION pg_temp.wp01_handling_writer_candidates"),
   );
   assert.equal((helperBody.match(/RETURN NEXT (?:is|ok)\(/g) ?? []).length, 4);
-  assert.equal(assertions.length, 199);
+  assert.equal(assertions.length, 200);
   assert.equal(helpers.length, 14);
   assert.equal(
     assertions.length + helpers.length * 4,
-    255,
+    256,
     "static full-fixture count; not a live TAP result",
   );
   for (const [number, description] of [
-    [49, "Owner send prerequisites"],
-    [50, "Cycle owner can send through the existing RPC"],
-    [59, "Non-pending work is ineligible"],
-    [60, "Non-pending conversation remains unavailable"],
-    [62, "Client request prepares atomic send"],
-    [63, "No active cycle atomically claims authority and sends"],
-    [76, "Owner response exists exactly once before reconciliation ID use"],
+    [7, "Both Client text entry points delegate to the barrier-protected writer"],
+    [50, "Owner send prerequisites"],
+    [51, "Cycle owner can send through the existing RPC"],
+    [60, "Non-pending work is ineligible"],
+    [61, "Non-pending conversation remains unavailable"],
+    [63, "Client request prepares atomic send"],
+    [64, "No active cycle atomically claims authority and sends"],
+    [77, "Owner response exists exactly once before reconciliation ID use"],
   ]) {
     const start = assertions[number - 1].index;
     assert.ok(

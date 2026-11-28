@@ -214,6 +214,9 @@ function docker(args, options = {}) {
 }
 function json(sql) {
   assertTarget();
+  return jsonFromFrozenDb(sql);
+}
+function jsonFromFrozenDb(sql) {
   return JSON.parse(
     docker(
       [
@@ -286,7 +289,7 @@ class Session {
   query(sql) {
     assert.equal(this.pending, null);
     assertTarget();
-    return new Promise((resolve, reject) => {
+    const result = new Promise((resolve, reject) => {
       const marker = `done_${randomUUID()}`;
       const timer = setTimeout(() => {
         this.pending = null;
@@ -295,6 +298,9 @@ class Session {
       this.pending = { marker, timer, resolve, reject, lines: [] };
       this.child.stdin.write(`${sql}\n\\echo ${marker} :ERROR :SQLSTATE :LAST_ERROR_MESSAGE\n`);
     });
+    // The caller may still be observing the lock while this query fails.
+    void result.catch(() => {});
+    return result;
   }
   async ok(sql) {
     const result = await this.query(sql);
@@ -478,9 +484,10 @@ async function runFixtureScenario(operation, { seedOwned = false } = {}) {
 }
 
 async function waitBlocked(pid) {
+  assert.ok(Number.isSafeInteger(pid) && pid > 0, "invalid PostgreSQL backend PID");
   const deadline = Date.now() + 5_000;
   while (Date.now() < deadline) {
-    const state = json(
+    const state = jsonFromFrozenDb(
       `SELECT json_build_object('wait',wait_event_type,'blockers',pg_blocking_pids(pid)) FROM pg_stat_activity WHERE pid=${pid};`,
     );
     if (state?.wait === "Lock" && state.blockers.length > 0) return state;
@@ -668,20 +675,30 @@ export async function runReadAccessConcurrency() {
       mutateDatabase(seedSentinelSql(sentinel));
       const baselineWithSentinel = fixtureGraphSnapshot();
       assertSentinelPresent(sentinel);
-      const runAndVerifyCleanup = async (operation) => {
+      const runAndVerifyCleanup = async (label, operation) => {
+        console.log(`WP01.5 revocation: started ${label}`);
         await operation();
         assertFixtureGraphRestored(fixtureGraphSnapshot(), baselineWithSentinel);
         assertSentinelPresent(sentinel);
+        console.log(`WP01.5 revocation: passed ${label}`);
       };
-      await runAndVerifyCleanup(scenarioRevokeWins);
-      await runAndVerifyCleanup(scenarioSendWins);
+      await runAndVerifyCleanup("revoke-before-send", scenarioRevokeWins);
+      await runAndVerifyCleanup("send-before-revoke", scenarioSendWins);
       for (const operation of contentMutations) {
-        await runAndVerifyCleanup(() => scenarioContentMutationRevokeRace(operation, true));
-        await runAndVerifyCleanup(() => scenarioContentMutationRevokeRace(operation, false));
+        await runAndVerifyCleanup(`${operation.label}:revoke-first`, () =>
+          scenarioContentMutationRevokeRace(operation, true),
+        );
+        await runAndVerifyCleanup(`${operation.label}:write-first`, () =>
+          scenarioContentMutationRevokeRace(operation, false),
+        );
       }
       for (const kind of ["role", "activity"]) {
-        await runAndVerifyCleanup(() => scenarioAuthorityRevokeVsSend(kind, true));
-        await runAndVerifyCleanup(() => scenarioAuthorityRevokeVsSend(kind, false));
+        await runAndVerifyCleanup(`${kind}:revoke-first`, () =>
+          scenarioAuthorityRevokeVsSend(kind, true),
+        );
+        await runAndVerifyCleanup(`${kind}:send-first`, () =>
+          scenarioAuthorityRevokeVsSend(kind, false),
+        );
       }
       assertFixtureGraphRestored(fixtureGraphSnapshot(), baselineWithSentinel);
       assertSentinelPresent(sentinel);

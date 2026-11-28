@@ -1,6 +1,6 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { StatusBadge } from "@/components/admin/AdminLayout";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -79,6 +79,103 @@ type AdminMessage = {
 type MessageAttachmentData = ChatMessageAttachment;
 type MessageStickerData = ChatMessageSticker;
 
+function ConversationDeletionRequest({ conversationId }: { conversationId: string }) {
+  const reasonId = useId();
+  const [reason, setReason] = useState("");
+  const [requesting, setRequesting] = useState(false);
+  const [pending, setPending] = useState<{ key: string; reason: string } | null>(null);
+  const inFlight = useRef(false);
+  const active = useRef(false);
+
+  useEffect(() => {
+    active.current = true;
+    return () => {
+      active.current = false;
+    };
+  }, []);
+
+  const submit = async () => {
+    if (inFlight.current || reason.trim().length < 3) return;
+    const intent = pending ?? { key: crypto.randomUUID(), reason: reason.trim() };
+    const unconfirmed = "לא התקבל אישור לבקשת המחיקה. אפשר לנסות שוב עם אותה הסיבה.";
+    inFlight.current = true;
+    setRequesting(true);
+    setPending(intent);
+    try {
+      const { data, error } = await supabase.rpc("request_conversation_deletion", {
+        _conversation_id: conversationId,
+        _reason: intent.reason,
+        _idempotency_key: intent.key,
+        _confirmed: true,
+      });
+      if (!active.current) return;
+      const request = data?.[0];
+      if (
+        error ||
+        !request ||
+        typeof request.id !== "string" ||
+        typeof request.requested_at !== "string" ||
+        ![
+          "access_blocked",
+          "blocked_retention",
+          "ready_for_deletion",
+          "processing",
+          "active_system_completed",
+          "completed",
+          "failed",
+        ].includes(request.status)
+      ) {
+        toast.error(unconfirmed);
+        return;
+      }
+
+      setPending(null);
+      setReason("");
+      toast.success(
+        request.status === "access_blocked"
+          ? "הגישה הרגילה לשיחה נחסמה. המחיקה הפיזית עדיין תלויה בכל שלבי השרת."
+          : request.status === "blocked_retention"
+            ? "בקשת המחיקה תועדה וממתינה להכרעת שימור. תוכן לא נמחק."
+            : "בקשת המחיקה תועדה. השלמתה תלויה בכל שלבי השרת.",
+      );
+    } catch {
+      if (active.current) toast.error(unconfirmed);
+    } finally {
+      inFlight.current = false;
+      if (active.current) setRequesting(false);
+    }
+  };
+
+  return (
+    <div className="rounded-lg border border-destructive/30 p-3">
+      <label htmlFor={reasonId} className="text-xs font-medium text-destructive">
+        בקשת מחיקת שיחה מלאה
+      </label>
+      <p className="mt-1 text-xs text-muted-foreground">
+        זו אינה סגירת שיחה. הבקשה מתועדת בלבד עד שמדיניות השימור וכל שלבי המחיקה מאושרים ומושלמים.
+      </p>
+      <Textarea
+        id={reasonId}
+        className="mb-2 mt-2 min-h-20"
+        value={reason}
+        onChange={(event) => setReason(event.target.value)}
+        placeholder="סיבה מפורשת לבקשת המחיקה"
+        maxLength={500}
+        disabled={requesting || pending !== null}
+      />
+      <Button
+        type="button"
+        variant="destructive"
+        size="sm"
+        onClick={() => void submit()}
+        disabled={requesting || reason.trim().length < 3}
+      >
+        {requesting ? "מתעד בקשה…" : "אישור ותיעוד בקשת מחיקה"}
+      </Button>
+    </div>
+  );
+}
+
 function ConvView() {
   const { conversationId } = Route.useParams();
   const qc = useQueryClient();
@@ -92,10 +189,6 @@ function ConvView() {
   const [savingCustomerInfo, setSavingCustomerInfo] = useState(false);
   const [sendingMessage, setSendingMessage] = useState(false);
   const [reassignReason, setReassignReason] = useState("");
-  const [deletionReason, setDeletionReason] = useState("");
-  const [requestingDeletion, setRequestingDeletion] = useState(false);
-  const deletionRequestInFlightRef = useRef(false);
-  const deletionIdempotencyKeyRef = useRef<string | null>(null);
   const [mediaPickerOpen, setMediaPickerOpen] = useState(false);
   const mediaPickerOpener = useRef<HTMLButtonElement>(null);
   const [stickerPickerOpen, setStickerPickerOpen] = useState(false);
@@ -507,61 +600,6 @@ function ConvView() {
     qc.invalidateQueries({ queryKey: ["admin-conv", conversationId] });
   };
 
-  const requestConversationDeletion = async () => {
-    const reason = deletionReason.trim();
-    if (reason.length < 3 || deletionRequestInFlightRef.current) {
-      if (reason.length < 3) toast.error("יש להזין סיבה למחיקת השיחה.");
-      return;
-    }
-
-    deletionRequestInFlightRef.current = true;
-    setRequestingDeletion(true);
-    deletionIdempotencyKeyRef.current ??= crypto.randomUUID();
-    try {
-      const { data: result, error } = await supabase.rpc("request_conversation_deletion", {
-        _conversation_id: conversationId,
-        _reason: reason,
-        _idempotency_key: deletionIdempotencyKeyRef.current,
-        _confirmed: true,
-      });
-
-      const request = result?.[0];
-      if (
-        error ||
-        !request ||
-        typeof request.id !== "string" ||
-        typeof request.requested_at !== "string" ||
-        ![
-          "access_blocked",
-          "blocked_retention",
-          "ready_for_deletion",
-          "processing",
-          "active_system_completed",
-          "completed",
-          "failed",
-        ].includes(request.status)
-      ) {
-        toast.error("יצירת בקשת המחיקה נכשלה. ניתן לנסות שוב בלי ליצור בקשה כפולה.");
-        return;
-      }
-
-      deletionIdempotencyKeyRef.current = null;
-      setDeletionReason("");
-      toast.success(
-        request.status === "access_blocked"
-          ? "הגישה הרגילה לשיחה נחסמה. המחיקה הפיזית עדיין תלויה בכל שלבי השרת."
-          : request.status === "blocked_retention"
-            ? "בקשת המחיקה תועדה וממתינה להכרעת שימור. תוכן לא נמחק."
-            : "בקשת המחיקה תועדה. השלמתה תלויה בכל שלבי השרת.",
-      );
-    } catch {
-      toast.error("יצירת בקשת המחיקה נכשלה. ניתן לנסות שוב בלי ליצור בקשה כפולה.");
-    } finally {
-      deletionRequestInFlightRef.current = false;
-      setRequestingDeletion(false);
-    }
-  };
-
   const sendMessage = async () => {
     const content = messageInput.trim();
     if (!content || sendingMessage || !data?.currentOperator?.id) return;
@@ -965,30 +1003,12 @@ function ConvView() {
                   </SelectContent>
                 </Select>
               </div>
-              <div className="rounded-lg border border-destructive/30 p-3">
-                <label className="text-xs font-medium text-destructive">בקשת מחיקת שיחה מלאה</label>
-                <p className="mt-1 text-xs text-muted-foreground">
-                  זו אינה סגירת שיחה. הבקשה מתועדת בלבד עד שמדיניות השימור וכל שלבי המחיקה מאושרים
-                  ומושלמים.
-                </p>
-                <Textarea
-                  className="mb-2 mt-2 min-h-20"
-                  value={deletionReason}
-                  onChange={(event) => setDeletionReason(event.target.value)}
-                  placeholder="סיבה מפורשת לבקשת המחיקה"
-                  maxLength={500}
-                  disabled={requestingDeletion}
+              {user && (
+                <ConversationDeletionRequest
+                  key={`${user.id}:${conversationId}`}
+                  conversationId={conversationId}
                 />
-                <Button
-                  type="button"
-                  variant="destructive"
-                  size="sm"
-                  onClick={() => void requestConversationDeletion()}
-                  disabled={requestingDeletion || deletionReason.trim().length < 3}
-                >
-                  {requestingDeletion ? "מתעד בקשה…" : "אישור ותיעוד בקשת מחיקה"}
-                </Button>
-              </div>
+              )}
             </CardContent>
           </Card>
 

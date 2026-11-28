@@ -1,6 +1,9 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { runRestoreRecoveryImport, type RestoreRecoveryImport } from "./orchestration.ts";
+import { runRestoreDeletionReplay, type ReplayClaim } from "./replay.ts";
+import { runDeletionWorkflowStep } from "../process-deletion-workflows/orchestration.ts";
+import { createDeletionWorkflowIo } from "../process-deletion-workflows/worker-io.ts";
 import {
   readRecoveryConnectionConfig,
   validateRecoveryEnvelopeConfiguration,
@@ -69,6 +72,7 @@ Deno.serve(async (request) => {
           externalLockId: string;
           externalAuthorityId: string;
           releaseEvidenceHash: string;
+          authorizationEvidenceHash?: string;
         };
   };
   try {
@@ -76,21 +80,124 @@ Deno.serve(async (request) => {
   } catch {
     return json(400, { code: "invalid_json" });
   }
-  if (!body.payload || !["import", "release"].includes(body.action ?? "")) {
+  if (
+    !body?.payload ||
+    typeof body.payload !== "object" ||
+    !["import", "release", "authorize_replay", "replay"].includes(body.action ?? "")
+  ) {
     return json(400, { code: "unsupported_recovery_action" });
   }
   const configurationFailure = validateRecoveryEnvelopeConfiguration(body.payload, recoveryConfig);
   if (configurationFailure) {
     return json(409, { code: configurationFailure });
   }
+  const isReplay = body.action === "authorize_replay" || body.action === "replay";
   const trusted = createClient(url, service, {
     auth: { persistSession: false, autoRefreshToken: false },
+    ...(isReplay && {
+      global: {
+        fetch: (input, init) =>
+          fetch(input, {
+            ...init,
+            signal: AbortSignal.any([
+              AbortSignal.timeout(10_000),
+              ...(init?.signal ? [init.signal] : []),
+            ]),
+          }),
+      },
+    }),
   });
   const rpc = async (name: string, args: Record<string, unknown>) => {
     const { data, error } = await trusted.rpc(name, args);
     if (error) throw new Error(name.replace(/_for_server$/, "") + "_failed");
     return data;
   };
+  if (isReplay) {
+    if (!recoveryConfig.replayEnabled || Deno.env.get("DELETION_WORKFLOW_ENABLED") !== "true") {
+      return json(503, { code: "recovery_deletion_replay_disabled" });
+    }
+    const idPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+    const replay = body.payload as {
+      eventId: string;
+      eventVersion: number;
+      authorizationEvidenceHash?: string;
+    };
+    if (
+      typeof replay.eventId !== "string" ||
+      !idPattern.test(replay.eventId) ||
+      !Number.isSafeInteger(replay.eventVersion) ||
+      replay.eventVersion < 1 ||
+      replay.eventVersion > 2_147_483_647
+    )
+      return json(400, { code: "invalid_recovery_replay_event" });
+    const event = { _event_id: replay.eventId, _event_version: replay.eventVersion };
+    try {
+      if (body.action === "authorize_replay") {
+        const hash = replay.authorizationEvidenceHash;
+        if (typeof hash !== "string" || !/^[a-f0-9]{64}$/.test(hash)) {
+          return json(400, { code: "recovery_replay_authorization_invalid" });
+        }
+        await rpc("authorize_restore_deletion_replay_for_server", {
+          _event_id: event._event_id,
+          _expected_version: event._event_version,
+          _authorization_evidence_hash: hash,
+        });
+        return json(200, { status: "authorized" });
+      }
+      const replayArgs = (claim: ReplayClaim) => ({
+        _request_kind: claim.request_kind,
+        _request_id: claim.request_id,
+        _replay_claim_token: claim.claim_token,
+      });
+      const result = await runRestoreDeletionReplay({
+        async claim() {
+          const rows = await rpc("claim_current_restore_deletion_replay_for_server", event);
+          if (!Array.isArray(rows) || rows.length > 1)
+            throw new Error("invalid_recovery_replay_claim");
+          if (rows.length === 0) return null;
+          const claim = rows[0];
+          if (
+            !claim ||
+            !["account", "conversation"].includes(claim.request_kind) ||
+            typeof claim.request_id !== "string" ||
+            !idPattern.test(claim.request_id) ||
+            typeof claim.claim_token !== "string" ||
+            !idPattern.test(claim.claim_token)
+          )
+            throw new Error("invalid_recovery_replay_claim");
+          return claim as ReplayClaim;
+        },
+        runStep(claim) {
+          const io = createDeletionWorkflowIo(trusted, {
+            eventId: replay.eventId,
+            eventVersion: replay.eventVersion,
+            claimToken: claim.claim_token,
+          });
+          return runDeletionWorkflowStep(io, claim.request_kind, claim.request_id);
+        },
+        async complete(claim) {
+          await rpc("complete_restore_deletion_workflow_replay_for_server", {
+            ...event,
+            ...replayArgs(claim),
+          });
+        },
+        async fail(claim, code) {
+          await rpc("fail_restore_deletion_replay_for_server", {
+            _event_id: replay.eventId,
+            _request_kind: claim.request_kind,
+            _request_id: claim.request_id,
+            _claim_token: claim.claim_token,
+            _failure_code: code,
+          });
+        },
+      });
+      return json(200, result);
+    } catch (error) {
+      return json(409, {
+        code: error instanceof Error ? error.message : "recovery_deletion_replay_failed",
+      });
+    }
+  }
   if (body.action === "release") {
     if (!recoveryConfig.releaseEnabled) {
       return json(503, { code: "recovery_release_disabled" });
@@ -159,7 +266,7 @@ Deno.serve(async (request) => {
           await rpc("record_restore_reconciliation_for_server", {
             _event_id: eventId,
             _event_version: eventVersion,
-            _manifest_id: body.payload!.manifestId,
+            _manifest_id: importPayload.manifestId,
             _category: entry.category,
             _outcome: entry.outcome,
             _matched_count: entry.matchedCount,
@@ -172,7 +279,7 @@ Deno.serve(async (request) => {
           await rpc("stage_restore_deletion_replay_for_server", {
             _event_id: eventId,
             _event_version: eventVersion,
-            _manifest_id: body.payload!.manifestId,
+            _manifest_id: importPayload.manifestId,
             _request_kind: entry.requestKind,
             _request_id: entry.requestId,
             _policy_version: entry.policyVersion,

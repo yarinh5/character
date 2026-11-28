@@ -24,6 +24,14 @@ beforeEach(() => {
 });
 
 describe("account deletion request preparation", () => {
+  it("does not offer self-service deletion in staff account settings", () => {
+    render(<AccountSecurityCard userId="staff-a" email="staff@example.com" />);
+
+    expect(screen.getByRole("button", { name: "שלח איפוס סיסמה" })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: "בקשת מחיקת חשבון" })).not.toBeInTheDocument();
+    expect(io.invoke).not.toHaveBeenCalled();
+  });
+
   it("creates one idempotent verification request without claiming deletion", async () => {
     const write = deferred<{ data: unknown; error: unknown }>();
     io.invoke.mockReturnValue(write.promise);
@@ -32,6 +40,7 @@ describe("account deletion request preparation", () => {
       <AccountSecurityCard
         userId="client-a"
         email="client@example.com"
+        allowSelfDeletion
         onDeletionRequested={onDeletionRequested}
       />,
     );
@@ -76,7 +85,7 @@ describe("account deletion request preparation", () => {
       },
       error: null,
     });
-    render(<AccountSecurityCard userId="client-a" email="client@example.com" />);
+    render(<AccountSecurityCard userId="client-a" email="client@example.com" allowSelfDeletion />);
     fireEvent.click(screen.getByRole("button", { name: "בקשת מחיקת חשבון" }));
     fireEvent.click(screen.getByRole("button", { name: "שלח בקשה" }));
 
@@ -86,7 +95,7 @@ describe("account deletion request preparation", () => {
 
   it("keeps the dialog open when the server result cannot be verified", async () => {
     io.invoke.mockResolvedValue({ data: { request: { status: "completed" } }, error: null });
-    render(<AccountSecurityCard userId="client-a" email="client@example.com" />);
+    render(<AccountSecurityCard userId="client-a" email="client@example.com" allowSelfDeletion />);
     fireEvent.click(screen.getByRole("button", { name: "בקשת מחיקת חשבון" }));
     fireEvent.click(screen.getByRole("button", { name: "שלח בקשה" }));
 
@@ -106,7 +115,7 @@ describe("account deletion request preparation", () => {
       },
       error: null,
     });
-    render(<AccountSecurityCard userId="client-a" email="client@example.com" />);
+    render(<AccountSecurityCard userId="client-a" email="client@example.com" allowSelfDeletion />);
     fireEvent.click(screen.getByRole("button", { name: "בקשת מחיקת חשבון" }));
 
     const submit = screen.getByRole("button", { name: "שלח בקשה" });

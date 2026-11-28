@@ -11,8 +11,12 @@ const basePolicySql = readFileSync(
   new URL("../../../migrations/20261111140000_wp10_deletion_retention_policy.sql", import.meta.url),
   "utf8",
 );
-const worker = readFileSync(
+const workerEntrypoint = readFileSync(
   new URL("../../../functions/process-deletion-workflows/index.ts", import.meta.url),
+  "utf8",
+);
+const workerIo = readFileSync(
+  new URL("../../../functions/process-deletion-workflows/worker-io.ts", import.meta.url),
   "utf8",
 );
 const orchestration = readFileSync(
@@ -76,13 +80,15 @@ test("ledger values and financial classifications are preserved", () => {
 });
 
 test("the existing worker calls the real retention RPC and keeps execution disabled by default", () => {
-  assert.match(worker, /execute_account_retention_minimization_for_server/);
-  assert.match(worker, /block_account_retention_minimization_for_server/);
-  assert.match(worker, /_claim_token: claimToken/);
+  assert.match(workerEntrypoint, /runDeletionWorkflowStep\(\s*createDeletionWorkflowIo\(trusted\)/);
+  assert.match(workerIo, /execute_account_retention_minimization_for_server/);
+  assert.match(workerIo, /block_account_retention_minimization_for_server/);
+  assert.match(workerIo, /_claim_token: claimToken/);
   assert.match(orchestration, /evidence\.completion_ready !== true/);
   assert.match(orchestration, /await io\.blockRetention/);
-  assert.doesNotMatch(worker, /retention_classification_not_approved/);
-  assert.match(worker, /DELETION_WORKFLOW_ENABLED/);
+  assert.doesNotMatch(workerEntrypoint, /retention_classification_not_approved/);
+  assert.doesNotMatch(workerIo, /retention_classification_not_approved/);
+  assert.match(workerEntrypoint, /DELETION_WORKFLOW_ENABLED/);
   assert.match(basePolicySql, /'deletion_scheduler_enabled', 'false'::jsonb/);
   assert.doesNotMatch(sql, /deletion_scheduler_enabled'\s*,\s*'true'/);
 });

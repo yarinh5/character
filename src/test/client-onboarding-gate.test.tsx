@@ -7,6 +7,7 @@ const io = vi.hoisted(() => ({
   userId: "client-a",
   navigate: vi.fn(),
   signOut: vi.fn(),
+  showNotice: vi.fn(),
   renderProtected: vi.fn(),
   pendingClientRead: null as Promise<{
     data: unknown;
@@ -15,6 +16,8 @@ const io = vi.hoisted(() => ({
   responses: {} as Record<string, { data: unknown; error: { message: string } | null }>,
   consentResponse: { data: [] as unknown, error: null as { message: string } | null },
 }));
+
+vi.mock("sonner", () => ({ toast: { warning: io.showNotice } }));
 
 vi.mock("@tanstack/react-router", () => ({
   useNavigate: () => io.navigate,
@@ -85,6 +88,7 @@ beforeEach(() => {
   io.userId = "client-a";
   io.navigate.mockReset();
   io.signOut.mockReset().mockResolvedValue(undefined);
+  io.showNotice.mockReset();
   io.renderProtected.mockReset();
   io.pendingClientRead = null;
   io.responses = {
@@ -309,6 +313,24 @@ describe("client onboarding navigation gate", () => {
     mount();
     await waitFor(() => expect(io.signOut).toHaveBeenCalledTimes(1));
     expect(io.navigate).toHaveBeenCalledWith({ to: "/login" });
+    expect(io.showNotice).not.toHaveBeenCalled();
+    expect(screen.queryByText("Protected content")).not.toBeInTheDocument();
+  });
+
+  it("explains a confirmed deletion block without admitting the client or skipping sign-out", async () => {
+    io.pathname = "/app/chat/case-a";
+    io.responses.profiles = {
+      data: { status: "deletion_requested", deleted_at: null, pii_archived_at: null },
+      error: null,
+    };
+    mount();
+
+    await waitFor(() => expect(io.navigate).toHaveBeenCalledWith({ to: "/login" }));
+    expect(io.signOut).toHaveBeenCalledTimes(1);
+    expect(io.showNotice).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining("בקשת המחיקה"),
+      expect.objectContaining({ description: expect.stringContaining("דוא״ל") }),
+    );
     expect(screen.queryByText("Protected content")).not.toBeInTheDocument();
   });
 });

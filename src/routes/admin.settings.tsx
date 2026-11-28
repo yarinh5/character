@@ -336,13 +336,7 @@ function SettingsPage() {
                   </form>
                 </CardContent>
               </Card>
-              <AccountSecurityCard
-                userId={user?.id}
-                email={profileForm.email}
-                onDeletionRequested={() =>
-                  setProfileForm((current) => ({ ...current, status: "deletion_requested" }))
-                }
-              />
+              <AccountSecurityCard userId={user?.id} email={profileForm.email} />
               <NotificationSettingsCard role={role} />
             </>
           )}

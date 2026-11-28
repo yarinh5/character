@@ -20,6 +20,10 @@ const workerEntrypoint = readFileSync(
   new URL("../../../functions/process-deletion-workflows/index.ts", import.meta.url),
   "utf8",
 );
+const workerIo = readFileSync(
+  new URL("../../../functions/process-deletion-workflows/worker-io.ts", import.meta.url),
+  "utf8",
+);
 const workerOrchestration = readFileSync(
   new URL("../../../functions/process-deletion-workflows/orchestration.ts", import.meta.url),
   "utf8",
@@ -49,15 +53,12 @@ test("conversation status and client text writers check the deletion gate under 
     .filter((entry) => entry.endsWith(".sql"))
     .sort()
     .reverse();
-  for (const [name, mutation] of [
-    ["admin_set_conversation_status", /UPDATE public\.conversations/i],
-    ["send_client_message", /INSERT INTO public\.credit_wallets/i],
-  ]) {
+  function effectiveBody(name, signature = "[^)]*") {
+    const qualifiedName = name.replace(".", "\\.");
     const declaration = new RegExp(
-      `CREATE(?: OR REPLACE)? FUNCTION\\s+public\\.${name}\\s*\\(`,
+      `CREATE(?: OR REPLACE)? FUNCTION\\s+${qualifiedName}\\s*\\(\\s*${signature}\\s*\\)`,
       "i",
     );
-    let body;
     for (const migration of migrations) {
       const source = readFileSync(new URL(migration, directory), "utf8");
       const start = source.search(declaration);
@@ -68,14 +69,43 @@ test("conversation status and client text writers check the deletion gate under 
       const bodyStart = delimiter.index + delimiter[0].length;
       const bodyEnd = definition.indexOf(delimiter[1], bodyStart);
       assert.ok(bodyEnd > bodyStart, `${name} must have a complete body`);
-      body = definition.slice(bodyStart, bodyEnd);
-      break;
+      return definition.slice(bodyStart, bodyEnd);
     }
-    assert.ok(body, `${name} must have an effective definition`);
+    assert.fail(`${name} must have an effective definition`);
+  }
+  const clientSignature = String.raw`_conversation_id\s+uuid\s*,\s*_content\s+text`;
+  const normalizedBody = (body) => body.replace(/\s+/g, " ").trim();
+  assert.equal(
+    normalizedBody(effectiveBody("public.send_client_message", clientSignature)),
+    "SELECT private.send_client_text_message(_conversation_id, _content, NULL::uuid);",
+  );
+  assert.equal(
+    normalizedBody(
+      effectiveBody(
+        "public.send_client_message",
+        clientSignature + String.raw`\s*,\s*_idempotency_key\s+uuid`,
+      ),
+    ),
+    "BEGIN IF _idempotency_key IS NULL THEN RAISE EXCEPTION 'client_text_send_key_required'; END IF; RETURN private.send_client_text_message(_conversation_id, _content, _idempotency_key); END;",
+  );
+  for (const [name, mutation] of [
+    ["public.admin_set_conversation_status", /UPDATE public\.conversations/i],
+    ["private.send_client_text_message", /INSERT INTO public\.credit_wallets/i],
+  ]) {
+    const body = effectiveBody(name);
     const rowLock = body.search(/FOR UPDATE/i);
     const gate = body.indexOf("private.conversation_deletion_blocks_access(");
     const write = body.search(mutation);
     assert.ok(rowLock >= 0 && gate > rowLock && write > gate, `${name}: gate must precede writes`);
+    if (name === "private.send_client_text_message") {
+      const receiptLookup = body.search(
+        /SELECT \* INTO _receipt FROM private\.client_text_send_receipts/i,
+      );
+      assert.ok(
+        receiptLookup > gate && receiptLookup < write,
+        "replay also passes the deletion gate",
+      );
+    }
   }
 });
 
@@ -201,7 +231,14 @@ test("partial completion cannot be reported as active-system completion", () => 
 test("email verification, provider session revocation and cancellation are connected to fenced server transitions", () => {
   assert.match(sharedOrchestration, /prepareVerification\(request\.id, tokenHash/);
   assert.match(sharedOrchestration, /sendMagicLink\([\s\S]*request: request\.id, token/);
-  assert.match(sharedOrchestration, /verifyDeletion\(requestId, tokenHash, identity\.id\)/);
+  assert.match(
+    sharedOrchestration,
+    /verifyAndClaimRevocation\(requestId, tokenHash, identity\.id\)/,
+  );
+  assert.match(
+    sharedOrchestration,
+    /prepareRetry\(request\.id, identity\.id, await io\.sha256\(token\), expiry\(30\)\)/,
+  );
   assert.match(sharedOrchestration, /revokeGlobalSessions\(accessToken\)/);
   assert.match(
     sharedOrchestration,
@@ -224,18 +261,20 @@ test("email verification, provider session revocation and cancellation are conne
 
 test("the disabled worker executes DB, Storage and Auth operations before persisting completion", () => {
   assert.match(workerEntrypoint, /DELETION_WORKFLOW_ENABLED/);
-  assert.match(workerEntrypoint, /execute_account_deletion_database_step_for_server/);
-  assert.match(workerEntrypoint, /execute_conversation_deletion_database_step_for_server/);
-  assert.match(workerEntrypoint, /trusted\.storage\.from\(bucketId\)\.remove/);
-  assert.match(workerEntrypoint, /trusted\.auth\.admin\.deleteUser\(userId, true\)/);
-  assert.match(workerEntrypoint, /execute_account_retention_minimization_for_server/);
-  assert.match(workerEntrypoint, /block_account_retention_minimization_for_server/);
-  assert.match(workerEntrypoint, /complete_account_deletion_step_for_server/);
-  assert.match(workerEntrypoint, /fail_account_deletion_step_for_server/);
-  assert.match(workerOrchestration, /await io\.executeDatabase/);
+  assert.match(workerEntrypoint, /import \{ createDeletionWorkflowIo \} from "\.\/worker-io\.ts"/);
+  assert.match(workerEntrypoint, /runDeletionWorkflowStep\(\s*createDeletionWorkflowIo\(trusted\)/);
+  assert.match(workerIo, /execute_account_deletion_database_step_for_server/);
+  assert.match(workerIo, /execute_conversation_deletion_database_step_for_server/);
+  assert.match(workerIo, /trusted\.storage\.from\(bucketId\)\.remove/);
+  assert.match(workerIo, /trusted\.auth\.admin\.deleteUser\(userId, true\)/);
+  assert.match(workerIo, /execute_account_retention_minimization_for_server/);
+  assert.match(workerIo, /block_account_retention_minimization_for_server/);
+  assert.match(workerIo, /complete_account_deletion_step_for_server/);
+  assert.match(workerIo, /fail_account_deletion_step_for_server/);
+  assert.match(workerOrchestration, /await mutate\(\(\) => io\.executeDatabase/);
   assert.match(workerOrchestration, /await io\.removeStorage/);
   assert.match(workerOrchestration, /await io\.storageObjectExists/);
-  assert.match(workerOrchestration, /await io\.softDeleteAuthUser/);
+  assert.match(workerOrchestration, /await mutate\(\(\) => io\.softDeleteAuthUser/);
   assert.match(
     workerOrchestration,
     /await io\.complete\(kind, requestId, claim\.step_name, claim\.claim_token, evidence\)/,

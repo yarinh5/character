@@ -19,6 +19,8 @@ import { Slider } from "@/components/ui/slider";
 type DiscoveryCity = {
   id: string;
   display_name_he: string;
+  latitude: number | null;
+  longitude: number | null;
 };
 
 type DiscoveryFilterData = {
@@ -39,7 +41,7 @@ async function fetchAvailableCities() {
     await Promise.all([
       supabase
         .from("discovery_cities")
-        .select("id, display_name_he")
+        .select("id, display_name_he, latitude, longitude")
         .eq("is_active", true)
         .order("display_name_he"),
       supabase
@@ -188,6 +190,7 @@ export function DiscoveryFilters({ filters, onChange }: DiscoveryFiltersProps) {
               {citiesQuery.data?.cities.map((city) => (
                 <SelectItem key={city.id} value={city.id}>
                   {city.display_name_he}
+                  {(city.latitude === null || city.longitude === null) && " (מרחק לא ידוע)"}
                 </SelectItem>
               ))}
             </SelectContent>

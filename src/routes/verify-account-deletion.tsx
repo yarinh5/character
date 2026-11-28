@@ -18,13 +18,12 @@ export function VerifyAccountDeletionPage() {
   const { loading, session, signOut } = useAuth();
   const navigate = useNavigate();
   const [submitting, setSubmitting] = useState(false);
-  const [failure, setFailure] = useState(false);
+  const [unconfirmed, setUnconfirmed] = useState(false);
   const { request: requestId, token } = Route.useSearch();
 
   const confirm = async () => {
-    if (!requestId || !token || !session?.user.id || submitting) return;
+    if (!requestId || !token || !session?.user.id || submitting || unconfirmed) return;
     setSubmitting(true);
-    setFailure(false);
     try {
       const { data, error } = await supabase.functions.invoke("account-deletion-verify", {
         body: { request_id: requestId, token },
@@ -36,13 +35,13 @@ export function VerifyAccountDeletionPage() {
         data.status !== "cancellation_window" ||
         data.sessions_revoked !== true
       ) {
-        setFailure(true);
+        setUnconfirmed(true);
         return;
       }
       await signOut();
       await navigate({ to: "/login", replace: true });
     } catch {
-      setFailure(true);
+      setUnconfirmed(true);
     } finally {
       setSubmitting(false);
     }
@@ -61,13 +60,30 @@ export function VerifyAccountDeletionPage() {
         <CardHeader>
           <CardTitle>אימות בקשת מחיקת חשבון</CardTitle>
           <CardDescription>
-            האישור יחסום פעילות עסקית חדשה, יבטל את הסשנים הקיימים ויפתח חלון ביטול של שבעה ימים.
+            האישור יחסום פעילות עסקית חדשה ויבטל את הסשנים הקיימים. האישור הראשון פותח חלון ביטול של
+            שבעה ימים; אימות חוזר אינו מאריך אותו.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
-          {failure && <p role="alert">האימות נכשל. הבקשה לא סומנה כמאושרת.</p>}
-          <Button className="w-full" onClick={() => void confirm()} disabled={submitting}>
-            {submitting ? "מאמת…" : "אשר את בקשת המחיקה"}
+          {unconfirmed && (
+            <p role="alert">
+              לא התקבל אישור לתוצאת האימות. אפשר לבדוק את מצב הבקשה ולהתחבר מחדש אם נדרש.
+            </p>
+          )}
+          <Button
+            className="w-full"
+            onClick={() =>
+              unconfirmed
+                ? void navigate({
+                    to: "/cancel-account-deletion",
+                    search: { request: null, token: null },
+                    replace: true,
+                  })
+                : void confirm()
+            }
+            disabled={submitting}
+          >
+            {submitting ? "מאמת…" : unconfirmed ? "בדיקת מצב הבקשה" : "אשר את בקשת המחיקה"}
           </Button>
         </CardContent>
       </Card>

@@ -499,6 +499,104 @@ describe("operator chat read-only responsibility", () => {
 
     await waitFor(() => expect(opener).toHaveFocus());
     expect(rpcMock).not.toHaveBeenCalledWith("report_client_as_operator", expect.anything());
+    expect(rpcMock).not.toHaveBeenCalledWith("submit_operator_chat_report", expect.anything());
+  });
+
+  it("reuses an unconfirmed report request for an unchanged retry", async () => {
+    const baseRpc = rpcMock.getMockImplementation()!;
+    let attempts = 0;
+    rpcMock.mockImplementation((name: string, args?: { _request_id?: string }) => {
+      if (name === "submit_operator_chat_report" || name === "report_client_as_operator") {
+        attempts += 1;
+        if (attempts === 1) {
+          return Promise.resolve({ data: null, error: { message: "connection lost" }, status: 0 });
+        }
+        return Promise.resolve({ data: args?._request_id, error: null, status: 200 });
+      }
+      return baseRpc(name, args);
+    });
+    await renderChat();
+    const opener = screen.getAllByRole("button", { name: "דווח" })[0];
+    fireEvent.click(opener);
+    const dialog = screen.getByRole("dialog", { name: "דיווח על לקוח" });
+    const reason = within(dialog).getByRole("textbox", { name: "סיבה קצרה" });
+    fireEvent.change(reason, { target: { value: "  סיבה לבדיקה  " } });
+    const submit = within(dialog).getByRole("button", { name: "שלח דיווח" });
+    fireEvent.click(submit);
+    await waitFor(() => expect(submit).toBeEnabled());
+    expect(reason).toHaveValue("  סיבה לבדיקה  ");
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(toast.error).toHaveBeenCalledWith(
+      "לא התקבל אישור לדיווח. אפשר לנסות שוב בלי לערוך את הדיווח.",
+    );
+
+    fireEvent.click(submit);
+    await waitFor(() => expect(dialog).not.toBeInTheDocument());
+    await waitFor(() => expect(opener).toHaveFocus());
+    const submissions = rpcMock.mock.calls.filter(
+      ([name]) => name === "submit_operator_chat_report",
+    );
+    expect(submissions).toHaveLength(2);
+    expect(submissions[0]?.[1]).toMatchObject({
+      _conversation_id: conversationId,
+      _request_id: expect.stringMatching(/^[0-9a-f-]{36}$/i),
+      _reason: "סיבה לבדיקה",
+    });
+    expect(submissions[1]).toEqual(submissions[0]);
+    expect(toast.success).toHaveBeenCalledWith("הדיווח נשלח לאדמין");
+  });
+
+  it("does not carry a report draft or its late receipt into another conversation", async () => {
+    const pending = deferred<{ data: string; error: null; status: number }>();
+    const baseRpc = rpcMock.getMockImplementation()!;
+    let requestId = "";
+    rpcMock.mockImplementation((name: string, args?: { _request_id?: string }) => {
+      if (name !== "submit_operator_chat_report") return baseRpc(name, args);
+      requestId = args?._request_id ?? "";
+      return pending.promise;
+    });
+    const view = await renderChat();
+    fireEvent.click(screen.getAllByRole("button", { name: "דווח" })[0]);
+    fireEvent.change(screen.getByRole("textbox", { name: "סיבה קצרה" }), {
+      target: { value: "דיווח לשיחה הראשונה" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "שלח דיווח" }));
+    expect(requestId).not.toBe("");
+
+    testState.conversationId = "00000000-0000-4000-8000-000000000002";
+    view.rerender(
+      <TooltipProvider>
+        <OperatorChatPage />
+      </TooltipProvider>,
+    );
+    await screen.findByPlaceholderText(/השיחה בטיפול עובד אחר|כתוב כ/);
+    expect(screen.queryByRole("dialog", { name: "דיווח על לקוח" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getAllByRole("button", { name: "דווח" })[0]);
+    expect(screen.getByRole("textbox", { name: "סיבה קצרה" })).toHaveValue("");
+    await act(async () => pending.resolve({ data: requestId, error: null, status: 200 }));
+    expect(screen.getByRole("dialog", { name: "דיווח על לקוח" })).toBeInTheDocument();
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+
+  it("ignores a report receipt after the chat route unmounts", async () => {
+    const pending = deferred<{ data: string; error: null; status: number }>();
+    const baseRpc = rpcMock.getMockImplementation()!;
+    let requestId = "";
+    rpcMock.mockImplementation((name: string, args?: { _request_id?: string }) => {
+      if (name !== "submit_operator_chat_report") return baseRpc(name, args);
+      requestId = args?._request_id ?? "";
+      return pending.promise;
+    });
+    const view = await renderChat();
+    fireEvent.click(screen.getAllByRole("button", { name: "דווח" })[0]);
+    fireEvent.change(screen.getByRole("textbox", { name: "סיבה קצרה" }), {
+      target: { value: "דיווח לפני יציאה" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "שלח דיווח" }));
+    expect(requestId).not.toBe("");
+    view.unmount();
+    await act(async () => pending.resolve({ data: requestId, error: null, status: 200 }));
+    expect(toast.success).not.toHaveBeenCalled();
   });
 
   it("returns focus inside the client details sheet when its block dialog is dismissed", async () => {
@@ -542,6 +640,202 @@ describe("operator chat read-only responsibility", () => {
       expect(stableMocks.suspendReadAccess).toHaveBeenCalledOnce();
     },
   );
+
+  it("keeps the transcript and composer mounted when the points refresh returns the same operator", async () => {
+    const view = await renderLegacyText("mine");
+    const composer = screen.getByRole("textbox", { name: "הודעה ללקוח" });
+    fireEvent.change(composer, { target: { value: "טיוטה בזמן עדכון ניקוד" } });
+    const previous = stableMocks.operator;
+    rpcMock.mockClear();
+    try {
+      stableMocks.operator = { ...previous };
+      view.rerender(
+        <TooltipProvider>
+          <OperatorChatPage />
+        </TooltipProvider>,
+      );
+      expect(screen.queryByRole("textbox", { name: "הודעה ללקוח" })).toBe(composer);
+      expect(composer).toHaveValue("טיוטה בזמן עדכון ניקוד");
+      expect(rpcMock).not.toHaveBeenCalledWith("get_operator_conversation_responsibility", {
+        _conversation_id: conversationId,
+      });
+    } finally {
+      stableMocks.operator = previous;
+    }
+  });
+
+  it("keeps an unsent draft through a temporary access failure and recheck", async () => {
+    const view = await renderLegacyText();
+    const composer = textComposer();
+    fireEvent.change(composer, { target: { value: "טיוטה לאחר ניתוק" } });
+
+    testState.readAccessState = "error";
+    testState.readAccessGeneration += 1;
+    view.rerender(
+      <TooltipProvider>
+        <OperatorChatPage />
+      </TooltipProvider>,
+    );
+    expect(screen.getByText("בדיקת ההרשאה נכשלה")).toBeInTheDocument();
+    expect(textCalls()).toHaveLength(0);
+
+    testState.readAccessState = "allowed";
+    view.rerender(
+      <TooltipProvider>
+        <OperatorChatPage />
+      </TooltipProvider>,
+    );
+    expect(await screen.findByRole("textbox", { name: "הודעה ללקוח" })).toHaveValue(
+      "טיוטה לאחר ניתוק",
+    );
+    expect(textCalls()).toHaveLength(0);
+  });
+
+  it("clears an unsent draft after confirmed access denial", async () => {
+    const view = await renderLegacyText();
+    fireEvent.change(textComposer(), { target: { value: "טיוטה לא מורשית" } });
+
+    testState.readAccessState = "denied";
+    testState.readAccessGeneration += 1;
+    view.rerender(
+      <TooltipProvider>
+        <OperatorChatPage />
+      </TooltipProvider>,
+    );
+    expect(screen.getByText("הגישה לשיחה בוטלה")).toBeInTheDocument();
+
+    testState.readAccessState = "allowed";
+    view.rerender(
+      <TooltipProvider>
+        <OperatorChatPage />
+      </TooltipProvider>,
+    );
+    expect(await screen.findByRole("textbox", { name: "הודעה ללקוח" })).toHaveValue("");
+    expect(textCalls()).toHaveLength(0);
+  });
+
+  it("does not carry a draft into another conversation", async () => {
+    const view = await renderLegacyText();
+    fireEvent.change(textComposer(), { target: { value: "טיוטה לשיחה הראשונה" } });
+
+    testState.conversationId = "00000000-0000-4000-8000-000000000002";
+    view.rerender(
+      <TooltipProvider>
+        <OperatorChatPage />
+      </TooltipProvider>,
+    );
+    expect(await screen.findByRole("textbox", { name: "הודעה ללקוח" })).toHaveValue("");
+    expect(textCalls()).toHaveLength(0);
+  });
+
+  it("does not expose an unknown in-flight send as a retryable draft after access fails", async () => {
+    const view = await renderLegacyText();
+    const pending = deferred<ReturnType<typeof lateTextResult>>();
+    const prior = rpcMock.getMockImplementation()!;
+    rpcMock.mockImplementation((name: string, ...args: unknown[]) =>
+      name === "send_operator_message" ? pending.promise : prior(name, ...args),
+    );
+    fireEvent.change(textComposer(), { target: { value: "הודעה שייתכן שנקלטה" } });
+    fireEvent.click(screen.getByRole("button", { name: "שליחת הודעה" }));
+    await waitFor(() => expect(textCalls()).toHaveLength(1));
+
+    testState.readAccessState = "error";
+    testState.readAccessGeneration += 1;
+    view.rerender(
+      <TooltipProvider>
+        <OperatorChatPage />
+      </TooltipProvider>,
+    );
+    await act(async () => pending.resolve(lateTextResult()));
+    testState.readAccessState = "allowed";
+    view.rerender(
+      <TooltipProvider>
+        <OperatorChatPage />
+      </TooltipProvider>,
+    );
+    expect(await screen.findByRole("textbox", { name: "הודעה ללקוח" })).toHaveValue("");
+    expect(textCalls()).toHaveLength(1);
+  });
+
+  it("keeps the draft if access fails before ownership returns and the send starts", async () => {
+    const view = await renderLegacyText("mine");
+    const pending = deferred<{ data: { state: "mine"; cycle_id: string }[]; error: null }>();
+    const prior = rpcMock.getMockImplementation()!;
+    rpcMock.mockClear();
+    rpcMock.mockImplementation((name: string, ...args: unknown[]) =>
+      name === "get_operator_conversation_responsibility" ? pending.promise : prior(name, ...args),
+    );
+    fireEvent.change(textComposer(), { target: { value: "טיוטה בהמתנה לאימות בעלות" } });
+    fireEvent.click(screen.getByRole("button", { name: "שליחת הודעה" }));
+    expect(rpcMock).toHaveBeenCalledWith("get_operator_conversation_responsibility", {
+      _conversation_id: conversationId,
+    });
+    expect(textCalls()).toHaveLength(0);
+
+    testState.readAccessState = "error";
+    testState.readAccessGeneration += 1;
+    view.rerender(
+      <TooltipProvider>
+        <OperatorChatPage />
+      </TooltipProvider>,
+    );
+    expect(screen.queryByRole("textbox", { name: "הודעה ללקוח" })).not.toBeInTheDocument();
+    rpcMock.mockImplementation(prior);
+    await act(async () =>
+      pending.resolve({ data: [{ state: "mine", cycle_id: cycleId }], error: null }),
+    );
+    testState.readAccessState = "allowed";
+    view.rerender(
+      <TooltipProvider>
+        <OperatorChatPage />
+      </TooltipProvider>,
+    );
+    expect(await screen.findByRole("textbox", { name: "הודעה ללקוח" })).toHaveValue(
+      "טיוטה בהמתנה לאימות בעלות",
+    );
+    expect(textCalls()).toHaveLength(0);
+
+    fireEvent.click(screen.getByRole("button", { name: "שליחת הודעה" }));
+    await waitFor(() => expect(textCalls()).toHaveLength(1));
+    expect(textCalls()[0]?.[1]).toEqual({
+      _conversation_id: conversationId,
+      _content: "טיוטה בהמתנה לאימות בעלות",
+      _expected_cycle_id: cycleId,
+      _idempotency_key: expect.any(String),
+    });
+  });
+
+  it("retains a new unsent draft written while a different send is in flight", async () => {
+    const view = await renderLegacyText("mine");
+    const pending = deferred<ReturnType<typeof lateTextResult>>();
+    const prior = rpcMock.getMockImplementation()!;
+    rpcMock.mockImplementation((name: string, ...args: unknown[]) =>
+      name === "send_operator_message" ? pending.promise : prior(name, ...args),
+    );
+    fireEvent.change(textComposer(), { target: { value: "הודעה שכבר נשלחה לשרת" } });
+    fireEvent.click(screen.getByRole("button", { name: "שליחת הודעה" }));
+    await waitFor(() => expect(textCalls()).toHaveLength(1));
+    fireEvent.change(textComposer(), { target: { value: "טיוטה שנייה שלא נשלחה" } });
+
+    testState.readAccessState = "error";
+    testState.readAccessGeneration += 1;
+    view.rerender(
+      <TooltipProvider>
+        <OperatorChatPage />
+      </TooltipProvider>,
+    );
+    await act(async () => pending.resolve(lateTextResult()));
+    testState.readAccessState = "allowed";
+    view.rerender(
+      <TooltipProvider>
+        <OperatorChatPage />
+      </TooltipProvider>,
+    );
+    expect(await screen.findByRole("textbox", { name: "הודעה ללקוח" })).toHaveValue(
+      "טיוטה שנייה שלא נשלחה",
+    );
+    expect(textCalls()).toHaveLength(1);
+  });
 
   it("refreshes responsibility from the published conversation assignment event", async () => {
     await renderChat();
@@ -763,6 +1057,7 @@ describe("text sends follow cycle authority rather than legacy locks", () => {
           _conversation_id: conversationId,
           _content: "טיוטה אחרי הקצאה",
           _expected_cycle_id: cycleId,
+          _idempotency_key: expect.any(String),
         },
       ],
     ]);
@@ -822,6 +1117,7 @@ describe("text sends follow cycle authority rather than legacy locks", () => {
               _conversation_id: conversationId,
               _content: "בקשת טקסט",
               _expected_cycle_id: responsibility === "mine" ? cycleId : null,
+              _idempotency_key: expect.any(String),
             },
           ],
         ]),
@@ -909,6 +1205,74 @@ describe("text sends follow cycle authority rather than legacy locks", () => {
     await waitFor(() => expect(textCalls()).toHaveLength(1));
     expect(screen.getByRole("button", { name: "שליחת הודעה" })).toBeDisabled();
     await act(async () => pending.resolve(lateTextResult()));
+  });
+
+  it("reuses the same request key after an unconfirmed send, even after an atomic claim", async () => {
+    await renderLegacyText();
+    const prior = rpcMock.getMockImplementation()!;
+    let submissions = 0;
+    rpcMock.mockImplementation((name: string, ...args: unknown[]) => {
+      if (name !== "send_operator_message") return prior(name, ...args);
+      submissions += 1;
+      if (submissions !== 1) return Promise.resolve(lateTextResult());
+      testState.responsibility = "mine";
+      testState.cycleId = cycleId;
+      return Promise.resolve({
+        data: null,
+        error: { message: "connection lost", code: "" },
+        status: 0,
+      });
+    });
+    const composer = textComposer();
+    const submit = screen.getByRole("button", { name: "שליחת הודעה" });
+    const text = "הודעה ללא אישור";
+    fireEvent.change(composer, { target: { value: text } });
+    fireEvent.click(submit);
+    await waitFor(() => expect(submit).toBeEnabled());
+    expect(composer).toHaveValue(text);
+    expect(textCalls()).toHaveLength(1);
+    fireEvent.click(submit);
+    await waitFor(() => expect(composer).toHaveValue(""));
+    expect(textCalls()).toHaveLength(2);
+    const first = textCalls()[0]?.[1];
+    expect(first).toMatchObject({
+      _content: text,
+      _expected_cycle_id: null,
+      _idempotency_key: expect.any(String),
+    });
+    expect(textCalls()[1]?.[1]).toEqual({ ...first, _expected_cycle_id: cycleId });
+    expect(toast.error).toHaveBeenCalledWith(
+      "לא התקבל אישור לשליחה. אפשר לנסות שוב בלי לערוך את הטיוטה.",
+    );
+  });
+
+  it("uses a new key after the draft was edited and later restored to the same text", async () => {
+    await renderLegacyText("mine");
+    const prior = rpcMock.getMockImplementation()!;
+    rpcMock.mockImplementation((name: string, ...args: unknown[]) =>
+      name === "send_operator_message"
+        ? Promise.resolve({
+            data: null,
+            error: { message: "connection lost", code: "" },
+            status: 0,
+          })
+        : prior(name, ...args),
+    );
+    const composer = textComposer();
+    const submit = screen.getByRole("button", { name: "שליחת הודעה" });
+    const text = "טיוטה שנכתבה מחדש";
+    fireEvent.change(composer, { target: { value: text } });
+    fireEvent.click(submit);
+    await waitFor(() => expect(submit).toBeEnabled());
+    fireEvent.change(composer, { target: { value: "שינוי תוכן" } });
+    fireEvent.change(composer, { target: { value: text } });
+    fireEvent.click(submit);
+    await waitFor(() => expect(textCalls()).toHaveLength(2));
+    const keys = textCalls().map(
+      ([, args]) => (args as { _idempotency_key: string })._idempotency_key,
+    );
+    expect(keys.every((key) => typeof key === "string")).toBe(true);
+    expect(new Set(keys).size).toBe(2);
   });
 
   it("ignores a late completion after the conversation changes", async () => {

@@ -41,6 +41,18 @@ const giftWebp = Buffer.from(
   "base64",
 );
 
+function expectNoSignedAccessPastDeadline(
+  signed: { url: string; expires_at: string },
+  deadline: string,
+) {
+  const token = new URL(signed.url).searchParams.get("token");
+  const expiration = JSON.parse(Buffer.from(token!.split(".")[1], "base64url").toString()).exp;
+  const deadlineMs = Date.parse(deadline);
+  expect(Number.isSafeInteger(expiration)).toBe(true);
+  expect(expiration * 1000, "Storage token expiration").toBeLessThanOrEqual(deadlineMs);
+  expect(Date.parse(signed.expires_at), "Edge-reported expiration").toBe(expiration * 1000);
+}
+
 const ids = {
   character: "00000000-0000-4000-8000-000000060301",
   otherCharacter: "00000000-0000-4000-8000-000000060302",
@@ -1717,7 +1729,8 @@ DELETE FROM private.gift_reward_events WHERE purchase_id IN (
       render_state: "view_once_opened",
       view_policy_version: "regular_60s_v1",
     });
-    await expectSignedMedia(await invokeMediaView(owner, body), 60);
+    const signed = await expectSignedMedia(await invokeMediaView(owner, body), 60);
+    expectNoSignedAccessPastDeadline(signed, opened.data.expires_at);
 
     const completed = await owner.rpc("complete_free_view_once_attachment", {
       _attachment_id: ids.viewOnceAttachment,
@@ -1828,7 +1841,8 @@ DELETE FROM private.gift_reward_events WHERE purchase_id IN (
     expect(openResult.already_opened).toBe(false);
     expect(new Date(openResult.expires_at).getTime()).toBeGreaterThan(Date.now());
     paidSessionId = openResult.session_id;
-    await expectSignedMedia(await invokeMediaView(owner, paidBody), 60);
+    const signed = await expectSignedMedia(await invokeMediaView(owner, paidBody), 60);
+    expectNoSignedAccessPastDeadline(signed, openResult.expires_at);
     const openedAccess = await owner.rpc("get_message_attachment_access", {
       _attachment_ids: [ids.paidAttachment],
     });

@@ -336,6 +336,22 @@ COMMIT;`,
       assert.equal(object.status, 200, "download signed historical object");
       assert.deepEqual(Buffer.from(await object.arrayBuffer()), bytes);
 
+      const deadline = Date.parse(
+        sql(
+          paid
+            ? `SELECT expires_at::text FROM private.message_attachment_open_sessions WHERE id = '${opened.session_id}'`
+            : `SELECT (view_once_opened_at + interval '7 seconds')::text FROM public.message_attachments WHERE id = '${spec.attachment}'`,
+        ),
+      );
+      assert.ok(Number.isFinite(deadline), "persisted legacy deadline exists");
+      const token = url.searchParams.get("token");
+      assert.ok(token, "Storage signed token exists");
+      const claim = JSON.parse(Buffer.from(token.split(".")[1], "base64url").toString("utf8"));
+      const signedDeadline = Date.parse(signed.expires_at);
+      assert.ok(Number.isSafeInteger(claim.exp));
+      assert.equal(signedDeadline, claim.exp * 1000, "reported expiry matches the Storage token");
+      assert.ok(signedDeadline <= deadline, "Storage token cannot outlive the legacy DB deadline");
+
       const complete = await checked(
         owner.rpc(
           paid ? "complete_paid_message_attachment_session" : "complete_free_view_once_attachment",
@@ -345,6 +361,11 @@ COMMIT;`,
       );
       assert.equal(complete.completed, true);
       assert.equal((await invoke(spec)).status, 404, "no new signed URL after completion");
+      await new Promise((resolve) => setTimeout(resolve, Math.max(0, deadline - Date.now() + 500)));
+      const expired = await fetch(new URL(url.pathname + url.search, api), {
+        signal: AbortSignal.timeout(8_000),
+      });
+      assert.ok([400, 401, 403].includes(expired.status), "the old Storage URL expires as issued");
       if (paid) {
         const replay = await checked(
           owner.rpc("open_paid_message_attachment", args),

@@ -43,20 +43,21 @@ async function handleRequest(request: Request, json: AccountDeletionJson) {
           if (error || !user?.id || !user.email) throw new Error("unauthorized");
           return { id: user.id, email: user.email, emailConfirmed: !!user.email_confirmed_at };
         },
-        async verifyDeletion(requestId, tokenHash, userId) {
-          const { error } = await trusted.rpc("verify_account_deletion_for_server", {
-            _request_id: requestId,
-            _token_hash: tokenHash,
-            _verified_user_id: userId,
-          });
+        async verifyAndClaimRevocation(requestId, tokenHash, userId) {
+          const { data, error } = await trusted.rpc(
+            "verify_and_claim_account_deletion_revocation_for_server",
+            { _request_id: requestId, _token_hash: tokenHash, _verified_user_id: userId },
+          );
           if (error) throw new Error("deletion_verification_failed");
+          return Array.isArray(data) && data.length === 1 ? data[0] : null;
         },
-        async claimAccountStep(requestId) {
-          const { data, error } = await trusted.rpc("claim_account_deletion_step_for_server", {
+        async authorizeRevocation(requestId, userId, claimToken) {
+          const { error } = await trusted.rpc("authorize_account_deletion_revocation_for_server", {
             _request_id: requestId,
+            _verified_user_id: userId,
+            _claim_token: claimToken,
           });
-          if (error) throw new Error("session_revocation_claim_failed");
-          return Array.isArray(data) ? (data[0] ?? null) : null;
+          if (error) throw new Error("revocation_dispatch_unavailable");
         },
         async revokeGlobalSessions(jwt) {
           const { error } = await trusted.auth.admin.signOut(jwt, "global");

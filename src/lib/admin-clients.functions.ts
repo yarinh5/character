@@ -3,6 +3,7 @@ import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { logAudit } from "@/lib/audit.server";
+import { isAdminCreditAdjustmentReceipt } from "@/lib/admin-credit-adjustment";
 
 type AppRole = "admin" | "operator" | "client";
 
@@ -600,6 +601,7 @@ export const adminAdjustClientCredits = createServerFn({ method: "POST" })
     z
       .object({
         user_id: z.string().uuid(),
+        idempotency_key: z.string().uuid(),
         amount: z
           .number()
           .int()
@@ -616,10 +618,11 @@ export const adminAdjustClientCredits = createServerFn({ method: "POST" })
       _user_id: data.user_id,
       _amount: data.amount,
       _reason: data.reason,
+      _idempotency_key: data.idempotency_key,
     });
     if (error) throw new Error(error.message);
-    await logAudit(context.userId, "client.credits_adjusted", "user", data.user_id, {
-      amount: data.amount,
-    });
+    if (!isAdminCreditAdjustmentReceipt(result, data.idempotency_key)) {
+      throw new Error("admin_credit_adjustment_receipt_missing");
+    }
     return result;
   });

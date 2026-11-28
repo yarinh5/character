@@ -7,6 +7,8 @@ const io = vi.hoisted(() => ({
   error: vi.fn(),
   success: vi.fn(),
   invalidateQueries: vi.fn(),
+  conversationId: "00000000-0000-4000-8000-000000000901",
+  userId: "admin-a",
 }));
 
 const conversationId = "00000000-0000-4000-8000-000000000901";
@@ -36,7 +38,7 @@ const routeData = {
 vi.mock("@tanstack/react-router", () => ({
   createFileRoute: () => (options: Record<string, unknown>) => ({
     ...options,
-    useParams: () => ({ conversationId }),
+    useParams: () => ({ conversationId: io.conversationId }),
   }),
   Link: ({ children }: { children: ReactNode }) => <>{children}</>,
   useNavigate: () => vi.fn(),
@@ -45,7 +47,7 @@ vi.mock("@tanstack/react-query", () => ({
   useQuery: () => ({ data: routeData, isLoading: false }),
   useQueryClient: () => ({ invalidateQueries: io.invalidateQueries }),
 }));
-vi.mock("@/lib/auth", () => ({ useAuth: () => ({ user: { id: "admin-a" } }) }));
+vi.mock("@/lib/auth", () => ({ useAuth: () => ({ user: { id: io.userId } }) }));
 vi.mock("@/lib/activeConversation", () => ({ useActiveConversation: vi.fn() }));
 vi.mock("@/components/admin/AdminLayout", () => ({ StatusBadge: () => null }));
 vi.mock("@/components/common/ChatAvatar", () => ({ ChatAvatar: () => null }));
@@ -94,6 +96,8 @@ const AdminConversation = (AdminConversationRoute as unknown as { component: () 
   .component;
 
 beforeEach(() => {
+  io.conversationId = conversationId;
+  io.userId = "admin-a";
   io.rpc.mockReset().mockImplementation(async (name: string) => {
     if (name === "mark_conversation_read") return { data: null, error: null };
     throw new Error(`Unexpected RPC: ${name}`);
@@ -108,7 +112,7 @@ beforeEach(() => {
 });
 
 describe("admin conversation deletion request", () => {
-  it("releases a rejected request and retries with the same idempotency key", async () => {
+  it("keeps the original reason and request key after an unconfirmed response", async () => {
     io.rpc.mockImplementationOnce(async () => ({ data: null, error: null }));
     io.rpc.mockRejectedValueOnce(new Error("transport unavailable")).mockResolvedValueOnce({
       data: [
@@ -130,16 +134,61 @@ describe("admin conversation deletion request", () => {
 
     await waitFor(() =>
       expect(io.error).toHaveBeenCalledWith(
-        "יצירת בקשת המחיקה נכשלה. ניתן לנסות שוב בלי ליצור בקשה כפולה.",
+        "לא התקבל אישור לבקשת המחיקה. אפשר לנסות שוב עם אותה הסיבה.",
       ),
     );
     expect(submit).toBeEnabled();
     expect(screen.getByPlaceholderText("סיבה מפורשת לבקשת המחיקה")).toHaveValue("בקשת לקוח מאומתת");
+    expect(screen.getByPlaceholderText("סיבה מפורשת לבקשת המחיקה")).toBeDisabled();
     fireEvent.click(submit);
 
     await waitFor(() => expect(io.success).toHaveBeenCalled());
     const calls = io.rpc.mock.calls.filter(([name]) => name === "request_conversation_deletion");
     expect(calls).toHaveLength(2);
-    expect(calls[0][1]._idempotency_key).toBe(calls[1][1]._idempotency_key);
+    expect(calls[0][1]).toEqual(calls[1][1]);
+    expect(io.success).toHaveBeenCalledWith(
+      "בקשת המחיקה תועדה וממתינה להכרעת שימור. תוכן לא נמחק.",
+    );
   });
+
+  it.each(["conversation", "administrator"])(
+    "does not carry a pending reason into a new %s scope",
+    async (scope) => {
+      const receipt = {
+        id: "00000000-0000-4000-8000-000000000902",
+        status: "access_blocked",
+        requested_at: "2026-11-09T12:00:00.000Z",
+      };
+      io.rpc.mockImplementation(async (name: string) => {
+        if (name === "mark_conversation_read") return { data: null, error: null };
+        if (
+          name === "request_conversation_deletion" &&
+          io.rpc.mock.calls.filter(([call]) => call === name).length === 1
+        )
+          throw new Error("transport unavailable");
+        if (name === "request_conversation_deletion") return { data: [receipt], error: null };
+        throw new Error(`Unexpected RPC: ${name}`);
+      });
+      const view = render(<AdminConversation />);
+      const reason = () => screen.getByPlaceholderText("סיבה מפורשת לבקשת המחיקה");
+      const submit = () => screen.getByRole("button", { name: "אישור ותיעוד בקשת מחיקה" });
+      fireEvent.change(reason(), { target: { value: "סיבה לשיחה הראשונה" } });
+      fireEvent.click(submit());
+      await waitFor(() => expect(io.error).toHaveBeenCalledTimes(1));
+
+      if (scope === "conversation") io.conversationId = "00000000-0000-4000-8000-000000000903";
+      else io.userId = "admin-b";
+      view.rerender(<AdminConversation />);
+      expect(reason()).toHaveValue("");
+      expect(submit()).toBeDisabled();
+      fireEvent.change(reason(), { target: { value: "סיבה מאומתת ונפרדת" } });
+      fireEvent.click(submit());
+      await waitFor(() => expect(io.success).toHaveBeenCalledTimes(1));
+      const calls = io.rpc.mock.calls.filter(([name]) => name === "request_conversation_deletion");
+      expect(calls).toHaveLength(2);
+      expect(calls[1][1]._conversation_id).toBe(io.conversationId);
+      expect(calls[1][1]._reason).toBe("סיבה מאומתת ונפרדת");
+      expect(calls[1][1]._idempotency_key).not.toBe(calls[0][1]._idempotency_key);
+    },
+  );
 });

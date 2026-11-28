@@ -244,6 +244,7 @@ function OperatorShell({
   const { operator, isAdmin, walletBalance, refreshFailed, refresh } = useOperator();
   const newSla = useOperatorNewSlaSummary(operator?.id);
 
+  const isChatWorkspace = pathname.startsWith("/operator/chat/");
   const isActive = (to: string, exact?: boolean) =>
     exact ? pathname === to : pathname.startsWith(to);
 
@@ -260,7 +261,10 @@ function OperatorShell({
         : "bg-muted-foreground";
 
   return (
-    <div className="min-h-screen bg-background flex flex-col" dir="rtl">
+    <div
+      className={cn("bg-background flex flex-col", isChatWorkspace ? "h-dvh" : "min-h-screen")}
+      dir="rtl"
+    >
       <SkipLink />
       <ImpersonationBanner />
       <div className="flex flex-1 min-h-0">
@@ -328,7 +332,7 @@ function OperatorShell({
         <main
           id="main-content"
           tabIndex={-1}
-          className="flex-1 min-w-0 pb-20 md:pb-0 flex flex-col"
+          className={cn("flex-1 min-w-0 pb-20 md:pb-0 flex flex-col", isChatWorkspace && "min-h-0")}
         >
           <header className="h-14 border-b border-border bg-card flex items-center justify-between md:justify-end px-4 gap-2 shrink-0">
             <Button variant="ghost" size="sm" className="md:hidden gap-2" onClick={handleLogout}>

@@ -1,5 +1,6 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
+import { signTimedMedia } from "../_shared/timed-media-signing.ts";
 
 type CharacterMediaTarget =
   | { targetKind: "message_attachment"; targetId: string; ttlSeconds: 60 }
@@ -207,20 +208,34 @@ Deno.serve(async (request) => {
       return errorResponse(404, "media_not_available", origin);
     }
 
-    const { data: signedUrl, error: signError } = await trusted.storage
-      .from(resolved.bucket)
-      .createSignedUrl(resolved.path, resolved.ttl_seconds);
-    if (signError || !signedUrl?.signedUrl) {
-      console.error("media_view_url_sign_failed");
-      return errorResponse(404, "media_not_available", origin);
+    const { access_expires_at: accessExpiry, bucket, path, ttl_seconds: ttl } = resolved;
+    const sign = async (seconds: number) => {
+      const { data, error } = await trusted.storage.from(bucket).createSignedUrl(path, seconds);
+      if (error || !data?.signedUrl) {
+        console.error("media_view_url_sign_failed");
+        return null;
+      }
+      return data.signedUrl;
+    };
+    if (accessExpiry !== undefined) {
+      if (typeof accessExpiry !== "string")
+        return errorResponse(404, "media_not_available", origin);
+      const signed = await signTimedMedia(Date.parse(accessExpiry), ttl, sign);
+      if (!signed) return errorResponse(404, "media_not_available", origin);
+      return new Response(JSON.stringify(signed), {
+        status: 200,
+        headers: responseHeaders(origin),
+      });
     }
 
+    const url = await sign(ttl);
+    if (!url) return errorResponse(404, "media_not_available", origin);
     return new Response(
-      JSON.stringify({
-        url: signedUrl.signedUrl,
-        expires_at: new Date(Date.now() + resolved.ttl_seconds * 1000).toISOString(),
-      }),
-      { status: 200, headers: responseHeaders(origin) },
+      JSON.stringify({ url, expires_at: new Date(Date.now() + ttl * 1000).toISOString() }),
+      {
+        status: 200,
+        headers: responseHeaders(origin),
+      },
     );
   }
 

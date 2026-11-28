@@ -285,6 +285,9 @@ export function MessageAttachment({
     if ((!canOpenLegacyPaid && !canPurchaseGift && !canOpenPurchasedGift) || paidOpenPurchasing)
       return;
 
+    const unconfirmedMessage = canPurchaseGift
+      ? "לא התקבל אישור לרכישת המתנה. נסו שוב לבדיקת התוצאה."
+      : "לא ניתן לפתוח את התמונה כרגע.";
     const idempotencyKey = paidOpenIdempotencyKeyRef.current ?? crypto.randomUUID();
     paidOpenIdempotencyKeyRef.current = idempotencyKey;
     setPaidOpenPurchasing(true);
@@ -307,7 +310,7 @@ export function MessageAttachment({
               _idempotency_key: idempotencyKey,
             });
     } catch {
-      toast.error(canPurchaseGift ? "רכישת המתנה לא הושלמה." : "לא ניתן לפתוח את התמונה כרגע.");
+      toast.error(unconfirmedMessage);
       return;
     } finally {
       setPaidOpenPurchasing(false);
@@ -324,7 +327,7 @@ export function MessageAttachment({
       } else if (message.includes("paid_image_open_rate_limited")) {
         toast.error("נפתחו יותר מדי ניסיונות. נסה שוב בעוד רגע.");
       } else {
-        toast.error(canPurchaseGift ? "רכישת המתנה לא הושלמה." : "לא ניתן לפתוח את התמונה כרגע.");
+        toast.error(unconfirmedMessage);
       }
       return;
     }

@@ -206,14 +206,22 @@ async function setup(observer) {
     \\set ON_ERROR_STOP off`);
 }
 
-async function authenticate(session) {
+async function authenticate(session, userId = ids.client) {
   await session.ok(`BEGIN; SET LOCAL ROLE authenticated;
     SET LOCAL "request.jwt.claim.role"='authenticated';
-    SET LOCAL "request.jwt.claim.sub"=${quote(ids.client)};`);
+    SET LOCAL "request.jwt.claim.sub"=${quote(userId)};`);
   assert.deepEqual(
     await session.json("SELECT json_build_object('role',current_user,'uid',auth.uid());"),
-    { role: "authenticated", uid: ids.client },
+    { role: "authenticated", uid: userId },
   );
+}
+
+async function heartbeatFromTab(session) {
+  await authenticate(session, ids.operatorUser1);
+  const presence = await session.json("SELECT public.operator_heartbeat();");
+  assert.equal(presence.operator_id, ids.operator1);
+  assert.equal(presence.presence_status, "online");
+  await session.ok("COMMIT;");
 }
 
 const purchaseSql = (key) =>
@@ -385,8 +393,21 @@ try {
   );
   baseline = await observer.json(baselineSql);
   assertConcurrencyMigrationVersions(baseline.migrations);
+  const existingWork = await observer.json(`SELECT json_build_object(
+    'cycles', (SELECT count(*) FROM public.conversation_handling_cycles WHERE ended_at IS NULL),
+    'new_items', (SELECT count(*) FROM public.conversation_work_items WHERE status='new')
+  );`);
+  assert.deepEqual(
+    existingWork,
+    { cycles: 0, new_items: 0 },
+    "heartbeat requires an empty work queue",
+  );
   await setup(observer);
   setupCommitted = true;
+  await observer.ok(
+    `UPDATE public.operators SET presence_status='offline' WHERE id=${quote(ids.operator1)};`,
+  );
+  await Promise.all([heartbeatFromTab(first), heartbeatFromTab(second)]);
   await authenticate(first);
   await authenticate(second);
   const firstReceipt = await first.json(purchaseSql(ids.purchaseKey));
@@ -444,7 +465,7 @@ try {
   );
   await assertLedgerTotals(observer, 2, 0, 200, 5);
   console.log(
-    "PASS: blocked same-key Gift purchase has one debit/pool and one Point transaction per eligible operator; replay and zero-eligible snapshot conserve Points.",
+    "PASS: same-operator heartbeat sessions count once; blocked same-key purchase has one debit/pool and one Point transaction per eligible operator; replay and zero-eligible snapshot conserve Points.",
   );
 } catch (error) {
   console.error(

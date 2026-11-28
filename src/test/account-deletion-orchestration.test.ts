@@ -3,6 +3,7 @@ import { withAccountDeletionHttp } from "../../supabase/functions/_shared/accoun
 import {
   confirmAccountDeletion,
   confirmAccountDeletionCancellation,
+  requestAccountDeletionRetry,
   requestAccountDeletionVerification,
 } from "../../supabase/functions/_shared/deletion-verification-orchestration";
 import {
@@ -74,6 +75,139 @@ describe("account deletion browser transport", () => {
 });
 
 describe("account deletion verification orchestration", () => {
+  const verifiedOwner = async () => ({
+    id: "user-a",
+    email: "a@example.com",
+    emailConfirmed: true,
+  });
+
+  const retryableRequest = {
+    id: "request-a",
+    status: "cancellation_window",
+    requested_at: "original",
+    failure_code: "auth_session_revocation_failed",
+  };
+
+  it("requests a fresh proof for the same verified deletion request before sending email", async () => {
+    const prepareRetry = vi.fn().mockResolvedValue(undefined);
+    const sendMagicLink = vi.fn().mockResolvedValue(undefined);
+    await expect(
+      requestAccountDeletionRetry(
+        {
+          randomToken: () => "fresh-proof",
+          sha256: async () => "e".repeat(64),
+          currentIdentity: verifiedOwner,
+          getRetryRequest: async () => retryableRequest,
+          prepareRetry,
+          sendMagicLink,
+        },
+        "request-a",
+        "https://app.example/verify-account-deletion",
+      ),
+    ).resolves.toEqual({
+      id: "request-a",
+      status: "cancellation_window",
+      requested_at: "original",
+    });
+    expect(prepareRetry).toHaveBeenCalledExactlyOnceWith(
+      "request-a",
+      "user-a",
+      "e".repeat(64),
+      expect.any(String),
+    );
+    expect(sendMagicLink).toHaveBeenCalledExactlyOnceWith(
+      "a@example.com",
+      "https://app.example/verify-account-deletion?request=request-a&token=fresh-proof",
+    );
+    expect(prepareRetry.mock.invocationCallOrder[0]).toBeLessThan(
+      sendMagicLink.mock.invocationCallOrder[0],
+    );
+  });
+
+  it.each(["other-request", "cancelled", "different-failure", "unconfirmed", "database-denial"])(
+    "does not send a resume link when the gate rejects %s",
+    async (scenario) => {
+      const sendMagicLink = vi.fn();
+      const prepareRetry = vi.fn().mockRejectedValue(new Error("retry_prepare_failed"));
+      const request = { ...retryableRequest };
+      if (scenario === "other-request") request.id = "request-b";
+      if (scenario === "cancelled") request.status = "cancelled";
+      if (scenario === "different-failure") request.failure_code = "storage_failed";
+
+      await expect(
+        requestAccountDeletionRetry(
+          {
+            randomToken: () => "fresh-proof",
+            sha256: async () => "e".repeat(64),
+            currentIdentity: async () => ({
+              ...(await verifiedOwner()),
+              emailConfirmed: scenario !== "unconfirmed",
+            }),
+            getRetryRequest: async () => request,
+            prepareRetry,
+            sendMagicLink,
+          },
+          "request-a",
+          "https://app.example/verify-account-deletion",
+        ),
+      ).rejects.toThrow(
+        scenario === "unconfirmed"
+          ? "verified_email_required"
+          : scenario === "database-denial"
+            ? "retry_prepare_failed"
+            : "deletion_request_not_retryable",
+      );
+      expect(sendMagicLink).not.toHaveBeenCalled();
+      expect(prepareRetry).toHaveBeenCalledTimes(scenario === "database-denial" ? 1 : 0);
+    },
+  );
+
+  it.each(["request-b", "other-step", "no-claim"])(
+    "does not call Auth for an invalid atomic claim: %s",
+    async (scenario) => {
+      const verifyAndClaimRevocation = vi.fn().mockResolvedValue(
+        scenario === "no-claim"
+          ? null
+          : {
+              request_id: scenario === "request-b" ? "request-b" : "request-a",
+              step_name: scenario === "other-step" ? "storage" : "session_revocation",
+              attempt_count: 2,
+              claim_token: "claim-a",
+              lease_expires_at: "later",
+            },
+      );
+      const authorizeRevocation = vi.fn();
+      const revokeGlobalSessions = vi.fn();
+      const completeAccountStep = vi.fn();
+      const failAccountStep = vi.fn();
+      await expect(
+        confirmAccountDeletion(
+          {
+            sha256: async () => "b".repeat(64),
+            currentIdentity: verifiedOwner,
+            verifyAndClaimRevocation,
+            authorizeRevocation,
+            revokeGlobalSessions,
+            completeAccountStep,
+            failAccountStep,
+          },
+          "request-a",
+          "fresh-proof",
+          "fresh-jwt",
+        ),
+      ).rejects.toThrow("session_revocation_claim_unavailable");
+      expect(verifyAndClaimRevocation).toHaveBeenCalledExactlyOnceWith(
+        "request-a",
+        "b".repeat(64),
+        "user-a",
+      );
+      expect(authorizeRevocation).not.toHaveBeenCalled();
+      expect(revokeGlobalSessions).not.toHaveBeenCalled();
+      expect(completeAccountStep).not.toHaveBeenCalled();
+      expect(failAccountStep).not.toHaveBeenCalled();
+    },
+  );
+
   it("binds a one-time email proof to the request and verified identity", async () => {
     const prepareVerification = vi.fn().mockResolvedValue(undefined);
     const sendMagicLink = vi.fn().mockResolvedValue(undefined);
@@ -113,6 +247,7 @@ describe("account deletion verification orchestration", () => {
   it("records provider-confirmed global revocation before completing the claimed step", async () => {
     const revoke = vi.fn().mockResolvedValue(undefined);
     const complete = vi.fn().mockResolvedValue(undefined);
+    const authorizeRevocation = vi.fn().mockResolvedValue(undefined);
     await confirmAccountDeletion(
       {
         sha256: async () => "b".repeat(64),
@@ -121,14 +256,14 @@ describe("account deletion verification orchestration", () => {
           email: "a@example.com",
           emailConfirmed: true,
         }),
-        verifyDeletion: vi.fn().mockResolvedValue(undefined),
-        claimAccountStep: async () => ({
+        verifyAndClaimRevocation: async () => ({
           request_id: "request-a",
           step_name: "session_revocation",
           attempt_count: 1,
           claim_token: "claim-a",
           lease_expires_at: "later",
         }),
+        authorizeRevocation,
         revokeGlobalSessions: revoke,
         completeAccountStep: complete,
         failAccountStep: vi.fn(),
@@ -138,12 +273,50 @@ describe("account deletion verification orchestration", () => {
       "fresh-jwt",
     );
 
+    expect(authorizeRevocation).toHaveBeenCalledExactlyOnceWith("request-a", "user-a", "claim-a");
+    expect(authorizeRevocation.mock.invocationCallOrder[0]).toBeLessThan(
+      revoke.mock.invocationCallOrder[0],
+    );
     expect(revoke).toHaveBeenCalledWith("fresh-jwt");
     expect(complete).toHaveBeenCalledWith("request-a", "session_revocation", "claim-a", {
       operation: "supabase_auth_global_signout",
       provider_confirmed: true,
     });
     expect(revoke.mock.invocationCallOrder[0]).toBeLessThan(complete.mock.invocationCallOrder[0]);
+  });
+
+  it("does not dispatch Auth or settle a claim denied at the dispatch gate", async () => {
+    const authorizeRevocation = vi
+      .fn()
+      .mockRejectedValue(new Error("revocation_dispatch_unavailable"));
+    const revokeGlobalSessions = vi.fn();
+    const completeAccountStep = vi.fn();
+    const failAccountStep = vi.fn();
+    await expect(
+      confirmAccountDeletion(
+        {
+          sha256: async () => "b".repeat(64),
+          currentIdentity: verifiedOwner,
+          verifyAndClaimRevocation: async () => ({
+            request_id: "request-a",
+            step_name: "session_revocation",
+            attempt_count: 2,
+            claim_token: "claim-a",
+            lease_expires_at: "later",
+          }),
+          authorizeRevocation,
+          revokeGlobalSessions,
+          completeAccountStep,
+          failAccountStep,
+        },
+        "request-a",
+        "fresh-proof",
+        "fresh-jwt",
+      ),
+    ).rejects.toThrow("revocation_dispatch_unavailable");
+    expect(revokeGlobalSessions).not.toHaveBeenCalled();
+    expect(completeAccountStep).not.toHaveBeenCalled();
+    expect(failAccountStep).not.toHaveBeenCalled();
   });
 
   it("fails the same claim without reporting completion when provider revocation fails", async () => {
@@ -158,14 +331,14 @@ describe("account deletion verification orchestration", () => {
             email: "a@example.com",
             emailConfirmed: true,
           }),
-          verifyDeletion: vi.fn().mockResolvedValue(undefined),
-          claimAccountStep: async () => ({
+          verifyAndClaimRevocation: async () => ({
             request_id: "request-a",
             step_name: "session_revocation",
             attempt_count: 1,
             claim_token: "claim-a",
             lease_expires_at: "later",
           }),
+          authorizeRevocation: async () => {},
           revokeGlobalSessions: async () => {
             throw new Error("provider unavailable");
           },
@@ -203,9 +376,88 @@ describe("account deletion verification orchestration", () => {
     );
     expect(cancelDeletion).toHaveBeenCalledWith("request-a", "user-a", "d".repeat(64));
   });
+
+  it("does not report provider failure if only recording a confirmed revocation fails", async () => {
+    const failAccountStep = vi.fn();
+    await expect(
+      confirmAccountDeletion(
+        {
+          sha256: async () => "b".repeat(64),
+          currentIdentity: verifiedOwner,
+          verifyAndClaimRevocation: async () => ({
+            request_id: "request-a",
+            step_name: "session_revocation",
+            attempt_count: 2,
+            claim_token: "claim-a",
+            lease_expires_at: "later",
+          }),
+          authorizeRevocation: async () => {},
+          revokeGlobalSessions: async () => {},
+          completeAccountStep: async () => {
+            throw new Error("settlement unavailable");
+          },
+          failAccountStep,
+        },
+        "request-a",
+        "fresh-proof",
+        "fresh-jwt",
+      ),
+    ).rejects.toThrow("settlement unavailable");
+    expect(failAccountStep).not.toHaveBeenCalled();
+  });
 });
 
 describe("deletion worker orchestration", () => {
+  it("preserves both claims when a marked recovery mutation has an unknown result", async () => {
+    const io = workflowIo("storage");
+    io.listStorage = vi.fn().mockResolvedValue([{ bucket_id: "owned", object_path: "one" }]);
+    io.beginMutation = vi.fn().mockResolvedValue(undefined);
+    io.confirmMutation = vi.fn();
+    io.removeStorage = vi.fn().mockRejectedValue(new Error("storage_delete_failed"));
+    await expect(runDeletionWorkflowStep(io, "conversation", "request-a")).rejects.toThrow(
+      "storage_delete_failed",
+    );
+    expect(io.beginMutation).toHaveBeenCalledTimes(1);
+    expect(io.confirmMutation).not.toHaveBeenCalled();
+    expect(io.fail).not.toHaveBeenCalled();
+    expect(io.complete).not.toHaveBeenCalled();
+  });
+
+  it("uses atomic finalization without a separate completion call", async () => {
+    const io = workflowIo("finalize");
+    await expect(runDeletionWorkflowStep(io, "conversation", "request-a")).resolves.toEqual({
+      status: "completed",
+      step: "finalize",
+    });
+    expect(io.finalize).toHaveBeenCalledWith("conversation", "request-a", "claim-a");
+    expect(io.complete).not.toHaveBeenCalled();
+  });
+
+  it("does not remove an object if a recovery lease is lost before the provider call", async () => {
+    const io = workflowIo("storage");
+    io.listStorage = vi.fn().mockResolvedValue([{ bucket_id: "owned", object_path: "one" }]);
+    io.beforeMutation = vi
+      .fn()
+      .mockRejectedValue(new Error("recovery_deletion_workflow_lease_failed"));
+    await expect(runDeletionWorkflowStep(io, "conversation", "request-a")).rejects.toThrow(
+      "recovery_deletion_workflow_lease_failed",
+    );
+    expect(io.beforeMutation).toHaveBeenCalledWith(
+      "conversation",
+      "request-a",
+      expect.objectContaining({ claim_token: "claim-a" }),
+    );
+    expect(io.removeStorage).not.toHaveBeenCalled();
+    expect(io.complete).not.toHaveBeenCalled();
+    expect(io.fail).toHaveBeenCalledWith(
+      "conversation",
+      "request-a",
+      "storage",
+      "claim-a",
+      "recovery_deletion_workflow_lease_failed",
+    );
+  });
+
   it("completes database work only with evidence returned by the real operation", async () => {
     const io = workflowIo("database_content");
     io.executeDatabase = vi
@@ -348,7 +600,7 @@ function workflowIo(stepName: string): DeletionWorkflowIo {
     blockRetention: vi.fn(),
     getAccountSubject: vi.fn().mockResolvedValue("user-a"),
     softDeleteAuthUser: vi.fn().mockResolvedValue(undefined),
-    recordFinalization: vi.fn().mockResolvedValue({ operation: "completion_ledger_recorded" }),
+    finalize: vi.fn().mockResolvedValue(undefined),
     complete: vi.fn().mockResolvedValue(undefined),
     fail: vi.fn().mockResolvedValue(undefined),
   };

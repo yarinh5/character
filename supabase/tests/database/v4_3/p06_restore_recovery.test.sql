@@ -1,7 +1,7 @@
 BEGIN;
 CREATE EXTENSION IF NOT EXISTS pgtap WITH SCHEMA extensions;
 SET LOCAL search_path = extensions, public, pg_catalog;
-SELECT plan(53);
+SELECT plan(54);
 
 SELECT has_table('private', 'restore_recovery_events', 'restore recovery event ledger exists');
 SELECT has_table('private', 'restore_recovery_requirements', 'recovery requirements exist');
@@ -51,7 +51,8 @@ SET LOCAL request.jwt.claims = '{"role":"authenticated","sub":"00000000-0000-400
 SELECT results_eq(
   $$ SELECT (result->>'balance_after')::integer - (result->>'balance_before')::integer
      FROM public.admin_adjust_client_credits(
-       '00000000-0000-4000-8000-0000000d0602', 10, 'fixture credit before recovery'
+       '00000000-0000-4000-8000-0000000d0602', 10, 'fixture credit before recovery',
+       '00000000-0000-4000-8000-0000000d0641'
      ) AS adjustment(result) $$,
   ARRAY[10], 'the authorized admin can adjust this client wallet before recovery'
 );
@@ -113,9 +114,17 @@ SELECT throws_ok(
 );
 SELECT throws_ok(
   $$ SELECT public.admin_adjust_client_credits(
-    '00000000-0000-4000-8000-0000000d0602', 10, 'fixture credit during recovery'
+    '00000000-0000-4000-8000-0000000d0602', 10, 'fixture credit during recovery',
+    '00000000-0000-4000-8000-0000000d0642'
   ) $$,
   '42501', 'system_recovery_blocked', 'even an authorized admin cannot adjust credits during recovery'
+);
+SELECT throws_ok(
+  $$ SELECT public.admin_adjust_client_credits(
+    '00000000-0000-4000-8000-0000000d0602', 10, 'fixture credit before recovery',
+    '00000000-0000-4000-8000-0000000d0641'
+  ) $$,
+  '42501', 'system_recovery_blocked', 'an existing receipt does not bypass the recovery gate'
 );
 RESET ROLE;
 

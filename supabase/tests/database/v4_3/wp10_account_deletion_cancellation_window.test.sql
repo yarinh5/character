@@ -24,17 +24,17 @@ SELECT public.prepare_account_deletion_verification_for_server(
   repeat('a', 64), clock_timestamp() + interval '10 minutes'
 );
 SELECT is(
-  (SELECT status FROM public.verify_account_deletion_for_server(
+  (SELECT step_name FROM public.verify_and_claim_account_deletion_revocation_for_server(
     (SELECT id FROM public.account_deletion_requests
      WHERE user_id = '00000000-0000-4000-8000-000000100701'),
     repeat('a', 64), '00000000-0000-4000-8000-000000100701')),
-  'cancellation_window', 'Email proof opens the cancellation window'
+  'session_revocation', 'Email proof opens the window and claims only revocation'
 );
-SELECT is(
-  (SELECT step_name FROM public.claim_account_deletion_step_for_server(
+SELECT is_empty(
+  $$SELECT * FROM public.claim_account_deletion_step_for_server(
     (SELECT id FROM public.account_deletion_requests
-     WHERE user_id = '00000000-0000-4000-8000-000000100701'))),
-  'session_revocation', 'Only session revocation is claimable before the deadline'
+     WHERE user_id = '00000000-0000-4000-8000-000000100701'))$$,
+  'The background worker cannot claim steps during the cancellation window'
 );
 RESET ROLE;
 SELECT is(

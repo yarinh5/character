@@ -16,6 +16,7 @@ const io = vi.hoisted(() => ({
   removeChannel: vi.fn(),
   rpcAwaited: vi.fn(),
   critical: 0,
+  pathname: "/operator",
 }));
 
 vi.mock("@tanstack/react-router", () => ({
@@ -28,7 +29,7 @@ vi.mock("@tanstack/react-router", () => ({
     </a>
   )),
   useNavigate: () => io.navigate,
-  useRouterState: () => "/operator",
+  useRouterState: () => io.pathname,
 }));
 vi.mock("@/lib/auth", () => ({
   useAuth: () => io.auth,
@@ -108,9 +109,25 @@ beforeEach(() => {
   io.removeChannel.mockReset();
   io.rpcAwaited.mockReset();
   io.critical = 0;
+  io.pathname = "/operator";
 });
 
 describe("operator route guard", () => {
+  it("bounds the chat workspace to the viewport without constraining the conversation list", async () => {
+    io.pathname = "/operator/chat/conversation-a";
+    const view = render(<RequireOperator>תוכן עובד</RequireOperator>);
+
+    const main = await screen.findByRole("main");
+    const layout = main.closest('[dir="rtl"]');
+    expect(layout).toHaveClass("h-dvh");
+    expect(layout).not.toHaveClass("min-h-screen");
+
+    io.pathname = "/operator/conversations";
+    view.rerender(<RequireOperator>תוכן עובד</RequireOperator>);
+    expect(layout).not.toHaveClass("h-dvh");
+    expect(layout).toHaveClass("min-h-screen");
+  });
+
   it("keeps NEW and its alert visible in one mobile navigation row", async () => {
     io.critical = 2;
     render(

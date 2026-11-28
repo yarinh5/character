@@ -15,6 +15,11 @@ import { toast } from "sonner";
 import { PageHeader, StatusBadge } from "@/components/admin/AdminLayout";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/lib/auth";
+import {
+  createAdminCreditAdjustmentRequests,
+  creditAdjustmentUnconfirmed,
+  isAdminCreditAdjustmentReceipt,
+} from "@/lib/admin-credit-adjustment";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
@@ -133,6 +138,12 @@ const CREDIT_SETTINGS = [
 
 function AdminCreditsPage() {
   const { clientId } = Route.useSearch();
+  const { user } = useAuth();
+  const adminId = user?.id;
+  const beginAdjustment = useMemo(
+    () => (adminId ? createAdminCreditAdjustmentRequests() : null),
+    [adminId],
+  );
   const [activeTab, setActiveTab] = useState(clientId ? "clients" : "packages");
 
   useEffect(() => {
@@ -156,8 +167,15 @@ function AdminCreditsPage() {
         <TabsContent value="packages">
           <PackagesTab />
         </TabsContent>
-        <TabsContent value="clients">
-          <ClientCreditsTab focusedClientId={clientId} />
+        <TabsContent value="clients" forceMount hidden={activeTab !== "clients"}>
+          {beginAdjustment && (
+            <ClientCreditsTab
+              key={adminId}
+              active={activeTab === "clients"}
+              focusedClientId={clientId}
+              beginAdjustment={beginAdjustment}
+            />
+          )}
         </TabsContent>
         <TabsContent value="requests">
           <CreditRequestsTab />
@@ -704,16 +722,26 @@ function validatePackageForm(form: PackageForm): PackagePayload | null {
   };
 }
 
-function ClientCreditsTab({ focusedClientId }: { focusedClientId?: string }) {
+function ClientCreditsTab({
+  active,
+  focusedClientId,
+  beginAdjustment,
+}: {
+  active: boolean;
+  focusedClientId?: string;
+  beginAdjustment: ReturnType<typeof createAdminCreditAdjustmentRequests>;
+}) {
   const qc = useQueryClient();
   const [search, setSearch] = useState("");
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(focusedClientId ?? null);
   const [amount, setAmount] = useState("");
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
+  const inFlight = useRef(false);
 
   const { data, isLoading } = useQuery({
     queryKey: ["admin-client-credit-rows"],
+    enabled: active,
     queryFn: async () => {
       const [
         { data: roles, error: rolesError },
@@ -762,10 +790,12 @@ function ClientCreditsTab({ focusedClientId }: { focusedClientId?: string }) {
   });
 
   useEffect(() => {
-    if (focusedClientId && data?.some((client) => client.user_id === focusedClientId)) {
+    if (focusedClientId) {
       setSelectedId(focusedClientId);
+      setAmount("");
+      setReason("");
     }
-  }, [data, focusedClientId]);
+  }, [focusedClientId]);
 
   const selectedClient = useMemo(
     () => (data ?? []).find((client) => client.user_id === selectedId) ?? null,
@@ -774,7 +804,7 @@ function ClientCreditsTab({ focusedClientId }: { focusedClientId?: string }) {
 
   const { data: transactions, isLoading: transactionsLoading } = useQuery({
     queryKey: ["admin-client-credit-transactions", selectedId],
-    enabled: !!selectedId,
+    enabled: active && selectedClient !== null,
     queryFn: async () => {
       const { data, error } = await supabase
         .from("credit_transactions")
@@ -796,37 +826,50 @@ function ClientCreditsTab({ focusedClientId }: { focusedClientId?: string }) {
   });
 
   const adjust = async () => {
-    if (!selectedClient) return;
+    if (!selectedClient || inFlight.current) return;
     const parsedAmount = Number(amount);
     if (!Number.isInteger(parsedAmount) || parsedAmount === 0) {
       toast.error("יש להזין כמות שלמה ושונה מ-0");
       return;
     }
-    if (reason.trim().length < 3) {
+    const normalizedReason = reason.trim();
+    if (normalizedReason.length < 3) {
       toast.error("חובה להזין סיבה לפעולה");
       return;
     }
 
+    inFlight.current = true;
     setBusy(true);
-    const { error } = await supabase.rpc("admin_adjust_client_credits", {
-      _user_id: selectedClient.user_id,
-      _amount: parsedAmount,
-      _reason: reason.trim(),
-    });
-    setBusy(false);
-
-    if (error) {
-      toast.error("עדכון יתרה נכשל: " + error.message);
-      return;
+    try {
+      const request = beginAdjustment(selectedClient.user_id, parsedAmount, normalizedReason);
+      const { data: receipt, error } = await supabase.rpc("admin_adjust_client_credits", {
+        _user_id: selectedClient.user_id,
+        _amount: parsedAmount,
+        _reason: normalizedReason,
+        _idempotency_key: request.key,
+      });
+      if (error) throw new Error(error.message);
+      if (!isAdminCreditAdjustmentReceipt(receipt, request.key)) {
+        toast.error(creditAdjustmentUnconfirmed);
+        return;
+      }
+      request.confirm();
+      toast.success(parsedAmount > 0 ? "קרדיטים נוספו" : "קרדיטים הופחתו");
+      setAmount("");
+      setReason("");
+      qc.invalidateQueries({ queryKey: ["admin-client-credit-rows"] });
+      qc.invalidateQueries({
+        queryKey: ["admin-client-credit-transactions", selectedClient.user_id],
+      });
+    } catch (error) {
+      const detail = error instanceof Error && error.message;
+      toast.error(
+        detail ? `${creditAdjustmentUnconfirmed} (${detail})` : creditAdjustmentUnconfirmed,
+      );
+    } finally {
+      inFlight.current = false;
+      setBusy(false);
     }
-
-    toast.success(parsedAmount > 0 ? "קרדיטים נוספו" : "קרדיטים הופחתו");
-    setAmount("");
-    setReason("");
-    qc.invalidateQueries({ queryKey: ["admin-client-credit-rows"] });
-    qc.invalidateQueries({
-      queryKey: ["admin-client-credit-transactions", selectedClient.user_id],
-    });
   };
 
   return (
@@ -854,7 +897,13 @@ function ClientCreditsTab({ focusedClientId }: { focusedClientId?: string }) {
               {filtered.map((client) => (
                 <button
                   key={client.user_id}
-                  onClick={() => setSelectedId(client.user_id)}
+                  disabled={busy}
+                  onClick={() => {
+                    if (client.user_id === selectedId) return;
+                    setSelectedId(client.user_id);
+                    setAmount("");
+                    setReason("");
+                  }}
                   className={`w-full text-right p-3 flex items-center gap-3 hover:bg-accent ${
                     selectedId === client.user_id ? "bg-accent" : ""
                   }`}
@@ -895,6 +944,7 @@ function ClientCreditsTab({ focusedClientId }: { focusedClientId?: string }) {
                   <Input
                     id="credit-adjustment-amount"
                     type="number"
+                    disabled={busy}
                     value={amount}
                     onChange={(e) => setAmount(e.target.value)}
                     placeholder="לדוגמה 10 או -5"
@@ -906,6 +956,7 @@ function ClientCreditsTab({ focusedClientId }: { focusedClientId?: string }) {
                   <Textarea
                     id="credit-adjustment-reason"
                     rows={3}
+                    disabled={busy}
                     value={reason}
                     onChange={(e) => setReason(e.target.value)}
                     placeholder="חובה לתיעוד היסטוריית הפעולות"

@@ -192,7 +192,9 @@ CREATE TEMP TABLE wp01_handling_writer_inventory (
 
 INSERT INTO wp01_handling_writer_inventory (signature, classification, justification)
 VALUES
-  ('public.send_client_message(uuid, text)', 'relevant_writer', 'writes messages and handling projections'),
+  ('public.send_client_message(uuid, text)', 'delegated_writer', 'legacy entry point delegates to the barrier-protected text writer'),
+  ('public.send_client_message(uuid, text, uuid)', 'delegated_writer', 'requires a request key and delegates to the barrier-protected text writer'),
+  ('private.send_client_text_message(uuid, text, uuid)', 'relevant_writer', 'writes messages, handling projections and text send receipts'),
   ('public.send_operator_message(uuid, text)', 'relevant_writer', 'writes messages and handling projections'),
   ('public.send_operator_media_message(uuid, text, text)', 'relevant_writer', 'writes messages and attachments'),
   ('public.send_operator_locked_media_message(uuid, text)', 'relevant_writer', 'writes messages and locked-media attachments'),
@@ -241,6 +243,7 @@ VALUES
   ('private.send_operator_locked_media_message(uuid, text)', 'relevant_writer', 'private body for strict public locked-media sends'),
   ('private.send_operator_sticker_message(uuid, uuid, uuid)', 'relevant_writer', 'private body for strict public Sticker sends'),
   ('public.send_operator_message(uuid, text, uuid)', 'relevant_writer', 'strict token public text wrapper'),
+  ('public.send_operator_message(uuid, text, uuid, uuid)', 'relevant_writer', 'retry-safe delegate to the strict text writer'),
   ('public.send_operator_media_message(uuid, text, text, uuid)', 'relevant_writer', 'strict token public media wrapper'),
   ('public.send_operator_locked_media_message(uuid, text, uuid)', 'relevant_writer', 'strict token public locked-media wrapper'),
   ('public.send_operator_sticker_message(uuid, uuid, uuid, uuid)', 'relevant_writer', 'strict token public Sticker wrapper'),
@@ -255,6 +258,7 @@ VALUES
   ('private.sync_operational_wait_cycle()', 'cutover_safe_non_handling', 'projects pending state into SLA records and notifications'),
   ('public.execute_account_deletion_database_step_for_server(uuid, uuid)', 'cutover_safe_non_handling', 'redacts client message content and identity without changing handling projections or ownership'),
   ('public.execute_conversation_deletion_database_step_for_server(uuid, uuid)', 'cutover_safe_non_handling', 'redacts conversation content after closure without changing handling projections or ownership'),
+  ('public.execute_restore_deletion_workflow_db_step_for_server(uuid, integer, text, uuid, uuid, text, uuid)', 'cutover_safe_non_handling', 'checks both leases and delegates only deletion content minimization, retention, or completion without changing handling authority'),
   ('public.set_updated_at()', 'cutover_safe_non_handling', 'touches updated_at only'),
   ('public.notify_on_new_message()', 'cutover_safe_non_handling', 'emits notifications without changing handling authority'),
   ('public.notify_analytics_conversation_started()', 'cutover_safe_non_handling', 'records conversation-start analytics only'),
@@ -333,6 +337,20 @@ SELECT is(
 -- Delegates and fail-closed compatibility entry points are classified
 -- individually. Their writable callees remain subject to the barrier-first
 -- assertion above.
+SELECT is(
+  ARRAY(
+    SELECT btrim(regexp_replace(prosrc, '[[:space:]]+', ' ', 'g'))
+    FROM pg_proc
+    WHERE oid IN ('public.send_client_message(uuid,text)'::regprocedure,
+                  'public.send_client_message(uuid,text,uuid)'::regprocedure)
+    ORDER BY pronargs
+  ),
+  ARRAY[
+    'SELECT private.send_client_text_message(_conversation_id, _content, NULL::uuid);',
+    'BEGIN IF _idempotency_key IS NULL THEN RAISE EXCEPTION ''client_text_send_key_required''; END IF; RETURN private.send_client_text_message(_conversation_id, _content, _idempotency_key); END;'
+  ],
+  'Both Client text entry points delegate to the barrier-protected writer'
+);
 SELECT is(
   (
     SELECT btrim(regexp_replace(prosrc, '[[:space:]]+', ' ', 'g'))

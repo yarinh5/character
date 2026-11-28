@@ -234,11 +234,7 @@ function OperatorSettingsPage() {
         </CardContent>
       </Card>
 
-      <AccountSecurityCard
-        userId={user?.id}
-        email={profileEmail}
-        onDeletionRequested={() => setProfileStatus("deletion_requested")}
-      />
+      <AccountSecurityCard userId={user?.id} email={profileEmail} />
       <NotificationSettingsCard role={role} />
     </div>
   );

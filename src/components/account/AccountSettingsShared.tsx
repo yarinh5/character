@@ -150,10 +150,12 @@ export function ClientLevelCard({ userId }: { userId: string | undefined }) {
 export function AccountSecurityCard({
   userId,
   email,
+  allowSelfDeletion = false,
   onDeletionRequested,
 }: {
   userId: string | undefined;
   email: string | null | undefined;
+  allowSelfDeletion?: boolean;
   onDeletionRequested?: () => void;
 }) {
   const [resetting, setResetting] = useState(false);
@@ -183,7 +185,8 @@ export function AccountSecurityCard({
   };
 
   const requestDeletion = async () => {
-    if (!userId || requestingDelete || deletionRequestInFlight.current) return;
+    if (!allowSelfDeletion || !userId || requestingDelete || deletionRequestInFlight.current)
+      return;
     deletionRequestInFlight.current = true;
     deletionRequestKey.current ??= crypto.randomUUID();
     setRequestingDelete(true);
@@ -241,19 +244,21 @@ export function AccountSecurityCard({
               {resetting ? "שולח..." : "שלח איפוס סיסמה"}
             </Button>
           </div>
-          <Button
-            type="button"
-            variant="destructive"
-            onClick={() => setDeleteOpen(true)}
-            className="w-full gap-2"
-          >
-            <Trash2 className="h-4 w-4" />
-            בקשת מחיקת חשבון
-          </Button>
+          {allowSelfDeletion && (
+            <Button
+              type="button"
+              variant="destructive"
+              onClick={() => setDeleteOpen(true)}
+              className="w-full gap-2"
+            >
+              <Trash2 className="h-4 w-4" />
+              בקשת מחיקת חשבון
+            </Button>
+          )}
         </CardContent>
       </Card>
 
-      <Dialog open={deleteOpen} onOpenChange={setDeleteOpen}>
+      <Dialog open={allowSelfDeletion && deleteOpen} onOpenChange={setDeleteOpen}>
         <DialogContent dir="rtl">
           <DialogHeader>
             <DialogTitle>בקשת מחיקת חשבון</DialogTitle>
