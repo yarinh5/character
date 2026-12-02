@@ -788,7 +788,10 @@ describe("picker completion isolation", () => {
   it.each(["operator", "admin"] as const)(
     "binds the %s sticker send to its expected cycle",
     async (role) => {
-      rpcMock.mockResolvedValue({ data: { cycle_id: cycleB }, error: null });
+      rpcMock.mockResolvedValue({
+        data: { cycle_id: cycleB, message: { id: "sticker-message" } },
+        error: null,
+      });
       const onOpenChange = vi.fn();
       const onSent = vi.fn(
         (_result: unknown, _conversationId: string, _ticket?: OperatorSendTicket) => true,
@@ -846,7 +849,10 @@ describe("picker completion isolation", () => {
   });
 
   it("keeps the current sticker picker open when ownership reconciliation rejects completion", async () => {
-    rpcMock.mockResolvedValue({ data: { cycle_id: cycleA }, error: null });
+    rpcMock.mockResolvedValue({
+      data: { cycle_id: cycleA, message: { id: "sticker-message" } },
+      error: null,
+    });
     const onOpenChange = vi.fn();
     const onSent = vi.fn(() => false);
     render(

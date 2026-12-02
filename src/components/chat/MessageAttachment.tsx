@@ -38,6 +38,7 @@ type MessageAttachmentProps = {
   onBalanceChange?: (balance: number) => void;
   enabled?: boolean;
   accessGeneration?: number;
+  actorUserId?: string;
 };
 
 export function MessageAttachment({
@@ -48,6 +49,7 @@ export function MessageAttachment({
   onBalanceChange,
   enabled = true,
   accessGeneration = 0,
+  actorUserId,
 }: MessageAttachmentProps) {
   const [unlocking, setUnlocking] = useState(false);
   const [viewOnceOpening, setViewOnceOpening] = useState(false);
@@ -288,8 +290,27 @@ export function MessageAttachment({
     const unconfirmedMessage = canPurchaseGift
       ? "לא התקבל אישור לרכישת המתנה. נסו שוב לבדיקת התוצאה."
       : "לא ניתן לפתוח את התמונה כרגע.";
-    const idempotencyKey = paidOpenIdempotencyKeyRef.current ?? crypto.randomUUID();
+    const purchaseSlot =
+      canPurchaseGift && actorUserId && access?.required_gift_id
+        ? `gift-purchase:${actorUserId}:${attachment.id}:${access.required_gift_id}`
+        : null;
+    let storedKey: string | null = null;
+    try {
+      storedKey = purchaseSlot ? sessionStorage.getItem(purchaseSlot) : null;
+    } catch {
+      toast.error(unconfirmedMessage);
+      return;
+    }
+    const idempotencyKey = paidOpenIdempotencyKeyRef.current ?? storedKey ?? crypto.randomUUID();
     paidOpenIdempotencyKeyRef.current = idempotencyKey;
+    if (purchaseSlot) {
+      try {
+        sessionStorage.setItem(purchaseSlot, idempotencyKey);
+      } catch {
+        toast.error(unconfirmedMessage);
+        return;
+      }
+    }
     setPaidOpenPurchasing(true);
     let rpcResponse: Awaited<ReturnType<typeof supabase.rpc>>;
     try {
@@ -332,13 +353,29 @@ export function MessageAttachment({
       return;
     }
 
-    const response = (data ?? {}) as { session_id?: unknown; balance?: unknown };
+    const response = (data ?? {}) as {
+      session_id?: unknown;
+      balance?: unknown;
+      purchase_id?: unknown;
+    };
+    if (canPurchaseGift && typeof response.purchase_id !== "string") {
+      toast.error(unconfirmedMessage);
+      return;
+    }
     if ((canPurchaseGift || canOpenLegacyPaid) && typeof response.balance === "number") {
       onBalanceChange?.(response.balance);
     }
     paidOpenSessionIdRef.current =
       canOpenLegacyPaid && typeof response.session_id === "string" ? response.session_id : null;
     paidOpenIdempotencyKeyRef.current = null;
+    if (purchaseSlot) {
+      try {
+        if (sessionStorage.getItem(purchaseSlot) === idempotencyKey)
+          sessionStorage.removeItem(purchaseSlot);
+      } catch {
+        // The server receipt remains authoritative after local storage becomes unavailable.
+      }
+    }
     setPaidOpenConfirmOpen(false);
     await refreshAccess();
   };

@@ -41,3 +41,31 @@ test("the ordinary Edge adapter passes the live claim and object to the dispatch
     "fail_conversation_deletion_step_for_server",
   ]);
 });
+
+test("an old ordinary claim cannot remove Storage after the recovery gate closes", async () => {
+  const calls = [];
+  const io = createDeletionWorkflowIo({
+    async rpc(name) {
+      calls.push(name);
+      if (name === "claim_conversation_deletion_step_for_server") {
+        return {
+          data: [{ request_id: "fixture-request", step_name: "storage", claim_token: "lease" }],
+        };
+      }
+      if (name === "list_deletion_storage_objects_for_server") {
+        return { data: [{ bucket_id: "client-media", object_path: "fixture/object" }] };
+      }
+      if (name === "assert_ordinary_deletion_open_for_server") {
+        return { error: { message: "system_recovery_blocked" } };
+      }
+      return { error: null };
+    },
+    storage: { from: () => assert.fail("Storage must stay untouched") },
+  });
+
+  await assert.rejects(
+    runDeletionWorkflowStep(io, "conversation", "fixture-request"),
+    /system_recovery_blocked/,
+  );
+  assert.ok(calls.includes("assert_ordinary_deletion_open_for_server"));
+});

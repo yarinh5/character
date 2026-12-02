@@ -11,6 +11,7 @@ import { fetchCharacterLiveAvailability } from "@/lib/characterAvailability";
 import {
   createChatReplay,
   getOldestMessageCursor,
+  latestDisplayedMessageId,
   isNearScrollBottom,
   mergeMessagesById,
   MESSAGE_PAGE_SIZE,
@@ -121,9 +122,14 @@ function ClientChat({
   const initialScrollDoneRef = useRef(false);
   const shouldStickToBottomRef = useRef(true);
   const loadingOlderRef = useRef(false);
+  const olderPageCursorRef = useRef<ReturnType<typeof getOldestMessageCursor>>(null);
+  const unreadSentIdsRef = useRef<string[]>([]);
   const sendingRef = useRef(false);
   const pendingText = useRef<{ content: string; key: string } | null>(null);
   const replay = useMemo(createChatReplay, [conversationId, user?.id]);
+  unreadSentIdsRef.current = messages
+    .filter((message) => message.sender_type === "client" && !message.is_read)
+    .map((message) => message.id);
   const mounted = useRef(false);
   useEffect(() => {
     mounted.current = true;
@@ -189,7 +195,7 @@ function ClientChat({
   const loadOlderMessages = async () => {
     if (loadingOlderRef.current || !hasOlderMessages) return;
     const container = scrollRef.current;
-    const before = getOldestMessageCursor(messages);
+    const before = olderPageCursorRef.current;
     if (!before || !container) return;
 
     loadingOlderRef.current = true;
@@ -217,6 +223,7 @@ function ClientChat({
     }
 
     const olderMessages = sortMessagesAsc((data ?? []) as Msg[]);
+    if (olderMessages.length) olderPageCursorRef.current = getOldestMessageCursor(olderMessages);
     setHasOlderMessages(olderMessages.length === MESSAGE_PAGE_SIZE);
     setMessages((prev) => mergeMessagesById(olderMessages, prev));
     window.requestAnimationFrame(() => {
@@ -231,6 +238,7 @@ function ClientChat({
   useEffect(() => {
     let cancelled = false;
     initialScrollDoneRef.current = false;
+    olderPageCursorRef.current = null;
     shouldStickToBottomRef.current = true;
     (async () => {
       setLoading(true);
@@ -268,18 +276,24 @@ function ClientChat({
       if (me) toast.error("שגיאה בטעינת הודעות");
       setConv(c as unknown as Conv);
       const latestMessages = sortMessagesAsc((m ?? []) as Msg[]);
-      if (!me) setMessages((prev) => mergeMessagesById(latestMessages, prev));
-      replay.seed(latestMessages);
-      setHasOlderMessages(latestMessages.length === MESSAGE_PAGE_SIZE);
+      if (!me) {
+        setMessages((prev) => mergeMessagesById(latestMessages, prev));
+        olderPageCursorRef.current = getOldestMessageCursor(latestMessages);
+        replay.seed(latestMessages);
+        setHasOlderMessages(latestMessages.length === MESSAGE_PAGE_SIZE);
+      }
       setCreditBalance(wallet?.balance ?? null);
       setClientAvatarUrl(profile?.avatar_url ?? null);
       setClientDisplayName(profile?.display_name ?? user?.email ?? null);
       setLoading(false);
       // mark read
-      await markConversationRead(conversationId, "client");
-      fetchReadSummary(conversationId)
-        .then(setReadSummary)
-        .catch(() => undefined);
+      const displayedMarker = latestDisplayedMessageId(latestMessages);
+      if (!me && displayedMarker) {
+        await markConversationRead(conversationId, "client", displayedMarker);
+        fetchReadSummary(conversationId)
+          .then(setReadSummary)
+          .catch(() => undefined);
+      }
     })();
     return () => {
       cancelled = true;
@@ -306,17 +320,34 @@ function ClientChat({
       },
       (rows) => {
         setMessages((prev) => mergeMessagesById(prev, rows));
-        if (rows.some((row) => row.sender_type !== "client"))
-          void markRead().catch(() => undefined);
+        if (rows.some((row) => row.sender_type !== "client") && rows.length)
+          void markRead(rows.at(-1)!.id).catch(() => undefined);
       },
       () => disposed,
       () => toast.error("שגיאה בטעינת הודעות"),
     );
-    const markRead = async () => {
-      await markConversationRead(conversationId, "client");
+    const markRead = async (throughMessageId: string) => {
+      await markConversationRead(conversationId, "client", throughMessageId);
       if (!disposed) {
         const summary = await fetchReadSummary(conversationId);
         if (!disposed) setReadSummary(summary);
+      }
+    };
+    const refreshDisplayedReceipts = async () => {
+      const ids = unreadSentIdsRef.current;
+      for (let offset = 0; offset < ids.length && !disposed; offset += MESSAGE_PAGE_SIZE) {
+        const { data, error } = await supabase
+          .from("messages")
+          .select("id, is_read")
+          .eq("conversation_id", conversationId)
+          .in("id", ids.slice(offset, offset + MESSAGE_PAGE_SIZE));
+        if (disposed || error) return;
+        const readIds = new Set((data ?? []).filter((row) => row.is_read).map((row) => row.id));
+        setMessages((previous) =>
+          previous.map((message) =>
+            readIds.has(message.id) ? { ...message, is_read: true } : message,
+          ),
+        );
       }
     };
     const channel = supabase
@@ -345,7 +376,7 @@ function ClientChat({
             });
           }
           if (payload.eventType === "INSERT" && newMsg.sender_type !== "client") {
-            void markRead().catch(() => undefined);
+            void markRead(newMsg.id).catch(() => undefined);
           } else {
             fetchReadSummary(conversationId)
               .then((summary) => {
@@ -358,6 +389,7 @@ function ClientChat({
       .on("system", {}, (payload: { extension?: string; status?: string }) => {
         if (joined && payload.extension === "postgres_changes" && payload.status === "ok") {
           void reconcileMessages();
+          void refreshDisplayedReceipts();
         }
       })
       .subscribe((status) => {
@@ -638,6 +670,7 @@ function ClientChat({
                 {m.message_attachments?.map((attachment) => (
                   <MessageAttachment
                     key={attachment.id}
+                    actorUserId={user?.id}
                     attachment={attachment}
                     access={attachmentAccess.accessByAttachmentId[attachment.id] ?? null}
                     accessStatus={attachmentAccess.getAccessStatus(attachment.id)}
@@ -751,6 +784,7 @@ function ClientChat({
 
       <StickerPicker
         conversationId={conversationId}
+        actorUserId={user?.id}
         open={stickerPickerOpen}
         onOpenChange={setStickerPickerOpen}
         role="client"

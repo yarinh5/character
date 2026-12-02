@@ -77,6 +77,31 @@ beforeEach(() => {
 });
 
 describe("support route retry after an ambiguous reply", () => {
+  it("keeps each support reply draft with its own ticket", async () => {
+    io.from.mockImplementation((table: string) => {
+      const rows =
+        table === "support_tickets"
+          ? [ticket, { ...ticket, id: "ticket-b", subject: "Second support ticket" }]
+          : [];
+      const result = Promise.resolve({ data: rows, error: null });
+      const query = {
+        then: result.then.bind(result),
+        select: () => query,
+        eq: () => query,
+        order: () => query,
+      };
+      return query;
+    });
+    mount("client");
+    await screen.findByLabelText("הוספת מידע");
+    change("הוספת מידע", "Draft for first ticket");
+    fireEvent.click(screen.getByRole("button", { name: /Second support ticket/ }));
+    expect(screen.getByLabelText("הוספת מידע")).toHaveValue("");
+    change("הוספת מידע", "Draft for second ticket");
+    fireEvent.click(screen.getByRole("button", { name: /Existing support ticket/ }));
+    expect(screen.getByLabelText("הוספת מידע")).toHaveValue("Draft for first ticket");
+  });
+
   it("starts a new identity with an empty ticket list and form even if its read fails", async () => {
     const Page = ClientRoute.options.component!;
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });

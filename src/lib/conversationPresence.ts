@@ -31,6 +31,8 @@ export function useConversationPresence({
   const [activeUsers, setActiveUsers] = useState<ConversationPresenceUser[]>([]);
   const [typingUsers, setTypingUsers] = useState<ConversationPresenceUser[]>([]);
   const typingTimerRef = useRef<number | null>(null);
+  const viewIdRef = useRef(crypto.randomUUID());
+  const writes = useRef(Promise.resolve());
   const scopeRef = useRef({ conversationId, userId, accessGeneration });
   if (
     scopeRef.current.conversationId !== conversationId ||
@@ -43,13 +45,19 @@ export function useConversationPresence({
   const writePresence = useCallback(
     async (active: boolean, typing: boolean) => {
       if (!conversationId || !userId) return;
-      await supabase.rpc("set_conversation_presence", {
-        _conversation_id: conversationId,
-        _role: role,
-        _display_name: displayName,
-        _active: active,
-        _typing: typing,
-      });
+      writes.current = writes.current
+        .catch(() => undefined)
+        .then(async () => {
+          await supabase.rpc("set_conversation_presence", {
+            _conversation_id: conversationId,
+            _role: role,
+            _display_name: displayName,
+            _active: active,
+            _typing: typing,
+            _view_id: viewIdRef.current,
+          });
+        });
+      await writes.current;
     },
     [conversationId, displayName, role, userId],
   );

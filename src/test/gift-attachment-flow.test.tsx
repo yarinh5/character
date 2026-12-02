@@ -87,9 +87,37 @@ function pickerAsset() {
 beforeEach(() => {
   rpc.mockReset();
   toastError.mockReset();
+  sessionStorage.clear();
 });
 
 describe("WP07 Gift attachment flow", () => {
+  it("replays a lost Gift purchase after remount with the same user and attachment key", async () => {
+    rpc.mockRejectedValueOnce(new Error("lost reply"));
+    rpc.mockResolvedValueOnce({
+      data: { purchase_id: giftPurchased.available_purchase_id, balance: 50 },
+      error: null,
+    });
+    const props = {
+      attachment,
+      access: giftRequired,
+      accessStatus: "ready" as const,
+      refreshAccess: vi.fn().mockResolvedValue(giftPurchased),
+      actorUserId: "client-a",
+    };
+    const page = render(<MessageAttachment {...props} />);
+    fireEvent.click(screen.getByRole("button", { name: "רכוש מתנה" }));
+    fireEvent.click((await screen.findAllByRole("button", { name: "רכוש מתנה" })).at(-1)!);
+    await waitFor(() => expect(toastError).toHaveBeenCalled());
+    page.unmount();
+
+    render(<MessageAttachment {...props} />);
+    fireEvent.click(screen.getByRole("button", { name: "רכוש מתנה" }));
+    fireEvent.click((await screen.findAllByRole("button", { name: "רכוש מתנה" })).at(-1)!);
+    await waitFor(() => expect(rpc).toHaveBeenCalledTimes(2));
+    expect(rpc.mock.calls[1][1]._idempotency_key).toBe(rpc.mock.calls[0][1]._idempotency_key);
+    await waitFor(() => expect(sessionStorage.length).toBe(0));
+  });
+
   it("keeps Gift purchase and the 60-second opening as separate idempotent operations", async () => {
     const refreshAccess = vi.fn().mockResolvedValue(giftPurchased);
     const onBalanceChange = vi.fn();

@@ -24,10 +24,20 @@ it("executes the open heartbeat and releases it after the last in-flight touch",
     view.unmount();
     await act(() => vi.advanceTimersByTimeAsync(50000));
     expect(executed.mock.calls).toEqual([
-      ["touch_active_conversation", { _conversation_id: "conversation", _role: "client" }],
-      ["touch_active_conversation", { _conversation_id: "conversation", _role: "client" }],
-      ["leave_active_conversation", { _conversation_id: "conversation" }],
+      [
+        "touch_active_conversation",
+        { _conversation_id: "conversation", _role: "client", _view_id: expect.any(String) },
+      ],
+      [
+        "touch_active_conversation",
+        { _conversation_id: "conversation", _role: "client", _view_id: expect.any(String) },
+      ],
+      [
+        "leave_active_conversation",
+        { _conversation_id: "conversation", _view_id: expect.any(String) },
+      ],
     ]);
+    expect(executed.mock.calls[0][1]._view_id).toBe(executed.mock.calls[2][1]._view_id);
   } finally {
     vi.useRealTimers();
   }

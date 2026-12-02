@@ -206,8 +206,22 @@ export const adminUpdateUser = createServerFn({ method: "POST" })
     if (data.status === "blocked" && (data.role === "admin" || data.role === "operator")) {
       throw new Error("blocked_privileged_role_forbidden");
     }
-    if (data.status) await ensureNotAdminTarget(data.user_id);
+    if (data.email && data.role === "admin") {
+      throw new Error("admin_account_requires_separate_deprovisioning");
+    }
+    if (data.status || data.email) await ensureNotAdminTarget(data.user_id);
     if (data.status === "active") await ensureReactivatable(data.user_id);
+
+    let identityOperationId: string | null = null;
+    if (data.email) {
+      const { data: operationId, error } = await supabaseAdmin.rpc(
+        "begin_admin_identity_change_for_server",
+        { _actor: context.userId, _target: data.user_id, _desired_email: data.email },
+      );
+      if (error) throw new Error(error.message);
+      if (!operationId) throw new Error("identity_change_intent_not_confirmed");
+      identityOperationId = operationId;
+    }
 
     if (data.status === "blocked") await setAuthBan(data.user_id, true);
 
@@ -220,6 +234,14 @@ export const adminUpdateUser = createServerFn({ method: "POST" })
 
     await updateUserDb(context.supabase, data);
     if (data.status === "active") await setAuthBan(data.user_id, false);
+    if (identityOperationId) {
+      const { data: completed, error } = await supabaseAdmin.rpc(
+        "complete_admin_identity_change_for_server",
+        { _actor: context.userId, _operation_id: identityOperationId },
+      );
+      if (error) throw new Error(error.message);
+      if (completed !== true) throw new Error("identity_change_audit_not_confirmed");
+    }
 
     return { ok: true };
   });

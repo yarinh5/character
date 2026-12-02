@@ -113,7 +113,6 @@ beforeEach(() => {
 
 describe("admin conversation deletion request", () => {
   it("keeps the original reason and request key after an unconfirmed response", async () => {
-    io.rpc.mockImplementationOnce(async () => ({ data: null, error: null }));
     io.rpc.mockRejectedValueOnce(new Error("transport unavailable")).mockResolvedValueOnce({
       data: [
         {

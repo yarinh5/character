@@ -51,7 +51,7 @@ function ClientTickets({ userId }: { userId: string }) {
   const pendingSubmissions = useRef(new Map<string, string>());
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [form, setForm] = useState({ subject: "", category: "technical", description: "" });
-  const [message, setMessage] = useState("");
+  const [messageDrafts, setMessageDrafts] = useState<Record<string, string>>({});
 
   const tickets = useQuery({
     queryKey: ["client-support-tickets", userId],
@@ -68,6 +68,7 @@ function ClientTickets({ userId }: { userId: string }) {
     },
   });
   const activeId = selectedId ?? tickets.data?.[0]?.id ?? null;
+  const message = activeId ? (messageDrafts[activeId] ?? "") : "";
   const messages = useQuery({
     queryKey: ["client-support-messages", userId, activeId],
     enabled: !!activeId,
@@ -126,7 +127,7 @@ function ClientTickets({ userId }: { userId: string }) {
     mutationFn: async () => {
       if (!activeId) throw new Error("ticket_required");
       const body = message.trim();
-      return submitSupportAttempt(
+      const saved = await submitSupportAttempt(
         pendingSubmissions.current,
         ["client-message", activeId, body],
         async (idempotencyKey) => {
@@ -141,12 +142,13 @@ function ClientTickets({ userId }: { userId: string }) {
           return saved;
         },
       );
+      return { ticketId: activeId, saved };
     },
-    onSuccess: async () => {
+    onSuccess: async ({ ticketId }) => {
       if (!active.current) return;
-      setMessage("");
+      setMessageDrafts((current) => ({ ...current, [ticketId]: "" }));
       await Promise.all([
-        qc.invalidateQueries({ queryKey: ["client-support-messages", userId, activeId] }),
+        qc.invalidateQueries({ queryKey: ["client-support-messages", userId, ticketId] }),
         qc.invalidateQueries({ queryKey: ["client-support-tickets", userId] }),
       ]);
       if (active.current) toast.success("המידע נוסף לפנייה");
@@ -341,7 +343,12 @@ function ClientTickets({ userId }: { userId: string }) {
                       maxLength={4000}
                       required
                       value={message}
-                      onChange={(e) => setMessage(e.target.value)}
+                      onChange={(e) => {
+                        if (activeId) {
+                          const value = e.target.value;
+                          setMessageDrafts((current) => ({ ...current, [activeId]: value }));
+                        }
+                      }}
                     />
                     <Button disabled={addMessage.isPending}>
                       {addMessage.isPending ? "שומר..." : "שליחה"}

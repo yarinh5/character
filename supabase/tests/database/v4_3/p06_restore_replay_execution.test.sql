@@ -1,7 +1,7 @@
 BEGIN;
 CREATE EXTENSION IF NOT EXISTS pgtap WITH SCHEMA extensions;
 SET LOCAL search_path = extensions, public, pg_catalog;
-SELECT plan(35);
+SELECT plan(36);
 
 INSERT INTO auth.users (id, aud, role, email, email_confirmed_at) VALUES
   ('00000000-0000-4000-8000-0000000d0631', 'authenticated', 'authenticated', 'p06-execution-admin@example.invalid', now()),
@@ -118,6 +118,9 @@ RESET ROLE;
 UPDATE private.restore_recovery_deletion_replay SET policy_version = 'p04-2026-11-11'
 WHERE event_id = '00000000-0000-4000-8000-0000000d0640';
 SET LOCAL ROLE service_role;
+SELECT is_empty(
+  $$SELECT * FROM public.claim_conversation_deletion_step_for_server((SELECT id FROM replay_execution_request))$$,
+  'Ordinary deletion cannot claim a restored request while recovery is blocked');
 CREATE TEMP TABLE replay_normal_step ON COMMIT DROP AS
 SELECT step.* FROM replay_execution_claim replay
 CROSS JOIN LATERAL public.claim_restore_deletion_workflow_step_for_server(

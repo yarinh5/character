@@ -395,6 +395,7 @@ export function useStickerSend(
   role: StickerSendRole,
   expectedCycleId?: string | null,
   requestGeneration = 0,
+  actorUserId?: string,
 ) {
   const [sendingStickerId, setSendingStickerId] = useState<string | null>(null);
   const [cooldownUntil, setCooldownUntil] = useState(0);
@@ -435,9 +436,25 @@ export function useStickerSend(
         return { result: null, errorCode: "sticker_rate_limited" };
       }
 
-      const attemptKey = `${conversationId}:${role}:${stickerId}`;
-      const idempotencyKey = attemptKeysRef.current.get(attemptKey) ?? createIdempotencyKey();
+      const attemptKey = `${conversationId}:${role}:${stickerId}:${acceptedPriceCredits}`;
+      const storageKey =
+        actorUserId && role === "client"
+          ? `sticker-send:${actorUserId}:${conversationId}:${stickerId}:${acceptedPriceCredits}`
+          : null;
+      let savedKey: string | null = null;
+      try {
+        savedKey = storageKey ? sessionStorage.getItem(storageKey) : null;
+      } catch {
+        return { result: null, errorCode: "sticker_send_failed" };
+      }
+      const idempotencyKey =
+        attemptKeysRef.current.get(attemptKey) ?? savedKey ?? createIdempotencyKey();
       attemptKeysRef.current.set(attemptKey, idempotencyKey);
+      try {
+        if (storageKey) sessionStorage.setItem(storageKey, idempotencyKey);
+      } catch {
+        return { result: null, errorCode: "sticker_send_failed" };
+      }
       const requestId = ++requestSequenceRef.current;
       const requestContext = requestContextRef.current;
       activeRequestRef.current = requestId;
@@ -476,9 +493,21 @@ export function useStickerSend(
           return { result: null, errorCode };
         }
 
+        const confirmed = data as StickerSendResult | null;
+        if (typeof confirmed?.message?.id !== "string") {
+          return { result: null, errorCode: "sticker_send_failed" };
+        }
         attemptKeysRef.current.delete(attemptKey);
+        if (storageKey) {
+          try {
+            if (sessionStorage.getItem(storageKey) === idempotencyKey)
+              sessionStorage.removeItem(storageKey);
+          } catch {
+            // A confirmed server receipt is authoritative when local storage is unavailable.
+          }
+        }
         setCooldownUntil(Date.now() + SERVER_COOLDOWN_MS);
-        return { result: (data ?? null) as StickerSendResult | null, errorCode: null };
+        return { result: confirmed, errorCode: null };
       } catch {
         if (!isCurrentRequest()) return { result: null, errorCode: null };
         return { result: null, errorCode: "sticker_send_failed" };
@@ -489,7 +518,7 @@ export function useStickerSend(
         }
       }
     },
-    [conversationId, cooldownUntil, expectedCycleId, role, sendingStickerId],
+    [actorUserId, conversationId, cooldownUntil, expectedCycleId, role, sendingStickerId],
   );
 
   return {

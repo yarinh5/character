@@ -38,6 +38,26 @@ export function createOperatorPointAdjustmentRequests(adminId: string) {
   };
 }
 
+export function createClientCreditAdjustmentRequests(adminId: string) {
+  const beginInMemory = createAdminCreditAdjustmentRequests();
+  return async (clientId: string, amount: number, reason: string) => {
+    const request = beginInMemory(clientId, amount, reason);
+    const payload = new TextEncoder().encode(JSON.stringify([clientId, amount, reason]));
+    const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", payload));
+    const fingerprint = Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
+    const slot = `client-credit-adjustment:${adminId}:${fingerprint}`;
+    const key = sessionStorage.getItem(slot) ?? request.key;
+    sessionStorage.setItem(slot, key);
+    return {
+      key,
+      confirm: () => {
+        request.confirm();
+        if (sessionStorage.getItem(slot) === key) sessionStorage.removeItem(slot);
+      },
+    };
+  };
+}
+
 export function isAdminCreditAdjustmentReceipt(value: unknown, key: string): boolean {
   return (
     typeof value === "object" &&

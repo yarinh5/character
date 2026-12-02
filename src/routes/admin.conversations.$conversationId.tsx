@@ -37,6 +37,7 @@ import {
   mergeMessagesById,
   MESSAGE_PAGE_SIZE,
   latestHandlingSequence,
+  latestDisplayedMessageId,
   sortMessagesAsc,
 } from "@/lib/messagePagination";
 
@@ -223,6 +224,7 @@ function AdminConversation({ conversationId }: { conversationId: string }) {
   const initialScrollDoneRef = useRef(false);
   const shouldStickToBottomRef = useRef(true);
   const loadingOlderRef = useRef(false);
+  const olderPageCursorRef = useRef<ReturnType<typeof getOldestMessageCursor>>(null);
   const messageRequestVersionRef = useRef(0);
   const attachmentIds = useMemo(
     () =>
@@ -264,7 +266,7 @@ function AdminConversation({ conversationId }: { conversationId: string }) {
   const loadOlderMessages = async () => {
     if (loadingOlderRef.current || !hasOlderMessages) return;
     const container = scrollRef.current;
-    const before = getOldestMessageCursor(messages);
+    const before = olderPageCursorRef.current;
     if (!before || !container) return;
 
     const requestVersion = messageRequestVersionRef.current;
@@ -290,6 +292,7 @@ function AdminConversation({ conversationId }: { conversationId: string }) {
     }
 
     const olderMessages = sortMessagesAsc((data ?? []) as AdminMessage[]);
+    if (olderMessages.length) olderPageCursorRef.current = getOldestMessageCursor(olderMessages);
     setHasOlderMessages(olderMessages.length === MESSAGE_PAGE_SIZE);
     setMessages((prev) => mergeMessagesById(olderMessages, prev));
     window.requestAnimationFrame(() => {
@@ -410,16 +413,13 @@ function AdminConversation({ conversationId }: { conversationId: string }) {
   });
 
   useEffect(() => {
-    if (!user?.id) return;
-    void markConversationRead(conversationId, "admin");
-  }, [conversationId, user?.id]);
-
-  useEffect(() => {
     const requestVersion = ++messageRequestVersionRef.current;
+    olderPageCursorRef.current = null;
     let disposed = false;
     let initialized = false;
     let syncing = false;
     let requested = false;
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
     let checkpoint = 0;
     let joined = false;
 
@@ -446,6 +446,8 @@ function AdminConversation({ conversationId }: { conversationId: string }) {
     const synchronize = async () => {
       requested = true;
       if (syncing) return;
+      clearTimeout(retryTimer);
+      retryTimer = undefined;
       syncing = true;
       try {
         while (requested && !disposed) {
@@ -460,8 +462,12 @@ function AdminConversation({ conversationId }: { conversationId: string }) {
             const page = (data ?? []) as AdminMessage[];
             mergePage(page);
             checkpoint = latestHandlingSequence(page);
+            olderPageCursorRef.current = getOldestMessageCursor(sortMessagesAsc(page));
             setHasOlderMessages(page.length === MESSAGE_PAGE_SIZE);
             initialized = true;
+            const displayedMarker = latestDisplayedMessageId(page);
+            if (displayedMarker)
+              void markConversationRead(conversationId, "admin", displayedMarker);
           } else {
             let more = true;
             while (more && !disposed) {
@@ -475,7 +481,7 @@ function AdminConversation({ conversationId }: { conversationId: string }) {
               if (page.length) {
                 mergePage(page);
                 if (page.some((row) => row.sender_type === "client"))
-                  void markConversationRead(conversationId, "admin");
+                  void markConversationRead(conversationId, "admin", page.at(-1)!.id);
                 checkpoint = latestHandlingSequence(page);
               }
               more = page.length === MESSAGE_PAGE_SIZE;
@@ -483,10 +489,14 @@ function AdminConversation({ conversationId }: { conversationId: string }) {
           }
         }
       } catch {
-        if (!disposed) toast.error("טעינת הודעות נכשלה");
+        if (!disposed) {
+          requested = true;
+          toast.error("טעינת הודעות נכשלה");
+          retryTimer = setTimeout(() => void synchronize(), 1000);
+        }
       } finally {
         syncing = false;
-        if (requested && !disposed) void synchronize();
+        if (requested && !disposed && !retryTimer) void synchronize();
       }
     };
     void synchronize();
@@ -515,7 +525,7 @@ function AdminConversation({ conversationId }: { conversationId: string }) {
             return;
           }
           if (payload.eventType === "INSERT" && nextMessage.sender_type === "client") {
-            void markConversationRead(conversationId, "admin");
+            void markConversationRead(conversationId, "admin", nextMessage.id);
           }
           if (nextMessage.operator_id) {
             supabase
@@ -572,6 +582,7 @@ function AdminConversation({ conversationId }: { conversationId: string }) {
       });
     return () => {
       disposed = true;
+      clearTimeout(retryTimer);
       messageRequestVersionRef.current += 1;
       void supabase.removeChannel(ch);
     };

@@ -8,6 +8,7 @@ import { useConversationPresence } from "@/lib/conversationPresence";
 import {
   createChatReplay,
   getOldestMessageCursor,
+  latestDisplayedMessageId,
   isNearScrollBottom,
   mergeMessagesById,
   MESSAGE_PAGE_SIZE,
@@ -233,6 +234,7 @@ export function OperatorChatPage() {
   const initialScrollDoneRef = useRef(false);
   const shouldStickToBottomRef = useRef(true);
   const loadingOlderRef = useRef(false);
+  const olderPageCursorRef = useRef<ReturnType<typeof getOldestMessageCursor>>(null);
   const activeTextRequestRef = useRef<{ dispatchedContent: string | null } | null>(null);
   const pendingText = useRef<{ content: string; key: string } | null>(null);
   const attachmentIds = useMemo(
@@ -283,6 +285,7 @@ export function OperatorChatPage() {
     setStickerPickerOpen(false);
     setConv(null);
     setMessages([]);
+    olderPageCursorRef.current = null;
     setAdminOperatorUserIds([]);
     setClient(null);
     setNotes([]);
@@ -380,7 +383,7 @@ export function OperatorChatPage() {
     const accessScope = readScopeRef.current;
     if (!accessScope.allowed || loadingOlderRef.current || !hasOlderMessages) return;
     const container = scrollRef.current;
-    const before = getOldestMessageCursor(messages);
+    const before = olderPageCursorRef.current;
     if (!before || !container) return;
 
     loadingOlderRef.current = true;
@@ -413,6 +416,7 @@ export function OperatorChatPage() {
     }
 
     const olderMessages = sortMessagesAsc((data ?? []) as Msg[]);
+    if (olderMessages.length) olderPageCursorRef.current = getOldestMessageCursor(olderMessages);
     setHasOlderMessages(olderMessages.length === MESSAGE_PAGE_SIZE);
     setMessages((prev) => mergeMessagesById(olderMessages, prev));
     window.requestAnimationFrame(() => {
@@ -537,15 +541,17 @@ export function OperatorChatPage() {
         : { data: [] as { user_id: string }[] };
       if (isStale()) return;
       setAdminOperatorUserIds((adminRoles ?? []).map((role) => role.user_id));
-      if (!me)
+      if (!me) {
         setMessages((prev) =>
           mergeMessagesById(
             loadedMessages,
             prev.filter((message) => message.conversation_id === conversationId),
           ),
         );
-      replay.seed(loadedMessages);
-      setHasOlderMessages(loadedMessages.length === MESSAGE_PAGE_SIZE);
+        olderPageCursorRef.current = getOldestMessageCursor(loadedMessages);
+        replay.seed(loadedMessages);
+        setHasOlderMessages(loadedMessages.length === MESSAGE_PAGE_SIZE);
+      }
       setNotes((n ?? []) as unknown as Note[]);
       setCustomerInfoEntries((info ?? []) as unknown as CustomerInfoEntry[]);
       const settingsMap = new Map((settings ?? []).map((setting) => [setting.key, setting.value]));
@@ -566,7 +572,9 @@ export function OperatorChatPage() {
       });
       setLoading(false);
 
-      await markConversationRead(conversationId, "operator");
+      const displayedMarker = latestDisplayedMessageId(loadedMessages);
+      if (!me && displayedMarker)
+        await markConversationRead(conversationId, "operator", displayedMarker);
     })();
     return () => {
       cancelled = true;
@@ -610,8 +618,8 @@ export function OperatorChatPage() {
             rows,
           ),
         );
-        if (rows.some((row) => row.sender_type === "client"))
-          void markConversationRead(conversationId, "operator");
+        if (rows.some((row) => row.sender_type === "client") && rows.length)
+          void markConversationRead(conversationId, "operator", rows.at(-1)!.id);
       },
       isStale,
       () => toast.error("טעינת הודעות נכשלה"),
@@ -674,7 +682,7 @@ export function OperatorChatPage() {
             });
           }
           if (newMsg.sender_type === "client") {
-            void markConversationRead(conversationId, "operator");
+            void markConversationRead(conversationId, "operator", newMsg.id);
           }
         },
       )

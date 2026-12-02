@@ -1467,6 +1467,14 @@ function CreateOperatorDialog({
     if (!email.trim() || !password || !fullName.trim())
       return toast.error("נא למלא שם, אימייל וסיסמה זמנית");
     if (password.length < 8) return toast.error("הסיסמה חייבת להיות לפחות 8 תווים");
+    const operationSlot = `operator-provision:${adminId}:${email.trim().toLowerCase()}`;
+    let operationId: string;
+    try {
+      operationId = sessionStorage.getItem(operationSlot) ?? crypto.randomUUID();
+      sessionStorage.setItem(operationSlot, operationId);
+    } catch {
+      return toast.error("לא ניתן לשמור את מזהה הפעולה לצורך ניסיון חוזר");
+    }
     setBusy(true);
     try {
       await create({
@@ -1475,9 +1483,16 @@ function CreateOperatorDialog({
           password,
           full_name: fullName.trim(),
           is_active: isActive,
-          character_ids: Array.from(selectedChars),
+          character_ids: Array.from(selectedChars).sort(),
+          operation_id: operationId,
         },
       });
+      try {
+        if (sessionStorage.getItem(operationSlot) === operationId)
+          sessionStorage.removeItem(operationSlot);
+      } catch {
+        // The confirmed server receipt remains authoritative.
+      }
       toast.success("עובד חדש נוצר בצורה מאובטחת");
       onDone();
     } catch (error) {

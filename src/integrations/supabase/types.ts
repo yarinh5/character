@@ -3566,6 +3566,33 @@ export type Database = {
         Args: { _user_id: string; _status: string };
         Returns: boolean;
       };
+      begin_admin_identity_change_for_server: {
+        Args: { _actor: string; _target: string; _desired_email: string };
+        Returns: string;
+      };
+      complete_admin_identity_change_for_server: {
+        Args: { _actor: string; _operation_id: string };
+        Returns: boolean;
+      };
+      begin_operator_provisioning_for_server: {
+        Args: {
+          _operation_id: string;
+          _actor: string;
+          _email: string;
+          _full_name: string;
+          _is_active: boolean;
+          _character_ids: string[];
+        };
+        Returns: boolean;
+      };
+      find_operator_provisioned_auth_for_server: {
+        Args: { _operation_id: string };
+        Returns: string | null;
+      };
+      finish_operator_provisioning: {
+        Args: { _operation_id: string };
+        Returns: string;
+      };
       admin_update_user_db: {
         Args: {
           _user_id: string;
@@ -4530,11 +4557,11 @@ export type Database = {
         Returns: boolean;
       };
       leave_active_conversation: {
-        Args: { _conversation_id: string };
+        Args: { _conversation_id: string; _view_id?: string };
         Returns: undefined;
       };
       mark_conversation_read: {
-        Args: { _as: string; _conversation_id: string };
+        Args: { _as: string; _conversation_id: string; _through_message_id?: string };
         Returns: undefined;
       };
       open_free_view_once_attachment: {
@@ -4850,6 +4877,7 @@ export type Database = {
           _display_name: string;
           _role: string;
           _typing: boolean;
+          _view_id?: string;
         };
         Returns: undefined;
       };
@@ -4894,7 +4922,7 @@ export type Database = {
         Returns: string;
       };
       touch_active_conversation: {
-        Args: { _conversation_id: string; _role: string };
+        Args: { _conversation_id: string; _role: string; _view_id?: string };
         Returns: undefined;
       };
       track_analytics_event: {
@@ -4997,12 +5025,12 @@ export type Tables<
   DefaultSchemaTableNameOrOptions extends
     | keyof (DefaultSchema["Tables"] & DefaultSchema["Views"])
     | { schema: keyof DatabaseWithoutInternals },
-  TableName extends (DefaultSchemaTableNameOrOptions extends {
+  TableName extends DefaultSchemaTableNameOrOptions extends {
     schema: keyof DatabaseWithoutInternals;
   }
     ? keyof (DatabaseWithoutInternals[DefaultSchemaTableNameOrOptions["schema"]]["Tables"] &
         DatabaseWithoutInternals[DefaultSchemaTableNameOrOptions["schema"]]["Views"])
-    : never) = never,
+    : never = never,
 > = DefaultSchemaTableNameOrOptions extends {
   schema: keyof DatabaseWithoutInternals;
 }
@@ -5022,12 +5050,13 @@ export type Tables<
 
 export type TablesInsert<
   DefaultSchemaTableNameOrOptions extends
-    keyof DefaultSchema["Tables"] | { schema: keyof DatabaseWithoutInternals },
-  TableName extends (DefaultSchemaTableNameOrOptions extends {
+    | keyof DefaultSchema["Tables"]
+    | { schema: keyof DatabaseWithoutInternals },
+  TableName extends DefaultSchemaTableNameOrOptions extends {
     schema: keyof DatabaseWithoutInternals;
   }
     ? keyof DatabaseWithoutInternals[DefaultSchemaTableNameOrOptions["schema"]]["Tables"]
-    : never) = never,
+    : never = never,
 > = DefaultSchemaTableNameOrOptions extends {
   schema: keyof DatabaseWithoutInternals;
 }
@@ -5046,12 +5075,13 @@ export type TablesInsert<
 
 export type TablesUpdate<
   DefaultSchemaTableNameOrOptions extends
-    keyof DefaultSchema["Tables"] | { schema: keyof DatabaseWithoutInternals },
-  TableName extends (DefaultSchemaTableNameOrOptions extends {
+    | keyof DefaultSchema["Tables"]
+    | { schema: keyof DatabaseWithoutInternals },
+  TableName extends DefaultSchemaTableNameOrOptions extends {
     schema: keyof DatabaseWithoutInternals;
   }
     ? keyof DatabaseWithoutInternals[DefaultSchemaTableNameOrOptions["schema"]]["Tables"]
-    : never) = never,
+    : never = never,
 > = DefaultSchemaTableNameOrOptions extends {
   schema: keyof DatabaseWithoutInternals;
 }
@@ -5070,12 +5100,13 @@ export type TablesUpdate<
 
 export type Enums<
   DefaultSchemaEnumNameOrOptions extends
-    keyof DefaultSchema["Enums"] | { schema: keyof DatabaseWithoutInternals },
-  EnumName extends (DefaultSchemaEnumNameOrOptions extends {
+    | keyof DefaultSchema["Enums"]
+    | { schema: keyof DatabaseWithoutInternals },
+  EnumName extends DefaultSchemaEnumNameOrOptions extends {
     schema: keyof DatabaseWithoutInternals;
   }
     ? keyof DatabaseWithoutInternals[DefaultSchemaEnumNameOrOptions["schema"]]["Enums"]
-    : never) = never,
+    : never = never,
 > = DefaultSchemaEnumNameOrOptions extends {
   schema: keyof DatabaseWithoutInternals;
 }
@@ -5086,12 +5117,13 @@ export type Enums<
 
 export type CompositeTypes<
   PublicCompositeTypeNameOrOptions extends
-    keyof DefaultSchema["CompositeTypes"] | { schema: keyof DatabaseWithoutInternals },
-  CompositeTypeName extends (PublicCompositeTypeNameOrOptions extends {
+    | keyof DefaultSchema["CompositeTypes"]
+    | { schema: keyof DatabaseWithoutInternals },
+  CompositeTypeName extends PublicCompositeTypeNameOrOptions extends {
     schema: keyof DatabaseWithoutInternals;
   }
     ? keyof DatabaseWithoutInternals[PublicCompositeTypeNameOrOptions["schema"]]["CompositeTypes"]
-    : never) = never,
+    : never = never,
 > = PublicCompositeTypeNameOrOptions extends {
   schema: keyof DatabaseWithoutInternals;
 }

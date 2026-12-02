@@ -216,6 +216,7 @@ VALUES
   ('public.hide_conversation_for_client(uuid)', 'relevant_writer', 'changes conversation visibility lifecycle'),
   ('public.handle_new_message()', 'relevant_writer', 'message trigger changes conversation lifecycle and legacy projections'),
   ('public.mark_conversation_read(uuid, text)', 'cutover_safe_non_handling', 'updates read-state, unread counters and is_read only'),
+  ('public.mark_conversation_read(uuid, text, uuid)', 'cutover_safe_non_handling', 'bounds read-state and is_read to a displayed message'),
   ('public.update_operator_conversation_status(uuid, public.conversation_status)', 'relevant_writer', 'owner/admin RPC changes conversation lifecycle under the writer barrier'),
   ('private.create_operator_message_with_scoring(uuid, uuid, uuid, text, jsonb)', 'relevant_writer', 'writes staff messages and score projections'),
   ('private.send_sticker_message(uuid, uuid, uuid, text)', 'relevant_writer', 'writes messages, attempts and ledger effects'),

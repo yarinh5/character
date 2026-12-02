@@ -50,18 +50,20 @@ function ConversationsPage() {
       const characterIds = Array.from(
         new Set((data ?? []).map((c) => c.character_id).filter(Boolean)),
       );
-      const { data: profs } = clientIds.length
+      const { data: profs, error: profilesError } = clientIds.length
         ? await supabase
             .from("profiles")
             .select("user_id, display_name, email")
             .in("user_id", clientIds)
-        : { data: [] };
-      const { data: assignments } = characterIds.length
+        : { data: [], error: null };
+      if (profilesError) throw profilesError;
+      const { data: assignments, error: assignmentsError } = characterIds.length
         ? await supabase
             .from("character_operator_assignments")
             .select("character_id, operators(full_name, is_active)")
             .in("character_id", characterIds)
-        : { data: [] };
+        : { data: [], error: null };
+      if (assignmentsError) throw assignmentsError;
 
       const map = new Map((profs ?? []).map((p) => [p.user_id, p]));
       const sharedInboxMap = new Map<string, string[]>();

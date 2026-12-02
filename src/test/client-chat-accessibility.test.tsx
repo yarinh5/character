@@ -15,7 +15,7 @@ const io = vi.hoisted(() => ({
 }));
 const realtime = vi.hoisted(() => ({
   messages: [] as unknown[],
-  pendingMessages: null as null | Promise<{ data: unknown[]; error: null }>,
+  pendingMessages: null as null | Promise<{ data: unknown[]; error: { message: string } | null }>,
   message: null as null | ((payload: { eventType: string; new: unknown }) => void),
   status: null as null | ((status: string) => void),
   system: null as null | ((payload: { extension: string; status: string }) => void),
@@ -115,6 +115,13 @@ vi.mock("@/integrations/supabase/client", () => {
       let ascending = false;
       const query = {
         eq: () => query,
+        in: (_column: string, ids: string[]) =>
+          Promise.resolve({
+            data: (realtime.messages as { id: string; is_read: boolean }[])
+              .filter((row) => ids.includes(row.id))
+              .map(({ id, is_read }) => ({ id, is_read })),
+            error: null,
+          }),
         gt: (column: string, watermark: number) => {
           if (column !== "handling_sequence") throw new Error("unexpected replay cursor");
           afterSequence = watermark;
@@ -386,7 +393,7 @@ describe("client chat accessibility regressions", () => {
 
   it("executes an incoming INSERT read receipt without sending another on the echoed UPDATE", async () => {
     renderChat();
-    await waitFor(() => expect(io.executedRead).toHaveBeenCalledTimes(1));
+    expect(io.executedRead).not.toHaveBeenCalled();
     const row = {
       id: "receipt",
       conversation_id: "conversation-a",
@@ -396,10 +403,42 @@ describe("client chat accessibility regressions", () => {
       is_read: false,
     };
     act(() => realtime.message?.({ eventType: "INSERT", new: row }));
-    await waitFor(() => expect(io.executedRead).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(io.executedRead).toHaveBeenCalledTimes(1));
     act(() => realtime.message?.({ eventType: "UPDATE", new: { ...row, is_read: true } }));
     expect(await screen.findByText("Unread text")).toBeInTheDocument();
-    expect(io.executedRead).toHaveBeenCalledTimes(2);
+    expect(io.executedRead).toHaveBeenCalledTimes(1);
+  });
+
+  it("refreshes a displayed receipt after reconnect without a new message", async () => {
+    const row = {
+      id: "read-after-disconnect",
+      handling_sequence: 1,
+      conversation_id: "conversation-a",
+      sender_type: "client",
+      sender_id: "client-a",
+      content: "Read after disconnect",
+      created_at: "2026-11-27T10:00:00.000Z",
+      is_read: false,
+    };
+    realtime.messages = [row];
+    renderChat();
+    await screen.findByText("Read after disconnect");
+    expect(screen.getByText("נשלח")).toBeInTheDocument();
+
+    realtime.messages = [{ ...row, is_read: true }];
+    act(() => {
+      realtime.status?.("SUBSCRIBED");
+      realtime.system?.({ extension: "postgres_changes", status: "ok" });
+    });
+    expect(await screen.findByText("נראה")).toBeInTheDocument();
+    expect(screen.getAllByText("Read after disconnect")).toHaveLength(1);
+  });
+
+  it("does not mark messages read when their initial page fails to load", async () => {
+    realtime.pendingMessages = Promise.resolve({ data: [], error: { message: "unavailable" } });
+    renderChat();
+    await screen.findByRole("textbox", { name: "הודעה" });
+    expect(io.executedRead).not.toHaveBeenCalled();
   });
 
   it("keeps every icon-only chat action named after hydration", async () => {

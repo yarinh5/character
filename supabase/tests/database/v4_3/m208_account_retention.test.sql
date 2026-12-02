@@ -53,6 +53,19 @@ UPDATE public.system_settings SET value = 'true'::JSONB WHERE key = 'account_del
 SET LOCAL ROLE service_role;
 SET LOCAL "request.jwt.claim.role" = 'service_role';
 SELECT claim_token AS db_token FROM public.claim_account_deletion_step_for_server(pg_temp.fixture_id(9)) WHERE step_name = 'database_content' \gset
+RESET ROLE;
+INSERT INTO private.deletion_holds (subject_kind, subject_id, record_type, reason, review_at)
+VALUES ('conversation', pg_temp.fixture_id(7), 'personal_content', 'Cross-scope fixture', now() + interval '1 day');
+SET LOCAL ROLE service_role;
+SELECT throws_like(
+  format('SELECT public.execute_account_deletion_database_step_for_server(%L::uuid, %L::uuid)', pg_temp.fixture_id(9), :'db_token'),
+  'deletion_subject_held', 'A conversation hold stops account content deletion');
+SELECT is((SELECT content FROM public.messages WHERE conversation_id = pg_temp.fixture_id(7) LIMIT 1),
+  'Target synthetic excerpt', 'Cross-scope hold preserves account message text');
+RESET ROLE;
+UPDATE private.deletion_holds SET released_at = clock_timestamp()
+WHERE subject_kind = 'conversation' AND subject_id = pg_temp.fixture_id(7) AND reason = 'Cross-scope fixture';
+SET LOCAL ROLE service_role;
 SELECT public.execute_account_deletion_database_step_for_server(pg_temp.fixture_id(9), :'db_token') AS db_evidence \gset
 SELECT public.complete_account_deletion_step_for_server(pg_temp.fixture_id(9), 'database_content', :'db_token', :'db_evidence');
 RESET ROLE;

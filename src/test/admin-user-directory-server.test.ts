@@ -7,6 +7,8 @@ const io = vi.hoisted(() => ({
   authUpdate: vi.fn(),
   authCreate: vi.fn(),
   audit: vi.fn(),
+  auditBegin: vi.fn(),
+  serviceRpc: vi.fn(),
 }));
 
 vi.mock("@tanstack/react-start", () => ({
@@ -31,10 +33,13 @@ vi.mock("@/integrations/supabase/auth-middleware", () => ({ requireSupabaseAuth:
 vi.mock("@/integrations/supabase/client.server", () => ({
   supabaseAdmin: {
     from: io.from,
+    rpc: io.serviceRpc,
     auth: { admin: { updateUserById: io.authUpdate, createUser: io.authCreate } },
   },
 }));
-vi.mock("@/lib/audit.server", () => ({ beginAdminAudit: async () => io.audit }));
+vi.mock("@/lib/audit.server", () => ({
+  beginAdminAudit: (...args: unknown[]) => io.auditBegin(...args),
+}));
 
 import {
   adminCreateUser,
@@ -69,6 +74,86 @@ beforeEach(() => {
     error: null,
   });
   io.audit.mockReset();
+  io.auditBegin.mockReset().mockResolvedValue(io.audit);
+  io.serviceRpc.mockReset().mockImplementation(async (name: string) => ({
+    data:
+      name === "begin_admin_identity_change_for_server"
+        ? "00000000-0000-4000-8000-000000000099"
+        : true,
+    error: null,
+  }));
+});
+
+it("records the administrator's identity-change intent before updating Auth", async () => {
+  io.role.mockResolvedValueOnce({ data: { role: "admin" }, error: null });
+  io.role.mockResolvedValueOnce({ data: null, error: null });
+  io.rpc.mockResolvedValueOnce({ data: true, error: null });
+
+  await update({
+    data: { user_id: "00000000-0000-4000-8000-000000000002", email: "new@example.test" },
+    context: context(),
+  });
+
+  expect(io.serviceRpc).toHaveBeenCalledWith("begin_admin_identity_change_for_server", {
+    _actor: "admin-a",
+    _target: "00000000-0000-4000-8000-000000000002",
+    _desired_email: "new@example.test",
+  });
+  expect(io.serviceRpc.mock.invocationCallOrder[0]).toBeLessThan(
+    io.authUpdate.mock.invocationCallOrder[0],
+  );
+  expect(io.serviceRpc).toHaveBeenCalledWith("complete_admin_identity_change_for_server", {
+    _actor: "admin-a",
+    _operation_id: "00000000-0000-4000-8000-000000000099",
+  });
+});
+
+it("denies an administrator email change before any provider mutation", async () => {
+  await expect(
+    update({
+      data: { user_id: "00000000-0000-4000-8000-000000000002", email: "new@example.test" },
+      context: context(),
+    }),
+  ).rejects.toThrow("admin_account_requires_separate_deprovisioning");
+  expect(io.authUpdate).not.toHaveBeenCalled();
+});
+
+it("does not combine an identity change with promotion to administrator", async () => {
+  await expect(
+    update({
+      data: {
+        user_id: "00000000-0000-4000-8000-000000000002",
+        email: "new@example.test",
+        role: "admin",
+      },
+      context: context(),
+    }),
+  ).rejects.toThrow("admin_account_requires_separate_deprovisioning");
+  expect(io.authUpdate).not.toHaveBeenCalled();
+  expect(io.serviceRpc).not.toHaveBeenCalled();
+});
+
+it("keeps the identity-change intent when DB fails after Auth and lets a retry finish", async () => {
+  io.role.mockResolvedValueOnce({ data: { role: "admin" }, error: null });
+  io.role.mockResolvedValueOnce({ data: null, error: null });
+  io.role.mockResolvedValueOnce({ data: { role: "admin" }, error: null });
+  io.role.mockResolvedValueOnce({ data: null, error: null });
+  io.rpc.mockResolvedValueOnce({ data: null, error: { message: "database_unavailable" } });
+  io.rpc.mockResolvedValueOnce({ data: true, error: null });
+  const request = {
+    data: { user_id: "00000000-0000-4000-8000-000000000002", email: "new@example.test" },
+    context: context(),
+  };
+
+  await expect(update(request)).rejects.toThrow("database_unavailable");
+  expect(io.serviceRpc).toHaveBeenCalledTimes(1);
+  await expect(update(request)).resolves.toEqual({ ok: true });
+  expect(io.authUpdate).toHaveBeenCalledTimes(2);
+  expect(io.serviceRpc.mock.calls.map(([name]) => name)).toEqual([
+    "begin_admin_identity_change_for_server",
+    "begin_admin_identity_change_for_server",
+    "complete_admin_identity_change_for_server",
+  ]);
 });
 
 describe("admin user directory server boundary", () => {

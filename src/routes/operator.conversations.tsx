@@ -142,7 +142,7 @@ export function OperatorConversationsPage() {
           .from("profiles")
           .select("user_id, display_name, avatar_url")
           .in("user_id", clientIds);
-        if (profilesError) logSupabaseError("operator.conversations profiles", profilesError);
+        if (profilesError) throw profilesError;
         profileMap = new Map(
           (profs ?? []).map((p) => [
             p.user_id,

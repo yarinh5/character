@@ -65,7 +65,7 @@ import { adminPromoteClientToOperator } from "@/lib/admin-operators.functions";
 import { adminSendPasswordReset } from "@/lib/impersonation.functions";
 import { useAuth } from "@/lib/auth";
 import {
-  createAdminCreditAdjustmentRequests,
+  createClientCreditAdjustmentRequests,
   creditAdjustmentUnconfirmed,
 } from "@/lib/admin-credit-adjustment";
 
@@ -159,7 +159,7 @@ function ClientWorkspace({ adminId }: { adminId: string }) {
   const qc = useQueryClient();
   const navigate = useNavigate();
   const listClients = useServerFn(adminListClients);
-  const [beginAdjustment] = useState(() => createAdminCreditAdjustmentRequests());
+  const [beginAdjustment] = useState(() => createClientCreditAdjustmentRequests(adminId));
   const [search, setSearch] = useState("");
   const [committedSearch, setCommittedSearch] = useState("");
   const [filter, setFilter] = useState<"all" | "active" | "inactive" | "today">("all");
@@ -1193,7 +1193,7 @@ function CreditsDialog({
   onDone,
 }: {
   client: ClientRow;
-  beginAdjustment: ReturnType<typeof createAdminCreditAdjustmentRequests>;
+  beginAdjustment: ReturnType<typeof createClientCreditAdjustmentRequests>;
   restoreFocus: (event: Event) => void;
   onClose: () => void;
   onDone: () => void;
@@ -1217,7 +1217,7 @@ function CreditsDialog({
     inFlight.current = true;
     setBusy(true);
     try {
-      const request = beginAdjustment(client.user_id, signedAmount, normalizedReason);
+      const request = await beginAdjustment(client.user_id, signedAmount, normalizedReason);
       await adjust({
         data: {
           user_id: client.user_id,

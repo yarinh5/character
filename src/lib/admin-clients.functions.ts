@@ -471,20 +471,19 @@ export const adminUpdateClient = createServerFn({ method: "POST" })
       status: data.status,
       display_name_changed: data.display_name !== undefined,
     });
-    const profileUpdate: { display_name?: string; status?: string } = {};
-    if (data.display_name !== undefined) profileUpdate.display_name = data.display_name;
-    if (data.status !== undefined) profileUpdate.status = data.status;
-    if (Object.keys(profileUpdate).length) {
-      const { error } = await supabaseAdmin
-        .from("profiles")
-        .update(profileUpdate)
-        .eq("user_id", data.user_id);
+    if (data.status === "blocked") await setAuthBan(data.user_id, true);
+    if (data.display_name !== undefined || data.status !== undefined) {
+      const { data: updated, error } = await context.supabase.rpc("admin_update_user_db", {
+        _user_id: data.user_id,
+        _display_name: data.display_name ?? null,
+        _email: null,
+        _status: data.status ?? null,
+        _role: null,
+      });
       if (error) throw new Error(error.message);
+      if (updated !== true) throw new Error("client_profile_update_not_confirmed");
     }
-
-    if (data.status) {
-      await setAuthBan(data.user_id, data.status !== "active");
-    }
+    if (data.status === "active") await setAuthBan(data.user_id, false);
 
     const clientUpdate: {
       age?: number | null;
@@ -527,12 +526,14 @@ export const adminSetClientStatus = createServerFn({ method: "POST" })
       data.user_id,
       { status },
     );
-    const { error } = await supabaseAdmin
-      .from("profiles")
-      .update({ status })
-      .eq("user_id", data.user_id);
+    if (status === "blocked") await setAuthBan(data.user_id, true);
+    const { data: changed, error } = await context.supabase.rpc("admin_set_user_status", {
+      _user_id: data.user_id,
+      _status: status,
+    });
     if (error) throw new Error(error.message);
-    await setAuthBan(data.user_id, !data.is_active);
+    if (changed !== true) throw new Error("client_status_not_confirmed");
+    if (status === "active") await setAuthBan(data.user_id, false);
     await confirm();
     return { ok: true };
   });

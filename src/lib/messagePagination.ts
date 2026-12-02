@@ -13,6 +13,18 @@ export function latestHandlingSequence(messages: readonly SequencedMessage[]) {
   return messages.reduce((latest, row) => Math.max(latest, row.handling_sequence ?? 0), 0);
 }
 
+export function latestDisplayedMessageId<T extends PaginatedMessageBase & SequencedMessage>(
+  messages: readonly T[],
+) {
+  const sequenced = messages.filter((message) => message.handling_sequence != null);
+  if (sequenced.length) {
+    return sequenced.reduce((latest, message) =>
+      (message.handling_sequence ?? 0) > (latest.handling_sequence ?? 0) ? message : latest,
+    ).id;
+  }
+  return sortMessagesAsc([...messages]).at(-1)?.id ?? null;
+}
+
 // A delivered Realtime INSERT can be ahead of undelivered rows. Only advance
 // after an ordered database page. The INSERT trigger serializes this sequence
 // even when wall time moves backwards. Legacy history retains its timestamp cursor.
@@ -32,8 +44,11 @@ export function createChatReplay() {
     ) {
       let requested = false;
       let running = false;
+      let retryTimer: ReturnType<typeof setTimeout> | undefined;
       async function synchronize() {
         if (running || !requested || cursor === undefined || isStale()) return;
+        clearTimeout(retryTimer);
+        retryTimer = undefined;
         running = true;
         try {
           while (requested && !isStale()) {
@@ -49,9 +64,15 @@ export function createChatReplay() {
             if (page.length === MESSAGE_PAGE_SIZE) requested = true;
           }
         } catch {
-          if (!isStale()) onError();
+          if (!isStale()) {
+            requested = true;
+            onError();
+          }
         } finally {
           running = false;
+          if (requested && !isStale()) {
+            retryTimer = setTimeout(() => void synchronize(), 1000);
+          }
         }
       }
       resume = () => void synchronize();

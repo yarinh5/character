@@ -147,6 +147,20 @@ SELECT is(public.resolve_message_attachment_media_for_server(
   '00000000-0000-4000-8000-000000340102', '00000000-0000-4000-8000-000000340303'),
   NULL::JSONB, 'A blocked conversation denies fresh attachment resolution immediately');
 SELECT set_config('ac34.claim', (SELECT claim_token::text FROM public.claim_conversation_deletion_step_for_server(current_setting('ac34.request')::uuid) WHERE step_name = 'database_content'), true);
+RESET ROLE;
+INSERT INTO private.deletion_holds (subject_kind, subject_id, record_type, reason, review_at)
+VALUES ('account', '00000000-0000-4000-8000-000000340102', 'personal_content', 'Cross-scope fixture', now() + interval '1 day');
+SET LOCAL ROLE service_role;
+SELECT throws_like(
+  $$SELECT public.execute_conversation_deletion_database_step_for_server(current_setting('ac34.request')::uuid, current_setting('ac34.claim')::uuid)$$,
+  'deletion_subject_held', 'An account hold stops conversation content deletion');
+SELECT is((SELECT content FROM public.messages WHERE id = '00000000-0000-4000-8000-000000340201'),
+  'AC34 private text', 'Cross-scope hold preserves conversation message text');
+RESET ROLE;
+UPDATE private.deletion_holds SET released_at = clock_timestamp()
+WHERE subject_kind = 'account' AND subject_id = '00000000-0000-4000-8000-000000340102'
+  AND reason = 'Cross-scope fixture';
+SET LOCAL ROLE service_role;
 SELECT ok(current_setting('ac34.claim', true) IS NOT NULL, 'Service obtains a fenced database_content claim');
 SELECT throws_like($$SELECT public.execute_conversation_deletion_database_step_for_server(current_setting('ac34.request')::uuid, '00000000-0000-4000-8000-000000340699')$$, 'conversation_deletion_step_claim_stale', 'Wrong token cannot execute');
 SELECT set_config('ac34.first', public.execute_conversation_deletion_database_step_for_server(current_setting('ac34.request')::uuid, current_setting('ac34.claim')::uuid)::text, true);

@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const io = vi.hoisted(() => ({
   from: vi.fn(),
   rpc: vi.fn(),
+  serviceRpc: vi.fn(),
   createUser: vi.fn(),
   audit: vi.fn(),
   intent: vi.fn(),
@@ -35,7 +36,11 @@ vi.mock("@tanstack/react-start", () => ({
 }));
 vi.mock("@/integrations/supabase/auth-middleware", () => ({ requireSupabaseAuth: {} }));
 vi.mock("@/integrations/supabase/client.server", () => ({
-  supabaseAdmin: { from: io.from, auth: { admin: { createUser: io.createUser } } },
+  supabaseAdmin: {
+    from: io.from,
+    rpc: io.serviceRpc,
+    auth: { admin: { createUser: io.createUser } },
+  },
 }));
 vi.mock("@/lib/audit.server", () => ({ beginAdminAudit: io.intent }));
 
@@ -58,7 +63,19 @@ const update = adminUpdateOperator as unknown as (input: unknown) => Promise<unk
 beforeEach(() => {
   vi.clearAllMocks();
   io.rpc.mockImplementation(async (name: string) => ({
-    data: name === "admin_save_operator_configuration" ? operatorId : true,
+    data:
+      name === "admin_save_operator_configuration" || name === "finish_operator_provisioning"
+        ? operatorId
+        : true,
+    error: null,
+  }));
+  io.serviceRpc.mockImplementation(async (name: string) => ({
+    data:
+      name === "begin_operator_provisioning_for_server"
+        ? true
+        : io.createUser.mock.calls.length
+          ? userId
+          : null,
     error: null,
   }));
   io.intent.mockResolvedValue(io.audit);
@@ -133,20 +150,44 @@ describe("operator role transitions", () => {
           email: "operator@example.test",
           password: "password123",
           full_name: "Operator",
+          operation_id: "00000000-0000-4000-8000-000000000004",
         },
         context,
       }),
     ).resolves.toEqual({ user_id: userId, operator_id: operatorId });
-    expect(io.rpc).toHaveBeenCalledExactlyOnceWith("admin_save_operator_configuration", {
-      _user_id: userId,
-      _operation: "create",
-      _full_name: "Operator",
-      _is_active: true,
-      _availability_status: "available",
-      _character_ids: [],
+    expect(io.rpc).toHaveBeenCalledExactlyOnceWith("finish_operator_provisioning", {
+      _operation_id: "00000000-0000-4000-8000-000000000004",
     });
+    expect(io.serviceRpc).toHaveBeenCalledWith(
+      "begin_operator_provisioning_for_server",
+      expect.objectContaining({ _actor: adminId, _email: "operator@example.test" }),
+    );
+    expect(io.createUser).toHaveBeenCalledWith(
+      expect.objectContaining({
+        app_metadata: expect.objectContaining({
+          provisioning_operation_id: "00000000-0000-4000-8000-000000000004",
+        }),
+      }),
+    );
     expect(io.operatorInsert).not.toHaveBeenCalled();
     expect(io.roleDelete).not.toHaveBeenCalled();
+  });
+
+  it("resumes the marked Auth user when configuration fails after provisioning", async () => {
+    const request = {
+      data: {
+        email: "operator@example.test",
+        password: "password123",
+        full_name: "Operator",
+        operation_id: "00000000-0000-4000-8000-000000000004",
+      },
+      context,
+    };
+    io.rpc.mockResolvedValueOnce({ data: null, error: { message: "configuration_unavailable" } });
+    await expect(create(request)).rejects.toThrow("configuration_unavailable");
+    await expect(create(request)).resolves.toEqual({ user_id: userId, operator_id: operatorId });
+    expect(io.createUser).toHaveBeenCalledTimes(1);
+    expect(io.rpc).toHaveBeenCalledTimes(2);
   });
 
   it("promotes a client through the authenticated transaction", async () => {

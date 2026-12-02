@@ -201,31 +201,57 @@ export const adminCreateOperatorUser = createServerFn({ method: "POST" })
         full_name: z.string().trim().min(1).max(120),
         is_active: z.boolean().default(true),
         character_ids: z.array(z.string().uuid()).max(50).default([]),
+        operation_id: z.string().uuid(),
       })
       .parse(d),
   )
   .handler(async ({ data, context }) => {
     await ensureAdmin(context.userId);
 
-    const confirmProvisioning = await beginAdminAudit(
-      context.userId,
-      "operator.auth_provisioned",
-      "user",
-      undefined,
-      { email: data.email },
+    const characterIds = [...data.character_ids].sort();
+    const { data: begun, error: beginError } = await supabaseAdmin.rpc(
+      "begin_operator_provisioning_for_server",
+      {
+        _operation_id: data.operation_id,
+        _actor: context.userId,
+        _email: data.email.toLowerCase(),
+        _full_name: data.full_name,
+        _is_active: data.is_active,
+        _character_ids: characterIds,
+      },
     );
-    const { data: created, error } = await supabaseAdmin.auth.admin.createUser({
-      email: data.email.toLowerCase(),
-      password: data.password,
-      email_confirm: true,
-      user_metadata: { display_name: data.full_name },
-      app_metadata: { registration_origin: "admin_provisioned" },
-    });
-    if (error || !created.user) throw new Error(error?.message ?? "יצירת משתמש נכשלה");
+    if (beginError) throw new Error(beginError.message);
+    if (begun !== true) throw new Error("operator_provisioning_intent_not_confirmed");
 
-    const userId = created.user.id;
-    await confirmProvisioning(userId);
-    const operatorId = await saveOperatorConfiguration(context.supabase, userId, "create", data);
+    const findProvisionedUser = async () => {
+      const { data: userId, error } = await supabaseAdmin.rpc(
+        "find_operator_provisioned_auth_for_server",
+        { _operation_id: data.operation_id },
+      );
+      if (error) throw new Error(error.message);
+      return userId;
+    };
+    let userId = await findProvisionedUser();
+    if (!userId) {
+      const { error } = await supabaseAdmin.auth.admin.createUser({
+        email: data.email.toLowerCase(),
+        password: data.password,
+        email_confirm: true,
+        user_metadata: { display_name: data.full_name },
+        app_metadata: {
+          registration_origin: "admin_provisioned",
+          provisioning_operation_id: data.operation_id,
+        },
+      });
+      userId = await findProvisionedUser();
+      if (!userId) throw new Error(error?.message ?? "provisioned_auth_user_not_confirmed");
+    }
+    const { data: operatorId, error: finishError } = await context.supabase.rpc(
+      "finish_operator_provisioning",
+      { _operation_id: data.operation_id },
+    );
+    if (finishError) throw new Error(finishError.message);
+    if (!operatorId) throw new Error("operator_configuration_not_confirmed");
     return { user_id: userId, operator_id: operatorId };
   });
 

@@ -144,6 +144,7 @@ export function StickerPicker({
   operatorSendGeneration = 0,
   onSent,
   creditBalance,
+  actorUserId,
 }: {
   conversationId: string;
   open: boolean;
@@ -158,10 +159,17 @@ export function StickerPicker({
     ticket?: OperatorSendTicket,
   ) => boolean | void;
   creditBalance?: number | null;
+  actorUserId?: string;
 }) {
   const isMobile = useIsMobile();
   const catalog = useConversationStickers(conversationId, open);
-  const sender = useStickerSend(conversationId, role, expectedCycleId, operatorSendGeneration);
+  const sender = useStickerSend(
+    conversationId,
+    role,
+    expectedCycleId,
+    operatorSendGeneration,
+    actorUserId,
+  );
   const [pendingSticker, setPendingSticker] = useState<ConversationSticker | null>(null);
   const readOnlyRef = useRef(readOnly);
   readOnlyRef.current = readOnly;

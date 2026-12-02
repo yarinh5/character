@@ -195,6 +195,12 @@ export function createDeletionWorkflowIo(
       });
       if (error) throw new Error("deletion_failure_persistence_failed");
     },
+    ...(!replay && {
+      async beforeMutation() {
+        const { error } = await trusted.rpc("assert_ordinary_deletion_open_for_server");
+        if (error) throw new Error("system_recovery_blocked");
+      },
+    }),
     ...(replay && {
       async beginMutation(kind, requestId, claim) {
         const { error } = await trusted.rpc("begin_restore_deletion_mutation_for_server", {
