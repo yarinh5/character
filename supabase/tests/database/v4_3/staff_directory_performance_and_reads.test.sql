@@ -28,6 +28,14 @@ SELECT md5('directory-chat-' || n)::uuid,
        md5('directory-char-' || n)::uuid,'open',CASE WHEN n < 304 THEN '2026-01-01'::timestamptz END
 FROM generate_series(1,305) n;
 
+CREATE FUNCTION pg_temp.directory_page_after(_cursor uuid)
+RETURNS uuid[] LANGUAGE sql AS $$
+  SELECT ARRAY(SELECT page.conversation_id
+    FROM public.get_staff_conversation_directory_page(true, _before_id => _cursor,
+      _before_activity => (SELECT c.last_message_at FROM public.conversations c WHERE c.id = _cursor)) page
+    LIMIT 50)
+$$;
+
 SET LOCAL ROLE authenticated;
 SET LOCAL "request.jwt.claim.role" = 'authenticated';
 SELECT set_config('request.jwt.claim.sub', md5('directory-user-1')::uuid::text, true);
@@ -47,11 +55,22 @@ SELECT is((WITH first_page AS (
 SELECT results_eq($$SELECT conversation_id FROM public.get_staff_conversation_directory_page(true,
   _before_id => greatest(md5('directory-chat-304')::uuid,md5('directory-chat-305')::uuid))$$,
   $$VALUES (least(md5('directory-chat-304')::uuid,md5('directory-chat-305')::uuid))$$,'cursor advances through null timestamps');
+SELECT results_eq($$
+  WITH RECURSIVE pages(ids) AS (
+    SELECT pg_temp.directory_page_after(NULL)
+    UNION ALL
+    SELECT pg_temp.directory_page_after(ids[50]) FROM pages WHERE cardinality(ids) = 50
+  )
+  SELECT count(*), count(DISTINCT conversation_id)
+  FROM pages CROSS JOIN LATERAL unnest(ids) AS item(conversation_id)
+$$,$$VALUES (305::bigint,305::bigint)$$,'all 305 authorized rows appear once across normal pages and the projection batch boundary');
 SELECT throws_like($$SELECT * FROM public.get_staff_conversation_directory_page(false)$$,
   'admin_required','an operator cannot read the admin directory');
 SELECT set_config('request.jwt.claim.sub', md5('directory-user-5')::uuid::text, true);
 SELECT is((SELECT count(*) FROM public.get_staff_conversation_directory_page(true,'A20 Oldest client')),0::bigint,
   'another operator cannot discover the matching unassigned client');
+SELECT is((SELECT count(*) FROM public.get_staff_conversation_directory_page(true)),0::bigint,
+  'the batched unfiltered directory has no rows for a staff member without assignments');
 SELECT set_config('request.jwt.claim.sub', md5('directory-user-2')::uuid::text, true);
 SELECT results_eq($$SELECT conversation_id FROM public.get_staff_conversation_directory_page(false,'A20 Oldest client')$$,
   $$VALUES (md5('directory-chat-305')::uuid)$$,'admin finds the client beyond 200');
