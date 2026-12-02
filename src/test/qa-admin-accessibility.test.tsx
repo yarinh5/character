@@ -18,7 +18,6 @@ const io = vi.hoisted(() => ({
   listUsers: vi.fn(),
   createUser: vi.fn(),
   updateUser: vi.fn(),
-  resetPassword: vi.fn(),
   setStatus: vi.fn(),
   deleteUser: vi.fn(),
   impersonate: vi.fn(),
@@ -38,7 +37,6 @@ vi.mock("@/lib/admin-users.functions", () => ({
   adminListUsers: io.listUsers,
   adminCreateUser: io.createUser,
   adminUpdateUser: io.updateUser,
-  adminResetPassword: io.resetPassword,
   adminSetStatus: io.setStatus,
   adminSoftDeleteUser: io.deleteUser,
 }));
@@ -138,7 +136,6 @@ describe("QA admin accessibility regressions", () => {
 
     for (const name of [
       `עריכת ${rowName}`,
-      `איפוס סיסמה עבור ${rowName}`,
       `שליחת קישור איפוס סיסמה עבור ${rowName}`,
       `תצוגת תמיכה עבור ${rowName}`,
       `חסימה עבור ${rowName}`,

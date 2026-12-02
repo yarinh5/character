@@ -4,7 +4,7 @@ import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import type { Database } from "@/integrations/supabase/types";
-import { logAudit } from "@/lib/audit.server";
+import { beginAdminAudit } from "@/lib/audit.server";
 
 type AppRole = "admin" | "operator" | "client";
 
@@ -153,6 +153,10 @@ export const adminCreateUser = createServerFn({ method: "POST" })
   .handler(async ({ data, context }) => {
     await ensureAdmin(context.userId);
 
+    const confirm = await beginAdminAudit(context.userId, "user.created", "user", undefined, {
+      role: data.role,
+      email: data.email,
+    });
     const { data: created, error } = await supabaseAdmin.auth.admin.createUser({
       email: data.email,
       password: data.password,
@@ -172,10 +176,7 @@ export const adminCreateUser = createServerFn({ method: "POST" })
 
     await setSingleRole(context.supabase, userId, data.role);
 
-    await logAudit(context.userId, "user.created", "user", userId, {
-      role: data.role,
-      email: data.email,
-    });
+    await confirm(userId);
 
     return { user_id: userId };
   });
@@ -220,21 +221,6 @@ export const adminUpdateUser = createServerFn({ method: "POST" })
     await updateUserDb(context.supabase, data);
     if (data.status === "active") await setAuthBan(data.user_id, false);
 
-    return { ok: true };
-  });
-
-export const adminResetPassword = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
-  .inputValidator((d) =>
-    z.object({ user_id: z.string().uuid(), password: z.string().min(8).max(128) }).parse(d),
-  )
-  .handler(async ({ data, context }) => {
-    await ensureAdmin(context.userId);
-    const { error } = await supabaseAdmin.auth.admin.updateUserById(data.user_id, {
-      password: data.password,
-    });
-    if (error) throw new Error(error.message);
-    await logAudit(context.userId, "user.password_reset", "user", data.user_id);
     return { ok: true };
   });
 

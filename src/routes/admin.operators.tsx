@@ -632,15 +632,17 @@ function OperatorWorkspace({ adminId }: { adminId: string }) {
                         >
                           <Edit className="h-4 w-4" />
                         </Button>
-                        <Button
-                          size="icon"
-                          variant="ghost"
-                          onClick={() => setResetOp(operator)}
-                          title="שליחת איפוס סיסמה"
-                          aria-label={`שליחת איפוס סיסמה עבור ${operator.full_name}`}
-                        >
-                          <RotateCcw className="h-4 w-4" />
-                        </Button>
+                        {operator.role !== "admin" && !operator.deleted_at && (
+                          <Button
+                            size="icon"
+                            variant="ghost"
+                            onClick={() => setResetOp(operator)}
+                            title="שליחת איפוס סיסמה"
+                            aria-label={`שליחת איפוס סיסמה עבור ${operator.full_name}`}
+                          >
+                            <RotateCcw className="h-4 w-4" />
+                          </Button>
+                        )}
                         {operator.deleted_at && (
                           <Button
                             size="icon"
@@ -1995,13 +1997,8 @@ function ResetPasswordDialog({ operator, onClose }: { operator: Operator; onClos
   const submit = async () => {
     setBusy(true);
     try {
-      const result = await send({ data: { user_id: operator.user_id } });
-      if (result.action_link) {
-        await navigator.clipboard.writeText(result.action_link).catch(() => {});
-        toast.success("קישור איפוס הועתק ללוח");
-      } else {
-        toast.success("נשלח אימייל איפוס סיסמה");
-      }
+      await send({ data: { user_id: operator.user_id } });
+      toast.success("נשלח אימייל איפוס סיסמה");
       onClose();
     } catch (error) {
       toast.error((error as Error).message);
@@ -2015,10 +2012,7 @@ function ResetPasswordDialog({ operator, onClose }: { operator: Operator; onClos
       <DialogContent dir="rtl">
         <DialogHeader>
           <DialogTitle>איפוס סיסמה</DialogTitle>
-          <DialogDescription>
-            ייווצר קישור איפוס עבור {operator.email ?? operator.full_name}. אם Supabase מחזיר קישור
-            פעולה, הוא יועתק ללוח.
-          </DialogDescription>
+          <DialogDescription>קישור האיפוס יישלח לכתובת האימייל של בעל החשבון.</DialogDescription>
         </DialogHeader>
         <DialogFooter>
           <Button onClick={submit} disabled={busy}>

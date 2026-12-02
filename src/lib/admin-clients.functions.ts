@@ -2,7 +2,7 @@ import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
-import { logAudit } from "@/lib/audit.server";
+import { beginAdminAudit } from "@/lib/audit.server";
 import { isAdminCreditAdjustmentReceipt } from "@/lib/admin-credit-adjustment";
 
 type AppRole = "admin" | "operator" | "client";
@@ -73,10 +73,16 @@ async function getClientContext(userId: string) {
 }
 
 async function setAuthBan(userId: string, blocked: boolean) {
-  const { error } = await supabaseAdmin.auth.admin.updateUserById(userId, {
+  const { data, error } = await supabaseAdmin.auth.admin.updateUserById(userId, {
     ban_duration: blocked ? "876000h" : "none",
   });
   if (error) throw new Error(error.message);
+  const account = data?.user;
+  const bannedUntil = account?.banned_until;
+  const deadline = bannedUntil ? Date.parse(bannedUntil) : 0;
+  if (account?.id !== userId || !Number.isFinite(deadline) || deadline > Date.now() !== blocked) {
+    throw new Error("auth_ban_state_not_confirmed");
+  }
 }
 
 async function deleteUserAvatarPrefix(userId: string) {
@@ -461,6 +467,10 @@ export const adminUpdateClient = createServerFn({ method: "POST" })
     const { profile } = await getClientContext(data.user_id);
     if (profile.deleted_at) throw new Error("לא ניתן לערוך לקוח מאורכב");
 
+    const confirm = await beginAdminAudit(context.userId, "client.updated", "user", data.user_id, {
+      status: data.status,
+      display_name_changed: data.display_name !== undefined,
+    });
     const profileUpdate: { display_name?: string; status?: string } = {};
     if (data.display_name !== undefined) profileUpdate.display_name = data.display_name;
     if (data.status !== undefined) profileUpdate.status = data.status;
@@ -496,10 +506,7 @@ export const adminUpdateClient = createServerFn({ method: "POST" })
       if (error) throw new Error(error.message);
     }
 
-    await logAudit(context.userId, "client.updated", "user", data.user_id, {
-      status: data.status,
-      display_name_changed: data.display_name !== undefined,
-    });
+    await confirm();
 
     return { ok: true };
   });
@@ -513,13 +520,20 @@ export const adminSetClientStatus = createServerFn({ method: "POST" })
     if (profile.deleted_at) throw new Error("לקוח מאורכב לא ניתן להפעלה מהירה");
 
     const status = data.is_active ? "active" : "blocked";
+    const confirm = await beginAdminAudit(
+      context.userId,
+      "client.status_changed",
+      "user",
+      data.user_id,
+      { status },
+    );
     const { error } = await supabaseAdmin
       .from("profiles")
       .update({ status })
       .eq("user_id", data.user_id);
     if (error) throw new Error(error.message);
     await setAuthBan(data.user_id, !data.is_active);
-    await logAudit(context.userId, "client.status_changed", "user", data.user_id, { status });
+    await confirm();
     return { ok: true };
   });
 
@@ -531,15 +545,17 @@ export const adminArchiveClient = createServerFn({ method: "POST" })
     if (data.user_id === context.userId) throw new Error("לא ניתן לארכב את החשבון שלך מכאן");
     const { profile } = await getClientContext(data.user_id);
     if (profile.pii_archived_at) throw new Error("לקוח שעבר אנונימיזציית PII לא ניתן לארכוב רגיל");
-    if (profile.deleted_at) return { ok: true };
-
-    const { error } = await supabaseAdmin
-      .from("profiles")
-      .update({ status: "archived", deleted_at: new Date().toISOString() })
-      .eq("user_id", data.user_id);
-    if (error) throw new Error(error.message);
+    const confirm = await beginAdminAudit(context.userId, "client.archived", "user", data.user_id);
+    if (!profile.deleted_at) {
+      const { error } = await supabaseAdmin
+        .from("profiles")
+        .update({ status: "archived", deleted_at: new Date().toISOString() })
+        .eq("user_id", data.user_id)
+        .is("deleted_at", null);
+      if (error) throw new Error(error.message);
+    }
     await setAuthBan(data.user_id, true);
-    await logAudit(context.userId, "client.archived", "user", data.user_id);
+    await confirm();
     return { ok: true };
   });
 
@@ -550,15 +566,19 @@ export const adminRestoreClient = createServerFn({ method: "POST" })
     await ensureAdmin(context.userId);
     const { profile } = await getClientContext(data.user_id);
     if (profile.pii_archived_at) throw new Error("לקוח שעבר אנונימיזציית PII לא ניתן לשחזור");
-    if (!profile.deleted_at) return { ok: true };
-
-    const { error } = await supabaseAdmin
-      .from("profiles")
-      .update({ status: "blocked", deleted_at: null })
-      .eq("user_id", data.user_id);
-    if (error) throw new Error(error.message);
+    if (!profile.deleted_at && profile.status !== "blocked") return { ok: true };
+    const confirm = await beginAdminAudit(context.userId, "client.restored", "user", data.user_id, {
+      status: "blocked",
+    });
+    if (profile.deleted_at) {
+      const { error } = await supabaseAdmin
+        .from("profiles")
+        .update({ status: "blocked", deleted_at: null })
+        .eq("user_id", data.user_id);
+      if (error) throw new Error(error.message);
+    }
     await setAuthBan(data.user_id, true);
-    await logAudit(context.userId, "client.restored", "user", data.user_id, { status: "blocked" });
+    await confirm();
     return { ok: true };
   });
 

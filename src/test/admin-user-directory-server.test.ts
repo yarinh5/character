@@ -34,7 +34,7 @@ vi.mock("@/integrations/supabase/client.server", () => ({
     auth: { admin: { updateUserById: io.authUpdate, createUser: io.authCreate } },
   },
 }));
-vi.mock("@/lib/audit.server", () => ({ logAudit: io.audit }));
+vi.mock("@/lib/audit.server", () => ({ beginAdminAudit: async () => io.audit }));
 
 import {
   adminCreateUser,

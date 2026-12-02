@@ -28,7 +28,6 @@ vi.mock("@/lib/admin-users.functions", () => ({
   adminListUsers: io.list,
   adminCreateUser: vi.fn(),
   adminUpdateUser: vi.fn(),
-  adminResetPassword: vi.fn(),
   adminSetStatus: vi.fn(),
   adminSoftDeleteUser: vi.fn(),
 }));
@@ -72,7 +71,7 @@ function mount() {
 }
 
 beforeEach(() => {
-  io.sendReset.mockReset().mockResolvedValue({ action_link: "https://example.test/reset" });
+  io.sendReset.mockReset().mockResolvedValue({ ok: true });
   io.clipboard.mockReset().mockResolvedValue(undefined);
   io.success.mockReset();
   io.error.mockReset();
@@ -106,6 +105,12 @@ describe("admin users directory", () => {
     ]);
     mount();
     expect(await screen.findByText("Admin Target")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "שליחת קישור איפוס סיסמה עבור Admin Target" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "שליחת קישור איפוס סיסמה עבור Operator Target" }),
+    ).toBeInTheDocument();
     expect(
       screen.queryByRole("button", { name: "תצוגת תמיכה עבור Admin Target" }),
     ).not.toBeInTheDocument();
@@ -155,13 +160,13 @@ describe("admin users directory", () => {
     expect(await screen.findByText("User 104")).toBeInTheDocument();
   });
 
-  it("never reports a reset link as copied when clipboard access fails", async () => {
+  it("confirms owner-email recovery without accessing the clipboard", async () => {
     io.clipboard.mockRejectedValueOnce(new Error("clipboard denied"));
     mount();
     expect(await screen.findByText("User 0")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "שליחת קישור איפוס סיסמה עבור User 0" }));
     expect(io.sendReset).toHaveBeenCalled();
-    await waitFor(() => expect(io.error).toHaveBeenCalledWith("clipboard denied"));
-    expect(io.success).not.toHaveBeenCalled();
+    await waitFor(() => expect(io.success).toHaveBeenCalledWith("נשלח אימייל איפוס סיסמה"));
+    expect(io.clipboard).not.toHaveBeenCalled();
   });
 });

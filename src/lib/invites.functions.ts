@@ -3,7 +3,7 @@ import { z } from "zod";
 import { createHash, randomBytes } from "crypto";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
-import { logAudit } from "@/lib/audit.server";
+import { beginAdminAudit } from "@/lib/audit.server";
 
 async function ensureAdmin(userId: string) {
   const { data } = await supabaseAdmin
@@ -46,6 +46,10 @@ export const adminCreateInvite = createServerFn({ method: "POST" })
     const token = randomBytes(24).toString("hex");
     const token_hash = hash(token);
 
+    const confirm = await beginAdminAudit(context.userId, "invite.created", "invite", undefined, {
+      email: data.email,
+      character_count: data.character_ids.length,
+    });
     const { data: row, error } = await supabaseAdmin
       .from("invites")
       .insert({
@@ -59,10 +63,7 @@ export const adminCreateInvite = createServerFn({ method: "POST" })
       .single();
     if (error) throw new Error(error.message);
 
-    await logAudit(context.userId, "invite.created", "invite", row.id, {
-      email: data.email,
-      character_count: data.character_ids.length,
-    });
+    await confirm(row.id);
 
     return { id: row.id, token };
   });
@@ -72,12 +73,13 @@ export const adminRevokeInvite = createServerFn({ method: "POST" })
   .inputValidator((d) => z.object({ id: z.string().uuid() }).parse(d))
   .handler(async ({ data, context }) => {
     await ensureAdmin(context.userId);
+    const confirm = await beginAdminAudit(context.userId, "invite.revoked", "invite", data.id);
     const { error } = await supabaseAdmin
       .from("invites")
       .update({ status: "revoked" })
       .eq("id", data.id);
     if (error) throw new Error(error.message);
-    await logAudit(context.userId, "invite.revoked", "invite", data.id);
+    await confirm();
     return { ok: true };
   });
 

@@ -417,8 +417,8 @@ function ClientWorkspace({ adminId }: { adminId: string }) {
                         size="sm"
                         variant="ghost"
                         onClick={() => setArchiveClient(client)}
-                        title="ארכוב לקוח"
-                        disabled={Boolean(client.deleted_at)}
+                        title={client.deleted_at ? "אימות חסימת חשבון מאורכב" : "ארכוב לקוח"}
+                        disabled={Boolean(client.pii_archived_at)}
                       >
                         <Archive className="h-4 w-4 text-destructive" />
                       </Button>
@@ -1317,20 +1317,9 @@ function ResetPasswordDialog({ client, onClose }: { client: ClientRow; onClose: 
     inFlight.current = true;
     setBusy(true);
     try {
-      const result = await send({ data: { user_id: client.user_id } });
+      await send({ data: { user_id: client.user_id } });
       if (!mounted.current) return;
-      if (result.action_link) {
-        try {
-          await navigator.clipboard.writeText(result.action_link);
-        } catch {
-          if (mounted.current) toast.error("העתקת קישור האיפוס נכשלה");
-          return;
-        }
-        if (!mounted.current) return;
-        toast.success("קישור איפוס הועתק ללוח");
-      } else {
-        toast.success("נשלח אימייל איפוס סיסמה");
-      }
+      toast.success("נשלח אימייל איפוס סיסמה");
       onClose();
     } catch (error) {
       if (mounted.current) toast.error((error as Error).message);
@@ -1381,7 +1370,7 @@ function ArchiveClientConfirm({
     try {
       await archive({ data: { user_id: client.user_id } });
       if (!mounted.current) return;
-      toast.success("הלקוח אורכב");
+      toast.success(client.deleted_at ? "חסימת החשבון אושרה" : "הלקוח אורכב");
       onDone();
     } catch (error) {
       if (mounted.current) toast.error((error as Error).message);
@@ -1400,10 +1389,13 @@ function ArchiveClientConfirm({
     >
       <AlertDialogContent dir="rtl">
         <AlertDialogHeader>
-          <AlertDialogTitle>ארכוב לקוח</AlertDialogTitle>
+          <AlertDialogTitle>
+            {client.deleted_at ? "אימות חסימת חשבון מאורכב" : "ארכוב לקוח"}
+          </AlertDialogTitle>
           <AlertDialogDescription>
-            הלקוח יוסר מרשימת ברירת המחדל ולא יוכל להתחבר או לפעול, אבל השיחות, ההודעות, הקרדיטים,
-            הדיווחים וההיסטוריה יישמרו.
+            {client.deleted_at
+              ? "תישלח בקשה לספק האימות לחסום התחברות לחשבון המאורכב."
+              : "הלקוח יוסר מרשימת ברירת המחדל ולא יוכל להתחבר או לפעול. השיחות, ההודעות, הקרדיטים וההיסטוריה יישמרו."}
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
@@ -1416,7 +1408,13 @@ function ArchiveClientConfirm({
             disabled={busy}
             className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
           >
-            {busy ? "מאורכב..." : "ארכב לקוח"}
+            {client.deleted_at
+              ? busy
+                ? "מאמת..."
+                : "אמת חסימה"
+              : busy
+                ? "מאורכב..."
+                : "ארכב לקוח"}
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>

@@ -4,7 +4,7 @@ import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import type { Database } from "@/integrations/supabase/types";
-import { logAudit } from "@/lib/audit.server";
+import { beginAdminAudit } from "@/lib/audit.server";
 
 type AppRole = "admin" | "operator" | "client";
 
@@ -28,33 +28,28 @@ async function setSingleRole(supabase: SupabaseClient<Database>, userId: string,
   if (data !== true) throw new Error("role_change_not_confirmed");
 }
 
-async function syncAssignments(operatorId: string, characterIds: string[]) {
-  const { data: currentRows, error: currentError } = await supabaseAdmin
-    .from("character_operator_assignments")
-    .select("character_id")
-    .eq("operator_id", operatorId);
-  if (currentError) throw new Error(currentError.message);
-
-  const current = new Set((currentRows ?? []).map((row) => row.character_id));
-  const next = new Set(characterIds);
-  const toRemove = [...current].filter((id) => !next.has(id));
-  const toAdd = [...next].filter((id) => !current.has(id));
-
-  if (toRemove.length) {
-    const { error } = await supabaseAdmin
-      .from("character_operator_assignments")
-      .delete()
-      .eq("operator_id", operatorId)
-      .in("character_id", toRemove);
-    if (error) throw new Error(error.message);
-  }
-
-  if (toAdd.length) {
-    const { error } = await supabaseAdmin
-      .from("character_operator_assignments")
-      .insert(toAdd.map((character_id) => ({ operator_id: operatorId, character_id })));
-    if (error) throw new Error(error.message);
-  }
+async function saveOperatorConfiguration(
+  supabase: SupabaseClient<Database>,
+  userId: string,
+  operation: "create" | "promote" | "update",
+  data: {
+    full_name: string;
+    is_active: boolean;
+    availability_status?: Database["public"]["Enums"]["availability_status"];
+    character_ids?: string[];
+  },
+) {
+  const { data: operatorId, error } = await supabase.rpc("admin_save_operator_configuration", {
+    _user_id: userId,
+    _operation: operation,
+    _full_name: data.full_name,
+    _is_active: data.is_active,
+    _availability_status: data.availability_status ?? (data.is_active ? "available" : "offline"),
+    _character_ids: data.character_ids ?? null,
+  });
+  if (error) throw new Error(error.message);
+  if (!operatorId) throw new Error("operator_configuration_not_confirmed");
+  return operatorId;
 }
 
 async function getOperatorAdminContext(operatorId: string) {
@@ -212,6 +207,13 @@ export const adminCreateOperatorUser = createServerFn({ method: "POST" })
   .handler(async ({ data, context }) => {
     await ensureAdmin(context.userId);
 
+    const confirmProvisioning = await beginAdminAudit(
+      context.userId,
+      "operator.auth_provisioned",
+      "user",
+      undefined,
+      { email: data.email },
+    );
     const { data: created, error } = await supabaseAdmin.auth.admin.createUser({
       email: data.email.toLowerCase(),
       password: data.password,
@@ -222,33 +224,9 @@ export const adminCreateOperatorUser = createServerFn({ method: "POST" })
     if (error || !created.user) throw new Error(error?.message ?? "יצירת משתמש נכשלה");
 
     const userId = created.user.id;
-    const { error: profileError } = await supabaseAdmin
-      .from("profiles")
-      .update({ display_name: data.full_name })
-      .eq("user_id", userId);
-    if (profileError) throw new Error(profileError.message);
-    await setSingleRole(context.supabase, userId, "operator");
-
-    const { data: operator, error: opError } = await supabaseAdmin
-      .from("operators")
-      .update({
-        full_name: data.full_name,
-        is_active: data.is_active,
-        availability_status: data.is_active ? "available" : "offline",
-      })
-      .eq("user_id", userId)
-      .select("id")
-      .single();
-    if (opError || !operator) throw new Error(opError?.message ?? "רשומת עובד לא נמצאה");
-
-    await syncAssignments(operator.id, data.character_ids);
-    await logAudit(context.userId, "operator.created", "operator", operator.id, {
-      user_id: userId,
-      email: data.email,
-      character_count: data.character_ids.length,
-    });
-
-    return { user_id: userId, operator_id: operator.id };
+    await confirmProvisioning(userId);
+    const operatorId = await saveOperatorConfiguration(context.supabase, userId, "create", data);
+    return { user_id: userId, operator_id: operatorId };
   });
 
 export const adminPromoteClientToOperator = createServerFn({ method: "POST" })
@@ -284,39 +262,12 @@ export const adminPromoteClientToOperator = createServerFn({ method: "POST" })
       throw new Error("client_role_required");
     }
 
-    await setSingleRole(context.supabase, profile.user_id, "operator");
-    const { error: displayNameError } = await supabaseAdmin
-      .from("profiles")
-      .update({ display_name: data.full_name })
-      .eq("user_id", profile.user_id);
-    if (displayNameError) throw new Error(displayNameError.message);
-
-    const { data: existing, error: existingError } = await supabaseAdmin
-      .from("operators")
-      .select("id")
-      .eq("user_id", profile.user_id)
-      .maybeSingle();
-    if (existingError) throw new Error(existingError.message);
-    if (!existing) throw new Error("רשומת עובד לא נמצאה");
-
-    const operatorId = existing.id;
-    const { error: updateError } = await supabaseAdmin
-      .from("operators")
-      .update({
-        full_name: data.full_name,
-        is_active: data.is_active,
-        availability_status: data.is_active ? "available" : "offline",
-      })
-      .eq("id", operatorId);
-    if (updateError) throw new Error(updateError.message);
-
-    await syncAssignments(operatorId, data.character_ids);
-    await logAudit(context.userId, "user.promoted_to_operator", "user", profile.user_id, {
-      operator_id: operatorId,
-      email: data.email,
-      character_count: data.character_ids.length,
-    });
-
+    const operatorId = await saveOperatorConfiguration(
+      context.supabase,
+      profile.user_id,
+      "promote",
+      data,
+    );
     return { user_id: profile.user_id, operator_id: operatorId };
   });
 
@@ -342,26 +293,7 @@ export const adminUpdateOperator = createServerFn({ method: "POST" })
       throw new Error("לא ניתן להשבית חשבון אדמין");
     }
 
-    const { error } = await supabaseAdmin
-      .from("operators")
-      .update({
-        full_name: data.full_name,
-        is_active: data.is_active,
-        availability_status: data.is_active ? data.availability_status : "offline",
-      })
-      .eq("id", data.operator_id);
-    if (error) throw new Error(error.message);
-
-    if (data.character_ids) {
-      await syncAssignments(data.operator_id, data.character_ids);
-    }
-
-    await logAudit(context.userId, "operator.updated", "operator", data.operator_id, {
-      is_active: data.is_active,
-      availability_status: data.availability_status,
-      character_count: data.character_ids?.length,
-    });
-
+    await saveOperatorConfiguration(context.supabase, operator.user_id, "update", data);
     return { ok: true };
   });
 
@@ -376,11 +308,8 @@ export const adminConvertOperatorToClient = createServerFn({ method: "POST" })
       throw new Error("לא ניתן לשנות את התפקיד של עצמך מכאן");
     if (isAdminUser) throw new Error("לא ניתן להפוך אדמין ללקוח מעמוד העובדים");
 
+    // admin_set_user_role records the role transition in the same transaction.
     await setSingleRole(context.supabase, operator.user_id, "client");
-
-    await logAudit(context.userId, "user.converted_to_client", "user", operator.user_id, {
-      operator_id: operator.id,
-    });
 
     return { ok: true };
   });
@@ -396,6 +325,13 @@ export const adminArchiveOperator = createServerFn({ method: "POST" })
       throw new Error("לא ניתן למחוק את רשומת העובד של עצמך מכאן");
     if (isAdminUser) throw new Error("לא ניתן למחוק או לארכב חשבון אדמין");
 
+    const confirm = await beginAdminAudit(
+      context.userId,
+      "operator.archived",
+      "operator",
+      operator.id,
+      { user_id: operator.user_id },
+    );
     const { error } = await supabaseAdmin
       .from("operators")
       .update({
@@ -406,9 +342,7 @@ export const adminArchiveOperator = createServerFn({ method: "POST" })
       .eq("id", operator.id);
     if (error) throw new Error(error.message);
 
-    await logAudit(context.userId, "operator.archived", "operator", operator.id, {
-      user_id: operator.user_id,
-    });
+    await confirm();
 
     return { ok: true };
   });
@@ -421,6 +355,13 @@ export const adminRestoreOperator = createServerFn({ method: "POST" })
 
     const { operator } = await getOperatorAdminContext(data.operator_id);
 
+    const confirm = await beginAdminAudit(
+      context.userId,
+      "operator.restored",
+      "operator",
+      operator.id,
+      { user_id: operator.user_id, restored_as_active: false },
+    );
     const { error } = await supabaseAdmin
       .from("operators")
       .update({
@@ -431,10 +372,7 @@ export const adminRestoreOperator = createServerFn({ method: "POST" })
       .eq("id", operator.id);
     if (error) throw new Error(error.message);
 
-    await logAudit(context.userId, "operator.restored", "operator", operator.id, {
-      user_id: operator.user_id,
-      restored_as_active: false,
-    });
+    await confirm();
 
     return { ok: true };
   });

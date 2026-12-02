@@ -5,6 +5,7 @@ const io = vi.hoisted(() => ({
   rpc: vi.fn(),
   createUser: vi.fn(),
   audit: vi.fn(),
+  intent: vi.fn(),
   operatorInsert: vi.fn(),
   operatorUpdate: vi.fn(),
   operatorRecord: vi.fn(),
@@ -36,7 +37,7 @@ vi.mock("@/integrations/supabase/auth-middleware", () => ({ requireSupabaseAuth:
 vi.mock("@/integrations/supabase/client.server", () => ({
   supabaseAdmin: { from: io.from, auth: { admin: { createUser: io.createUser } } },
 }));
-vi.mock("@/lib/audit.server", () => ({ logAudit: io.audit }));
+vi.mock("@/lib/audit.server", () => ({ beginAdminAudit: io.intent }));
 
 import {
   adminConvertOperatorToClient,
@@ -56,7 +57,11 @@ const update = adminUpdateOperator as unknown as (input: unknown) => Promise<unk
 
 beforeEach(() => {
   vi.clearAllMocks();
-  io.rpc.mockResolvedValue({ data: true, error: null });
+  io.rpc.mockImplementation(async (name: string) => ({
+    data: name === "admin_save_operator_configuration" ? operatorId : true,
+    error: null,
+  }));
+  io.intent.mockResolvedValue(io.audit);
   io.createUser.mockResolvedValue({ data: { user: { id: userId } }, error: null });
   io.operatorInsert.mockReturnValue({
     select: () => ({ single: async () => ({ data: { id: operatorId }, error: null }) }),
@@ -132,9 +137,13 @@ describe("operator role transitions", () => {
         context,
       }),
     ).resolves.toEqual({ user_id: userId, operator_id: operatorId });
-    expect(io.rpc).toHaveBeenCalledWith("admin_set_user_role", {
+    expect(io.rpc).toHaveBeenCalledExactlyOnceWith("admin_save_operator_configuration", {
       _user_id: userId,
-      _new_role: "operator",
+      _operation: "create",
+      _full_name: "Operator",
+      _is_active: true,
+      _availability_status: "available",
+      _character_ids: [],
     });
     expect(io.operatorInsert).not.toHaveBeenCalled();
     expect(io.roleDelete).not.toHaveBeenCalled();
@@ -144,9 +153,13 @@ describe("operator role transitions", () => {
     await expect(
       promote({ data: { email: "client@example.test", full_name: "Operator" }, context }),
     ).resolves.toEqual({ user_id: userId, operator_id: operatorId });
-    expect(io.rpc).toHaveBeenCalledWith("admin_set_user_role", {
+    expect(io.rpc).toHaveBeenCalledExactlyOnceWith("admin_save_operator_configuration", {
       _user_id: userId,
-      _new_role: "operator",
+      _operation: "promote",
+      _full_name: "Operator",
+      _is_active: true,
+      _availability_status: "available",
+      _character_ids: [],
     });
     expect(io.roleDelete).not.toHaveBeenCalled();
   });
@@ -229,7 +242,15 @@ describe("operator role transitions", () => {
         context,
       }),
     ).resolves.toEqual({ ok: true });
-    expect(io.operatorUpdate).toHaveBeenCalledOnce();
-    expect(io.audit).toHaveBeenCalledOnce();
+    expect(io.rpc).toHaveBeenCalledWith("admin_save_operator_configuration", {
+      _user_id: userId,
+      _operation: "update",
+      _full_name: "Operator",
+      _is_active: true,
+      _availability_status: "available",
+      _character_ids: null,
+    });
+    expect(io.operatorUpdate).not.toHaveBeenCalled();
+    expect(io.audit).not.toHaveBeenCalled();
   });
 });

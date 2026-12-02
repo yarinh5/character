@@ -313,7 +313,7 @@ beforeEach(() => {
   io.details.mockReset().mockResolvedValue(makeDetails());
   for (const fn of [io.update, io.status, io.credits, io.archive, io.pii, io.restore, io.promote])
     fn.mockReset().mockResolvedValue({ ok: true });
-  io.reset.mockReset().mockResolvedValue({ action_link: null });
+  io.reset.mockReset().mockResolvedValue({ ok: true });
   io.navigate.mockReset();
   io.success.mockReset();
   io.error.mockReset();
@@ -628,8 +628,8 @@ describe("admin client workspace", () => {
     );
   });
 
-  it("does not claim a reset link was copied when clipboard writing fails", async () => {
-    io.reset.mockResolvedValueOnce({ action_link: "sensitive-link" });
+  it("confirms owner-email recovery without using the clipboard", async () => {
+    io.reset.mockResolvedValueOnce({ ok: true });
     io.clipboard.mockRejectedValueOnce(new Error("clipboard denied"));
     mount();
     await screen.findByText(clientA.display_name);
@@ -637,7 +637,7 @@ describe("admin client workspace", () => {
     fireEvent.click(
       (await screen.findByRole("dialog", { name: "איפוס סיסמה" })).querySelector("button")!,
     );
-    await waitFor(() => expect(io.error).toHaveBeenCalledWith("העתקת קישור האיפוס נכשלה"));
-    expect(io.success).not.toHaveBeenCalledWith("קישור איפוס הועתק ללוח");
+    await waitFor(() => expect(io.success).toHaveBeenCalledWith("נשלח אימייל איפוס סיסמה"));
+    expect(io.clipboard).not.toHaveBeenCalled();
   });
 });

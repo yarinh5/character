@@ -3,17 +3,7 @@ import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
-import {
-  Plus,
-  Edit,
-  KeyRound,
-  Ban,
-  CheckCircle2,
-  Trash2,
-  Search,
-  UserCog,
-  Mail,
-} from "lucide-react";
+import { Plus, Edit, Ban, CheckCircle2, Trash2, Search, UserCog, Mail } from "lucide-react";
 
 import { PageHeader, StatusBadge } from "@/components/admin/AdminLayout";
 import { Card, CardContent } from "@/components/ui/card";
@@ -50,7 +40,6 @@ import {
   adminListUsers,
   adminCreateUser,
   adminUpdateUser,
-  adminResetPassword,
   adminSetStatus,
   adminSoftDeleteUser,
 } from "@/lib/admin-users.functions";
@@ -91,7 +80,6 @@ function UsersPage() {
 
   const [createOpen, setCreateOpen] = useState(false);
   const [editing, setEditing] = useState<Row | null>(null);
-  const [resetting, setResetting] = useState<Row | null>(null);
   const [deleting, setDeleting] = useState<Row | null>(null);
 
   useEffect(() => {
@@ -248,18 +236,9 @@ function UsersPage() {
                     >
                       <Edit className="h-4 w-4" />
                     </Button>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      title="איפוס סיסמה"
-                      aria-label={`איפוס סיסמה עבור ${u.display_name ?? u.email ?? "משתמש"}`}
-                      onClick={() => setResetting(u)}
-                    >
-                      <KeyRound className="h-4 w-4" />
-                    </Button>
-                    <SendResetButton user={u} />
                     {u.role !== "admin" && (
                       <>
+                        {u.status === "active" && <SendResetButton user={u} />}
                         <SupportViewButton user={u} />
                         <ToggleStatusButton user={u} onDone={invalidate} />
                         <Button
@@ -309,13 +288,6 @@ function UsersPage() {
             setEditing(null);
             invalidate();
           }}
-        />
-      )}
-      {resetting && (
-        <ResetPasswordDialog
-          user={resetting}
-          onClose={() => setResetting(null)}
-          onDone={() => setResetting(null)}
         />
       )}
       {deleting && (
@@ -372,13 +344,8 @@ function SendResetButton({ user }: { user: Row }) {
   const click = async () => {
     setBusy(true);
     try {
-      const res = await send({ data: { user_id: user.user_id } });
-      if (res.action_link) {
-        await navigator.clipboard.writeText(res.action_link);
-        toast.success("קישור איפוס הועתק ללוח");
-      } else {
-        toast.success("נשלח אימייל איפוס סיסמה");
-      }
+      await send({ data: { user_id: user.user_id } });
+      toast.success("נשלח אימייל איפוס סיסמה");
     } catch (e) {
       toast.error((e as Error).message);
     } finally {
@@ -642,63 +609,6 @@ function EditUserDialog({
         <DialogFooter>
           <Button onClick={submit} disabled={busy}>
             שמור
-          </Button>
-          <Button variant="outline" onClick={onClose}>
-            ביטול
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
-  );
-}
-
-function ResetPasswordDialog({
-  user,
-  onClose,
-  onDone,
-}: {
-  user: Row;
-  onClose: () => void;
-  onDone: () => void;
-}) {
-  const reset = useServerFn(adminResetPassword);
-  const [password, setPassword] = useState("");
-  const [busy, setBusy] = useState(false);
-
-  const submit = async () => {
-    if (password.length < 8) return toast.error("לפחות 8 תווים");
-    setBusy(true);
-    try {
-      await reset({ data: { user_id: user.user_id, password } });
-      toast.success("הסיסמה אופסה");
-      onDone();
-    } catch (e) {
-      toast.error((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <Dialog open onOpenChange={(o) => !o && onClose()}>
-      <DialogContent dir="rtl">
-        <DialogHeader>
-          <DialogTitle>איפוס סיסמה</DialogTitle>
-          <DialogDescription>{user.email}</DialogDescription>
-        </DialogHeader>
-        <div>
-          <Label htmlFor="admin-user-reset-password">סיסמה חדשה</Label>
-          <Input
-            id="admin-user-reset-password"
-            type="password"
-            dir="ltr"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-          />
-        </div>
-        <DialogFooter>
-          <Button onClick={submit} disabled={busy}>
-            אפס
           </Button>
           <Button variant="outline" onClick={onClose}>
             ביטול
