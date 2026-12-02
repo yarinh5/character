@@ -2,7 +2,9 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
+import type { Database } from "@/integrations/supabase/types";
 import { useAuth } from "@/lib/auth";
+import { fetchDirectoryPage, useDirectoryNavigation } from "@/lib/conversationDirectory";
 import { fetchUnreadCounts, logSupabaseError } from "@/lib/readStates";
 import { fetchSlaRiskConversations } from "@/lib/slaMonitoring";
 import { useOperator, ConversationStatusBadge } from "@/components/operator/OperatorLayout";
@@ -16,6 +18,9 @@ export const Route = createFileRoute("/operator/conversations")({
   component: OperatorConversationsPage,
 });
 
+type OnlineContext =
+  Database["public"]["Functions"]["get_operator_online_context"]["Returns"][number];
+
 type Row = {
   id: string;
   status: string;
@@ -27,6 +32,7 @@ type Row = {
   sla_minutes_waiting?: number;
   characters: { id: string; name: string; avatar_url: string | null } | null;
   profiles: { display_name: string | null; avatar_url: string | null } | null;
+  client_context: OnlineContext;
 };
 
 const FILTERS = [
@@ -47,40 +53,80 @@ function formatTime(iso: string | null) {
   return d.toLocaleDateString("he-IL", { day: "2-digit", month: "2-digit" });
 }
 
-function OperatorConversationsPage() {
+export function OperatorConversationsPage() {
   const { operator, isAdmin, walletBalance } = useOperator();
   const { user } = useAuth();
   const qc = useQueryClient();
   const [filter, setFilter] = useState<(typeof FILTERS)[number]["value"]>("all");
   const [characterFilter, setCharacterFilter] = useState<string>("all");
   const [search, setSearch] = useState("");
+  const [accessGeneration, setAccessGeneration] = useState(0);
+  const [accessChannelState, setAccessChannelState] = useState<"checking" | "ready" | "error">(
+    "checking",
+  );
+  const conversationQueryPrefix = useMemo(
+    () => ["operator-conversations", user?.id ?? "anonymous"] as const,
+    [user?.id],
+  );
+  const paging = useDirectoryNavigation(
+    JSON.stringify([
+      user?.id,
+      isAdmin,
+      operator?.id,
+      search.trim(),
+      filter,
+      characterFilter,
+      accessGeneration,
+    ]),
+  );
+  const characterOptions = useQuery({
+    queryKey: [...conversationQueryPrefix, "characters", operator?.id, isAdmin, accessGeneration],
+    enabled: Boolean(user?.id) && accessChannelState === "ready",
+    queryFn: async () => {
+      if (isAdmin) {
+        const { data, error } = await supabase.from("characters").select("id,name").order("name");
+        if (error) throw error;
+        return data ?? [];
+      }
+      if (!operator) return [];
+      const { data, error } = await supabase
+        .from("character_operator_assignments")
+        .select("characters(id,name)")
+        .eq("operator_id", operator.id);
+      if (error) throw error;
+      return (data ?? []).flatMap((row) => (row.characters ? [row.characters] : []));
+    },
+  });
 
   const { data, isLoading, isFetching, error, refetch } = useQuery({
-    queryKey: ["operator-conversations", operator?.id ?? "admin"],
+    queryKey: [
+      ...conversationQueryPrefix,
+      operator?.id ?? "admin",
+      isAdmin,
+      accessGeneration,
+      filter,
+      characterFilter,
+      search.trim(),
+      paging.before,
+    ],
     queryFn: async () => {
-      let characterIds: string[] | null = null;
-      if (operator && !isAdmin) {
-        const { data: assignments, error: assignmentsError } = await supabase
-          .from("character_operator_assignments")
-          .select("character_id")
-          .eq("operator_id", operator.id);
-        if (assignmentsError) {
-          logSupabaseError("operator.conversations assignments", assignmentsError);
-          throw assignmentsError;
-        }
-        characterIds = (assignments ?? []).map((assignment) => assignment.character_id);
-        if (characterIds.length === 0) return [];
-      }
-
-      let q = supabase
+      const { keys, next } = await fetchDirectoryPage(
+        true,
+        search,
+        filter,
+        characterFilter,
+        paging.before,
+      );
+      if (!keys.length) return { rows: [], next };
+      const { data, error } = await supabase
         .from("conversations")
         .select(
           "id, status, last_message_at, last_message_preview, operator_unread_count, client_id, characters(id, name, avatar_url)",
         )
-        .order("last_message_at", { ascending: false, nullsFirst: false })
-        .limit(300);
-      if (characterIds) q = q.in("character_id", characterIds);
-      const { data, error } = await q;
+        .in(
+          "id",
+          keys.map((key) => key.conversation_id),
+        );
       if (error) {
         logSupabaseError("operator.conversations conversations", error);
         throw error;
@@ -96,7 +142,7 @@ function OperatorConversationsPage() {
           .from("profiles")
           .select("user_id, display_name, avatar_url")
           .in("user_id", clientIds);
-        if (profilesError) logSupabaseError("operator.conversations profiles", profilesError);
+        if (profilesError) throw profilesError;
         profileMap = new Map(
           (profs ?? []).map((p) => [
             p.user_id,
@@ -105,30 +151,69 @@ function OperatorConversationsPage() {
         );
       }
 
-      const [unread, slaRisks] = await Promise.all([
-        fetchUnreadCounts((data ?? []).map((c) => c.id)),
+      const conversationIds = (data ?? []).map((c) => c.id);
+      if (conversationIds.length === 0) return { rows: [], next };
+      const [unread, slaRisks, context] = await Promise.all([
+        fetchUnreadCounts(conversationIds),
         fetchSlaRiskConversations(100),
+        supabase.rpc("get_operator_online_context", { _conversation_ids: conversationIds }),
       ]);
+      if (context.error) throw context.error;
       const slaMap = new Map(slaRisks.map((risk) => [risk.conversation_id, risk]));
-      return (data ?? []).map((c) => ({
-        ...c,
-        operator_unread_count: unread.get(c.id)?.unread_count ?? 0,
-        is_sla_risk: slaMap.has(c.id),
-        sla_minutes_waiting: slaMap.get(c.id)?.minutes_waiting,
-        profiles: profileMap.get(c.client_id) ?? null,
-      })) as Row[];
+      const contextsByConversation = new Map(
+        (context.data ?? []).map((row) => [row.conversation_id, row]),
+      );
+      const byId = new Map((data ?? []).map((row) => [row.id, row]));
+      const rows = keys.flatMap((key): Row[] => {
+        const c = byId.get(key.conversation_id);
+        if (!c) return [];
+        const clientContext = contextsByConversation.get(c.id);
+        if (!clientContext) return [];
+        return [
+          {
+            ...c,
+            operator_unread_count: unread.get(c.id)?.unread_count ?? 0,
+            is_sla_risk: slaMap.has(c.id),
+            sla_minutes_waiting: slaMap.get(c.id)?.minutes_waiting,
+            profiles: profileMap.get(c.client_id) ?? null,
+            client_context: clientContext,
+          },
+        ];
+      });
+      return { rows, next };
     },
+    enabled: Boolean(user?.id) && accessChannelState === "ready",
     refetchInterval: 30000,
   });
 
   useEffect(() => {
+    if (!user?.id) {
+      qc.removeQueries({ queryKey: ["operator-conversations"] });
+      setAccessChannelState("checking");
+      return;
+    }
+    const userQueryPrefix = ["operator-conversations", user.id] as const;
+    let disposed = false;
+    let joined = false;
+    let readinessTimer: number | undefined;
+    setAccessChannelState("checking");
+    qc.removeQueries({ queryKey: userQueryPrefix });
+    const invalidateCurrentUser = () => {
+      qc.removeQueries({ queryKey: userQueryPrefix });
+      setAccessGeneration((current) => current + 1);
+    };
+    const failAccess = () => {
+      window.clearTimeout(readinessTimer);
+      qc.removeQueries({ queryKey: userQueryPrefix });
+      setAccessChannelState("error");
+    };
     const ch = supabase
       .channel("operator-conversations-list")
       .on("postgres_changes", { event: "*", schema: "public", table: "conversations" }, () =>
-        qc.invalidateQueries({ queryKey: ["operator-conversations"] }),
+        qc.invalidateQueries({ queryKey: userQueryPrefix }),
       )
       .on("postgres_changes", { event: "*", schema: "public", table: "messages" }, () =>
-        qc.invalidateQueries({ queryKey: ["operator-conversations"] }),
+        qc.invalidateQueries({ queryKey: userQueryPrefix }),
       )
       .on(
         "postgres_changes",
@@ -138,40 +223,62 @@ function OperatorConversationsPage() {
           table: "conversation_read_states",
           filter: user?.id ? `user_id=eq.${user.id}` : undefined,
         },
-        () => qc.invalidateQueries({ queryKey: ["operator-conversations"] }),
+        () => qc.invalidateQueries({ queryKey: userQueryPrefix }),
       )
-      .subscribe();
+      .on(
+        "postgres_changes",
+        {
+          event: "*",
+          schema: "public",
+          table: "user_conversation_access_versions",
+          filter: user?.id ? `user_id=eq.${user.id}` : undefined,
+        },
+        () => {
+          invalidateCurrentUser();
+        },
+      )
+      .on("system", {}, (payload: { extension?: string; status?: string }) => {
+        if (disposed || !joined || payload.extension !== "postgres_changes") return;
+        if (payload.status !== "ok") {
+          failAccess();
+          return;
+        }
+        window.clearTimeout(readinessTimer);
+        invalidateCurrentUser();
+        setAccessChannelState("ready");
+      })
+      .subscribe((status) => {
+        if (disposed) return;
+        if (status === "SUBSCRIBED") {
+          joined = true;
+          invalidateCurrentUser();
+          setAccessChannelState("checking");
+          window.clearTimeout(readinessTimer);
+          readinessTimer = window.setTimeout(failAccess, 12_000);
+          return;
+        }
+        if (status === "CHANNEL_ERROR" || status === "CLOSED" || status === "TIMED_OUT") {
+          joined = false;
+          failAccess();
+        }
+      });
     return () => {
+      disposed = true;
+      window.clearTimeout(readinessTimer);
       supabase.removeChannel(ch);
+      qc.removeQueries({ queryKey: userQueryPrefix });
     };
   }, [qc, user?.id]);
 
   const characters = useMemo(() => {
-    const map = new Map<string, string>();
-    (data ?? []).forEach((c) => {
+    const map = new Map((characterOptions.data ?? []).map((row) => [row.id, row.name]));
+    (data?.rows ?? []).forEach((c) => {
       if (c.characters) map.set(c.characters.id, c.characters.name);
     });
     return Array.from(map.entries());
-  }, [data]);
+  }, [data, characterOptions.data]);
 
-  const filtered = useMemo(() => {
-    let list = data ?? [];
-    if (filter !== "all") list = list.filter((c) => c.status === filter);
-    if (characterFilter !== "all") list = list.filter((c) => c.characters?.id === characterFilter);
-    if (search.trim()) {
-      const q = search.trim().toLowerCase();
-      list = list.filter((c) => (c.profiles?.display_name ?? "").toLowerCase().includes(q));
-    }
-    // unread first, then last_message_at
-    return [...list].sort((a, b) => {
-      const ua = a.operator_unread_count > 0 ? 1 : 0;
-      const ub = b.operator_unread_count > 0 ? 1 : 0;
-      if (ua !== ub) return ub - ua;
-      const ta = a.last_message_at ? new Date(a.last_message_at).getTime() : 0;
-      const tb = b.last_message_at ? new Date(b.last_message_at).getTime() : 0;
-      return tb - ta;
-    });
-  }, [data, filter, characterFilter, search]);
+  const filtered = data?.rows ?? [];
 
   const resetFilters = () => {
     setFilter("all");
@@ -179,7 +286,12 @@ function OperatorConversationsPage() {
     setSearch("");
   };
 
-  const hasConversations = (data?.length ?? 0) > 0;
+  const hasConversations =
+    filtered.length > 0 ||
+    Boolean(search.trim()) ||
+    filter !== "all" ||
+    characterFilter !== "all" ||
+    !!paging.before;
 
   return (
     <div className="max-w-4xl mx-auto p-4 md:p-8" dir="rtl">
@@ -199,16 +311,19 @@ function OperatorConversationsPage() {
           <Input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="חיפוש לפי שם לקוח..."
-            className="pr-9"
+            aria-label="חיפוש שיחות לפי שם, עיר או גיל"
+            placeholder="שם, עיר או גיל"
+            className="min-h-11 pr-9"
           />
         </div>
         <div className="flex flex-wrap gap-2">
           {FILTERS.map((f) => (
             <button
               key={f.value}
+              type="button"
               onClick={() => setFilter(f.value)}
-              className={`px-3 py-1.5 rounded-full text-sm border transition-colors ${
+              aria-pressed={filter === f.value}
+              className={`min-h-11 px-3 py-1.5 rounded-full text-sm border transition-colors ${
                 filter === f.value
                   ? "bg-primary text-primary-foreground border-primary"
                   : "border-input hover:bg-accent"
@@ -221,8 +336,10 @@ function OperatorConversationsPage() {
         {characters.length > 1 && (
           <div className="flex flex-wrap gap-2">
             <button
+              type="button"
               onClick={() => setCharacterFilter("all")}
-              className={`px-3 py-1 rounded-full text-xs border ${
+              aria-pressed={characterFilter === "all"}
+              className={`min-h-11 px-3 py-1 rounded-full text-xs border ${
                 characterFilter === "all" ? "bg-secondary border-secondary" : "border-input"
               }`}
             >
@@ -231,8 +348,10 @@ function OperatorConversationsPage() {
             {characters.map(([id, name]) => (
               <button
                 key={id}
+                type="button"
                 onClick={() => setCharacterFilter(id)}
-                className={`px-3 py-1 rounded-full text-xs border ${
+                aria-pressed={characterFilter === id}
+                className={`min-h-11 px-3 py-1 rounded-full text-xs border ${
                   characterFilter === id ? "bg-secondary border-secondary" : "border-input"
                 }`}
               >
@@ -243,7 +362,7 @@ function OperatorConversationsPage() {
         )}
       </div>
 
-      {isLoading && (
+      {(accessChannelState === "checking" || isLoading) && (
         <div className="space-y-2" role="status" aria-label="טוען שיחות">
           <span className="sr-only">טוען שיחות</span>
           {Array.from({ length: 5 }).map((_, i) => (
@@ -252,15 +371,19 @@ function OperatorConversationsPage() {
         </div>
       )}
 
-      {!isLoading && error && (
+      {accessChannelState !== "checking" && (accessChannelState === "error" || error) && (
         <div className="py-12 text-center" role="alert">
           <p className="font-medium text-destructive">לא ניתן לטעון את השיחות כרגע</p>
-          <p className="mt-2 text-sm text-muted-foreground">אפשר לנסות שוב בעוד רגע.</p>
+          <p className="mt-2 text-sm text-muted-foreground">
+            {accessChannelState === "error"
+              ? "החיבור המאובטח נותק. הרשימה הוסתרה עד לחיבור מחדש."
+              : "אפשר לנסות שוב בעוד רגע."}
+          </p>
           <Button
             variant="outline"
-            className="mt-4"
+            className="mt-4 min-h-11"
             onClick={() => void refetch()}
-            disabled={isFetching}
+            disabled={isFetching || accessChannelState !== "ready"}
           >
             <RefreshCw className={`ml-2 h-4 w-4 ${isFetching ? "animate-spin" : ""}`} />
             {isFetching ? "מנסה שוב" : "נסה שוב"}
@@ -268,25 +391,30 @@ function OperatorConversationsPage() {
         </div>
       )}
 
-      {!isLoading && !error && !hasConversations && (
+      {accessChannelState === "ready" && !isLoading && !error && !hasConversations && (
         <div className="text-center py-16">
           <MessageCircle className="h-12 w-12 mx-auto text-muted-foreground mb-3" />
           <p className="text-muted-foreground">אין שיחות</p>
         </div>
       )}
 
-      {!isLoading && !error && hasConversations && filtered.length === 0 && (
-        <div className="text-center py-16">
-          <MessageCircle className="h-12 w-12 mx-auto text-muted-foreground mb-3" />
-          <p className="text-muted-foreground">לא נמצאו שיחות תואמות</p>
-          <Button variant="outline" className="mt-4" onClick={resetFilters}>
-            איפוס מסננים
-          </Button>
-        </div>
-      )}
+      {accessChannelState === "ready" &&
+        !isLoading &&
+        !error &&
+        hasConversations &&
+        filtered.length === 0 && (
+          <div className="text-center py-16">
+            <MessageCircle className="h-12 w-12 mx-auto text-muted-foreground mb-3" />
+            <p className="text-muted-foreground">לא נמצאו שיחות תואמות</p>
+            <Button variant="outline" className="mt-4 min-h-11" onClick={resetFilters}>
+              איפוס מסננים
+            </Button>
+          </div>
+        )}
 
       <div className="space-y-2">
-        {!isLoading &&
+        {accessChannelState === "ready" &&
+          !isLoading &&
           !error &&
           filtered.map((c) => (
             <Link key={c.id} to="/operator/chat/$conversationId" params={{ conversationId: c.id }}>
@@ -328,7 +456,27 @@ function OperatorConversationsPage() {
                     <span className="text-xs text-muted-foreground truncate">
                       {c.profiles?.display_name ?? "לקוח"}
                     </span>
+                    {c.client_context?.client_city && (
+                      <span className="text-xs text-muted-foreground break-words">
+                        {c.client_context.client_city}
+                      </span>
+                    )}
+                    {c.client_context?.client_age != null && (
+                      <span className="text-xs text-muted-foreground">
+                        גיל {c.client_context.client_age}
+                      </span>
+                    )}
+                    <span className="text-xs text-muted-foreground">
+                      {c.client_context?.client_online === true
+                        ? "פעילות לאחרונה"
+                        : c.client_context?.client_online === false
+                          ? "לא זוהתה פעילות"
+                          : "נוכחות לא ידועה"}
+                    </span>
                     <ConversationStatusBadge status={c.status} />
+                    {c.client_context?.under_other_operator && (
+                      <span className="text-xs font-medium">קריאה בלבד</span>
+                    )}
                     {c.is_sla_risk && (
                       <span className="rounded-full bg-warning/15 px-2 py-0.5 text-[11px] font-medium text-warning">
                         בסיכון {c.sla_minutes_waiting} דק׳
@@ -356,6 +504,22 @@ function OperatorConversationsPage() {
             </Link>
           ))}
       </div>
+      {accessChannelState === "ready" && !isLoading && !error && (paging.before || data?.next) && (
+        <nav className="mt-4 flex gap-2" aria-label="עמודי שיחות">
+          <Button variant="outline" disabled={!paging.before} onClick={paging.previous}>
+            הקודם
+          </Button>
+          <Button
+            variant="outline"
+            disabled={!data?.next}
+            onClick={() => {
+              if (data?.next) paging.next(data.next);
+            }}
+          >
+            הבא
+          </Button>
+        </nav>
+      )}
     </div>
   );
 }

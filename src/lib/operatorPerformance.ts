@@ -10,11 +10,6 @@ type CharacterAssignment = {
   } | null;
 };
 
-type PointTransaction = {
-  amount: number | null;
-  created_at: string;
-};
-
 type PerformanceMessage = {
   conversation_id: string;
   sender_type: string;
@@ -51,13 +46,15 @@ export type OperatorPerformanceSummary = {
   }>;
 };
 
-export async function fetchOperatorPerformance(operatorId: string): Promise<OperatorPerformanceSummary> {
+export async function fetchOperatorPerformance(
+  operatorId: string,
+): Promise<OperatorPerformanceSummary> {
   const currentMonth = getMonthStart(new Date());
   const previousMonth = addMonths(currentMonth, -1);
   const currentMonthKey = toMonthKey(currentMonth);
   const previousMonthKey = toMonthKey(previousMonth);
   const currentMonthIso = currentMonth.toISOString();
-  const historyStartIso = addMonths(currentMonth, -11).toISOString();
+  const historyStart = toMonthKey(addMonths(currentMonth, -11));
 
   const [operatorResult, assignmentsResult] = await Promise.all([
     supabase
@@ -74,34 +71,29 @@ export async function fetchOperatorPerformance(operatorId: string): Promise<Oper
   if (operatorResult.error) throw operatorResult.error;
   if (assignmentsResult.error) throw assignmentsResult.error;
 
-  const transactionsResult = operatorResult.data
-    ? await supabase
-        .from("credit_transactions")
-        .select("amount, created_at")
-        .eq("user_id", operatorResult.data.user_id)
-        .in("type", ["message_payout", "sticker_payout", "operator_message_payout"])
-        .gte("created_at", historyStartIso)
-        .order("created_at", { ascending: false })
-    : { data: [] as PointTransaction[], error: null };
-  if (transactionsResult.error) throw transactionsResult.error;
+  const monthlyResult = operatorResult.data
+    ? await supabase.rpc("get_operator_performance_months", {
+        _operator_id: operatorResult.data.id,
+        _from_month: historyStart,
+      })
+    : { data: [], error: null };
+  if (monthlyResult.error) throw monthlyResult.error;
 
   const walletResult = operatorResult.data
     ? await supabase
-        .from("credit_wallets")
+        .from("operator_point_wallets")
         .select("balance")
-        .eq("user_id", operatorResult.data.user_id)
+        .eq("operator_id", operatorResult.data.id)
         .maybeSingle()
     : { data: null, error: null };
   if (walletResult.error) throw walletResult.error;
 
-  const monthlyPoints = new Map<string, { points: number; count: number }>();
-  ((transactionsResult.data ?? []) as PointTransaction[]).forEach((row) => {
-    const month = toMonthKey(getMonthStart(new Date(row.created_at)));
-    const current = monthlyPoints.get(month) ?? { points: 0, count: 0 };
-    current.points += Math.max(Number(row.amount ?? 0), 0);
-    current.count += 1;
-    monthlyPoints.set(month, current);
-  });
+  const monthlyPoints = new Map(
+    (monthlyResult.data ?? []).map((row) => [
+      row.month,
+      { points: row.points, count: row.scored_messages },
+    ]),
+  );
   const assignedCharacters = (assignmentsResult.data ?? []) as CharacterAssignment[];
 
   const currentScore = monthlyPoints.get(currentMonthKey);
@@ -130,7 +122,11 @@ export async function fetchOperatorPerformance(operatorId: string): Promise<Oper
     previousMonthPoints: previousScore?.points ?? 0,
     monthlyPointChange: (currentScore?.points ?? 0) - (previousScore?.points ?? 0),
     monthlyMessageChange: (currentScore?.count ?? 0) - (previousScore?.count ?? 0),
-    avgResponseSec: await fetchAverageResponseSeconds(operatorId, assignedCharacters, currentMonthIso),
+    avgResponseSec: await fetchAverageResponseSeconds(
+      operatorId,
+      assignedCharacters,
+      currentMonthIso,
+    ),
     assignedCharacters,
     monthlyHistory: [...monthlyPoints.entries()]
       .sort(([a], [b]) => b.localeCompare(a))
@@ -173,7 +169,10 @@ async function fetchAverageResponseSeconds(
   return calculateAverageResponseSeconds((messages ?? []) as PerformanceMessage[], operatorId);
 }
 
-export function calculateAverageResponseSeconds(messages: PerformanceMessage[], operatorId: string) {
+export function calculateAverageResponseSeconds(
+  messages: PerformanceMessage[],
+  operatorId: string,
+) {
   const byConversation = new Map<string, PerformanceMessage[]>();
   messages.forEach((message) => {
     const list = byConversation.get(message.conversation_id) ?? [];
@@ -219,20 +218,20 @@ export function formatChange(value: number) {
 
 function getMonthStart(date: Date) {
   const next = new Date(date);
-  next.setDate(1);
-  next.setHours(0, 0, 0, 0);
+  next.setUTCDate(1);
+  next.setUTCHours(0, 0, 0, 0);
   return next;
 }
 
 function addMonths(date: Date, amount: number) {
   const next = new Date(date);
-  next.setMonth(next.getMonth() + amount);
+  next.setUTCMonth(next.getUTCMonth() + amount);
   return next;
 }
 
 function toMonthKey(date: Date) {
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const year = date.getUTCFullYear();
+  const month = String(date.getUTCMonth() + 1).padStart(2, "0");
   return `${year}-${month}-01`;
 }
 
@@ -242,6 +241,7 @@ function normalizeMonthKey(value: string) {
 
 function formatMonthLabel(value: string) {
   return new Intl.DateTimeFormat("he-IL", {
+    timeZone: "UTC",
     month: "short",
     year: "2-digit",
   }).format(new Date(normalizeMonthKey(value)));

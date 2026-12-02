@@ -1,5 +1,6 @@
 import * as React from "react";
-import { createContext, useContext, useEffect, useState } from "react";
+import { createContext, useContext, useEffect, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import type { Session, User } from "@supabase/supabase-js";
 import { supabase } from "@/integrations/supabase/client";
 
@@ -17,15 +18,14 @@ interface AuthContextValue {
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
+  const queryClient = useQueryClient();
+  const currentIdentity = useRef<string | null>(null);
   const [session, setSession] = useState<Session | null>(null);
   const [role, setRole] = useState<AppRole | null>(null);
   const [loading, setLoading] = useState(true);
 
   const fetchRole = async (userId: string) => {
-    const { data, error } = await supabase
-      .from("user_roles")
-      .select("role")
-      .eq("user_id", userId);
+    const { data, error } = await supabase.from("user_roles").select("role").eq("user_id", userId);
     if (error) {
       console.error("fetchRole error", error);
       return null;
@@ -42,43 +42,53 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       return;
     }
     const r = await fetchRole(session.user.id);
-    setRole(r);
+    if (currentIdentity.current === session.user.id) setRole(r);
   };
 
   useEffect(() => {
-    // Set up listener FIRST
-    const { data: sub } = supabase.auth.onAuthStateChange((_event, newSession) => {
-      setSession(newSession);
-      if (newSession?.user) {
-        // defer to avoid recursion
-        setTimeout(() => {
-          fetchRole(newSession.user.id).then(setRole);
-        }, 0);
-      } else {
+    let disposed = false;
+    let receivedEvent = false;
+    let generation = 0;
+    const applySession = (newSession: Session | null) => {
+      if (disposed) return;
+      const id = newSession?.user.id ?? null;
+      const revision = ++generation;
+      if (id !== currentIdentity.current) {
+        currentIdentity.current = id;
+        queryClient.clear();
         setRole(null);
+        setLoading(!!id);
       }
-    });
-
-    // THEN check existing session
-    supabase.auth.getSession().then(({ data: { session: existing } }) => {
-      setSession(existing);
-      if (existing?.user) {
-        fetchRole(existing.user.id).then((r) => {
-          setRole(r);
-          setLoading(false);
-        });
-      } else {
+      setSession(newSession);
+      if (!id) {
         setLoading(false);
+        return;
       }
+      // Auth-js holds its session lock while notifying listeners.
+      setTimeout(async () => {
+        if (disposed || revision !== generation) return;
+        const nextRole = await fetchRole(id);
+        if (disposed || revision !== generation) return;
+        setRole(nextRole);
+        setLoading(false);
+      }, 0);
+    };
+    const { data: sub } = supabase.auth.onAuthStateChange((_event, newSession) => {
+      receivedEvent = true;
+      applySession(newSession);
     });
-
-    return () => sub.subscription.unsubscribe();
-  }, []);
+    supabase.auth.getSession().then(({ data: { session: existing } }) => {
+      if (!receivedEvent) applySession(existing);
+    });
+    return () => {
+      disposed = true;
+      sub.subscription.unsubscribe();
+    };
+  }, [queryClient]);
 
   const signOut = async () => {
-    await supabase.auth.signOut();
-    setSession(null);
-    setRole(null);
+    const { error } = await supabase.auth.signOut();
+    if (error) throw error;
   };
 
   return (
@@ -92,7 +102,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         refreshRole,
       }}
     >
-      {children}
+      <React.Fragment key={session?.user.id ?? "signed-out"}>{children}</React.Fragment>
     </AuthContext.Provider>
   );
 }

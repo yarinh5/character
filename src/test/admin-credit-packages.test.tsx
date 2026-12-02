@@ -19,6 +19,7 @@ type WriteRequest = {
 
 const io = vi.hoisted(() => ({
   user: { id: "admin-a" } as { id: string } | null,
+  focusedClientId: undefined as string | undefined,
   read: vi.fn<(request: ReadRequest) => Promise<Reply>>(),
   write: vi.fn<(request: WriteRequest) => Promise<Reply>>(),
   rpc: vi.fn(),
@@ -29,7 +30,7 @@ const io = vi.hoisted(() => ({
 vi.mock("@tanstack/react-router", () => ({
   createFileRoute: () => (options: unknown) => ({
     ...(options as Record<string, unknown>),
-    useSearch: () => ({}),
+    useSearch: () => ({ clientId: io.focusedClientId }),
   }),
 }));
 vi.mock("@/lib/auth", () => ({
@@ -77,6 +78,10 @@ vi.mock("@/integrations/supabase/client", () => ({
           return query;
         },
         eq: (column: string, value: unknown) => {
+          filters.push([column, value]);
+          return query;
+        },
+        in: (column: string, value: unknown) => {
           filters.push([column, value]);
           return query;
         },
@@ -171,6 +176,7 @@ afterAll(() => {
 
 beforeEach(() => {
   io.user = { id: "admin-a" };
+  io.focusedClientId = undefined;
   io.read.mockReset().mockResolvedValue({ data: [packageA, packageB], error: null });
   io.write.mockReset().mockImplementation(async (request) => ({
     data: { id: request.operation === "update" ? request.filters[0]?.[1] : "package-created" },
@@ -179,6 +185,138 @@ beforeEach(() => {
   io.rpc.mockReset();
   io.success.mockReset();
   io.error.mockReset();
+});
+
+it("keeps the exact manual adjustment key after an unconfirmed response", async () => {
+  io.read.mockImplementation(async ({ table }) => ({
+    data:
+      table === "user_roles"
+        ? [{ user_id: "client-a", role: "client" }]
+        : table === "profiles"
+          ? [{ user_id: "client-a", display_name: "לקוח לדוגמה", status: "active" }]
+          : [],
+    error: null,
+  }));
+  io.rpc
+    .mockResolvedValueOnce({ error: { message: "connection lost" } })
+    .mockImplementation(async (_rpc, data: { _idempotency_key: string }) => ({
+      data: { transaction_id: data._idempotency_key },
+      error: null,
+    }));
+  renderAdmin();
+  fireEvent.mouseDown(screen.getByRole("tab", { name: "יתרות לקוחות" }), {
+    button: 0,
+    ctrlKey: false,
+  });
+  fireEvent.click(await screen.findByRole("button", { name: /לקוח לדוגמה/ }));
+  changeField("כמות לשינוי", "7");
+  changeField("סיבה לפעולה", "Adjustment");
+  const submit = screen.getByRole("button", { name: "עדכן יתרה" });
+  fireEvent.click(submit);
+  await waitFor(() => expect(io.error).toHaveBeenCalledTimes(1));
+  expect(io.success).not.toHaveBeenCalled();
+
+  const first = io.rpc.mock.calls[0];
+  expect(first).toEqual([
+    "admin_adjust_client_credits",
+    {
+      _user_id: "client-a",
+      _amount: 7,
+      _reason: "Adjustment",
+      _idempotency_key: expect.any(String),
+    },
+  ]);
+  changeField("סיבה לפעולה", "Other text");
+  changeField("סיבה לפעולה", " Adjustment ");
+  fireEvent.click(submit);
+  await waitFor(() => expect(io.success).toHaveBeenCalledTimes(1));
+  expect(io.rpc.mock.calls[1]).toEqual(first);
+
+  changeField("כמות לשינוי", "7");
+  changeField("סיבה לפעולה", "Adjustment");
+  fireEvent.click(submit);
+  await waitFor(() => expect(io.success).toHaveBeenCalledTimes(2));
+  expect(io.rpc.mock.calls[2][1]._idempotency_key).not.toBe(first[1]._idempotency_key);
+});
+
+function mockCreditBalances() {
+  let balance = 10;
+  io.read.mockImplementation(async ({ table }) => ({
+    data:
+      table === "user_roles"
+        ? [
+            { user_id: "client-a", role: "client" },
+            { user_id: "client-b", role: "client" },
+          ]
+        : table === "profiles"
+          ? [
+              { user_id: "client-a", display_name: "Client Alpha", status: "active" },
+              { user_id: "client-b", display_name: "Client Beta", status: "active" },
+            ]
+          : table === "credit_wallets"
+            ? [{ user_id: "client-b", balance, lifetime_earned: balance, lifetime_spent: 0 }]
+            : [],
+    error: null,
+  }));
+  return (value: number) => {
+    balance = value;
+  };
+}
+
+it("does not redirect a pending credit retry to the URL's client on refetch", async () => {
+  io.focusedClientId = "client-a";
+  const updateBalance = mockCreditBalances();
+  io.rpc.mockResolvedValue({ error: { message: "connection lost" } });
+  const { queryClient } = renderAdmin();
+  fireEvent.click(await screen.findByRole("button", { name: /Client Beta/ }));
+  changeField("כמות לשינוי", "7");
+  changeField("סיבה לפעולה", "Adjustment");
+  const submit = screen.getByRole("button", { name: "עדכן יתרה" });
+  fireEvent.click(submit);
+  await waitFor(() => expect(io.error).toHaveBeenCalledTimes(1));
+
+  updateBalance(17);
+  await act(async () => {
+    await queryClient.invalidateQueries({ queryKey: ["admin-client-credit-rows"] });
+  });
+  await screen.findByRole("button", { name: /Client Beta.*17/ });
+  fireEvent.click(submit);
+  await waitFor(() => expect(io.rpc).toHaveBeenCalledTimes(2));
+  expect(io.rpc.mock.calls[0][1]._user_id).toBe("client-b");
+  expect(io.rpc.mock.calls[1]).toEqual(io.rpc.mock.calls[0]);
+});
+
+it("does not start another credit request when revisiting the tab mid-save", async () => {
+  io.focusedClientId = "client-a";
+  mockCreditBalances();
+  const pending = deferred<Reply>();
+  io.rpc
+    .mockReturnValueOnce(pending.promise)
+    .mockResolvedValue({ error: { message: "connection lost" } });
+  renderAdmin();
+  await screen.findByRole("button", { name: /Client Alpha/ });
+  changeField("כמות לשינוי", "7");
+  changeField("סיבה לפעולה", "Adjustment");
+  fireEvent.click(screen.getByRole("button", { name: "עדכן יתרה" }));
+  expect(io.rpc).toHaveBeenCalledTimes(1);
+
+  for (const name of ["חבילות", "יתרות לקוחות"]) {
+    fireEvent.mouseDown(screen.getByRole("tab", { name }), { button: 0, ctrlKey: false });
+  }
+  await screen.findByRole("button", { name: /Client Alpha/ });
+  if (!screen.queryByRole("button", { name: "מעדכן..." })) {
+    changeField("כמות לשינוי", "7");
+    changeField("סיבה לפעולה", "Adjustment");
+  }
+  fireEvent.click(screen.getByRole("button", { name: /^(עדכן יתרה|מעדכן\.\.\.)$/ }));
+  expect(io.rpc).toHaveBeenCalledTimes(1);
+  await act(async () =>
+    pending.resolve({
+      data: { transaction_id: io.rpc.mock.calls[0][1]._idempotency_key },
+      error: null,
+    }),
+  );
+  expect(io.success).toHaveBeenCalledTimes(1);
 });
 
 describe("admin credit package reads", () => {

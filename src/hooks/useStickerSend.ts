@@ -225,6 +225,7 @@ export function useOperatorSendOwnership(
   const [cycleContinuity, setCycleContinuity] = useState(() =>
     createOperatorCycleContinuity(conversationId),
   );
+  const [pendingRefresh, setPendingRefresh] = useState<OperatorCycleRefreshTicket | null>(null);
   const sendScope = useOperatorSendScope(conversationId);
   const { invalidate } = sendScope;
   const responsibilityRef = useRef(responsibilitySnapshot);
@@ -248,29 +249,36 @@ export function useOperatorSendOwnership(
     }
   }, [conversationId, setResponsibilitySnapshot, updateCycleContinuity]);
 
-  const refreshResponsibility = useCallback(async () => {
+  const refreshResponsibility = useCallback(async (): Promise<{
+    state: ConversationResponsibility;
+    cycleId: string | null;
+  } | null> => {
     if (isAdmin || !operatorId) {
       setResponsibilitySnapshot({ conversationId, state: null });
       const current = switchOperatorCycleConversation(cycleContinuityRef.current, conversationId);
       updateCycleContinuity({ ...current, cycleId: null, version: current.version + 1 });
-      return;
+      return null;
     }
     const refresh = beginOperatorCycleRefresh(cycleContinuityRef.current, conversationId);
     updateCycleContinuity(refresh.state);
-    const { data, error } = await supabase.rpc("get_operator_conversation_responsibility", {
-      _conversation_id: conversationId,
-    });
-    const state = data?.[0]?.state;
-    if (
-      !error &&
-      (state === "mine" || state === "available" || state === "other" || state === "closed")
-    ) {
+    setPendingRefresh(refresh.ticket);
+    try {
+      const { data, error } = await supabase.rpc("get_operator_conversation_responsibility", {
+        _conversation_id: conversationId,
+      });
+      const state = data?.[0]?.state;
+      if (
+        error ||
+        (state !== "mine" && state !== "available" && state !== "other" && state !== "closed")
+      ) {
+        return null;
+      }
       const current = switchOperatorCycleConversation(
         cycleContinuityRef.current,
         activeConversationIdRef.current,
       );
       const next = applyOperatorCycleRefresh(current, refresh.ticket, data?.[0] ?? {});
-      if (next === current) return;
+      if (next === current) return null;
       const knownResponsibility =
         responsibilityRef.current.conversationId === conversationId
           ? responsibilityRef.current.state
@@ -289,6 +297,9 @@ export function useOperatorSendOwnership(
       }
       updateCycleContinuity(next);
       setResponsibilitySnapshot({ conversationId, state });
+      return { state, cycleId: next.cycleId };
+    } finally {
+      setPendingRefresh((pending) => (pending === refresh.ticket ? null : pending));
     }
   }, [
     conversationId,
@@ -350,6 +361,7 @@ export function useOperatorSendOwnership(
         ? responsibilitySnapshot.state
         : null,
     responsibilityCycleId: selectOperatorCycleId(cycleContinuity, conversationId),
+    checkingResponsibility: !isAdmin && pendingRefresh?.conversationId === conversationId,
     refreshResponsibility,
     applySuccessfulSendCycle,
     releaseOwnership,
@@ -383,6 +395,7 @@ export function useStickerSend(
   role: StickerSendRole,
   expectedCycleId?: string | null,
   requestGeneration = 0,
+  actorUserId?: string,
 ) {
   const [sendingStickerId, setSendingStickerId] = useState<string | null>(null);
   const [cooldownUntil, setCooldownUntil] = useState(0);
@@ -417,14 +430,31 @@ export function useStickerSend(
   const send = useCallback(
     async (
       stickerId: string,
+      acceptedPriceCredits: number,
     ): Promise<{ result: StickerSendResult | null; errorCode: string | null }> => {
       if (sendingStickerId || Date.now() < cooldownUntil) {
         return { result: null, errorCode: "sticker_rate_limited" };
       }
 
-      const attemptKey = `${conversationId}:${role}:${stickerId}`;
-      const idempotencyKey = attemptKeysRef.current.get(attemptKey) ?? createIdempotencyKey();
+      const attemptKey = `${conversationId}:${role}:${stickerId}:${acceptedPriceCredits}`;
+      const storageKey =
+        actorUserId && role === "client"
+          ? `sticker-send:${actorUserId}:${conversationId}:${stickerId}:${acceptedPriceCredits}`
+          : null;
+      let savedKey: string | null = null;
+      try {
+        savedKey = storageKey ? sessionStorage.getItem(storageKey) : null;
+      } catch {
+        return { result: null, errorCode: "sticker_send_failed" };
+      }
+      const idempotencyKey =
+        attemptKeysRef.current.get(attemptKey) ?? savedKey ?? createIdempotencyKey();
       attemptKeysRef.current.set(attemptKey, idempotencyKey);
+      try {
+        if (storageKey) sessionStorage.setItem(storageKey, idempotencyKey);
+      } catch {
+        return { result: null, errorCode: "sticker_send_failed" };
+      }
       const requestId = ++requestSequenceRef.current;
       const requestContext = requestContextRef.current;
       activeRequestRef.current = requestId;
@@ -444,13 +474,14 @@ export function useStickerSend(
         };
         const { data, error } =
           role === "client"
-            ? await supabase.rpc("send_client_sticker_message", args)
-            : role === "admin"
-              ? await supabase.rpc("send_admin_sticker_message", args)
-              : await supabase.rpc("send_operator_sticker_message", {
-                  ...args,
-                  _expected_cycle_id: expectedCycleId ?? null,
-                });
+            ? await supabase.rpc("send_client_sticker_message", {
+                ...args,
+                _accepted_price_credits: acceptedPriceCredits,
+              })
+            : await supabase.rpc("send_operator_sticker_message", {
+                ...args,
+                _expected_cycle_id: expectedCycleId ?? null,
+              });
 
         if (!isCurrentRequest()) return { result: null, errorCode: null };
 
@@ -462,9 +493,21 @@ export function useStickerSend(
           return { result: null, errorCode };
         }
 
+        const confirmed = data as StickerSendResult | null;
+        if (typeof confirmed?.message?.id !== "string") {
+          return { result: null, errorCode: "sticker_send_failed" };
+        }
         attemptKeysRef.current.delete(attemptKey);
+        if (storageKey) {
+          try {
+            if (sessionStorage.getItem(storageKey) === idempotencyKey)
+              sessionStorage.removeItem(storageKey);
+          } catch {
+            // A confirmed server receipt is authoritative when local storage is unavailable.
+          }
+        }
         setCooldownUntil(Date.now() + SERVER_COOLDOWN_MS);
-        return { result: (data ?? null) as StickerSendResult | null, errorCode: null };
+        return { result: confirmed, errorCode: null };
       } catch {
         if (!isCurrentRequest()) return { result: null, errorCode: null };
         return { result: null, errorCode: "sticker_send_failed" };
@@ -475,7 +518,7 @@ export function useStickerSend(
         }
       }
     },
-    [conversationId, cooldownUntil, expectedCycleId, role, sendingStickerId],
+    [actorUserId, conversationId, cooldownUntil, expectedCycleId, role, sendingStickerId],
   );
 
   return {

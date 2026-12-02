@@ -1,5 +1,7 @@
+import { browserPostHeaders } from "../_shared/browser-post.ts";
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
+import { signTimedMedia } from "../_shared/timed-media-signing.ts";
 
 type CharacterMediaTarget =
   | { targetKind: "message_attachment"; targetId: string; ttlSeconds: 60 }
@@ -21,29 +23,23 @@ type StickerConversationTarget = {
   ttlSeconds: 60;
 };
 
-type AdminStickerTarget = { targetKind: "admin_sticker_preview"; stickerId: string; ttlSeconds: 60 };
+type AdminStickerTarget = {
+  targetKind: "admin_sticker_preview";
+  stickerId: string;
+  ttlSeconds: 60;
+};
 
-type Target = CharacterMediaTarget | StickerMessageTarget | StickerConversationTarget | AdminStickerTarget;
+type Target =
+  CharacterMediaTarget | StickerMessageTarget | StickerConversationTarget | AdminStickerTarget;
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-
-function responseHeaders(origin: string | null) {
-  return {
-    "Access-Control-Allow-Origin": origin ?? "null",
-    "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
-    "Access-Control-Allow-Methods": "POST, OPTIONS",
-    "Cache-Control": "private, no-store, max-age=0",
-    Vary: "Authorization, Origin",
-    "Content-Type": "application/json",
-  };
-}
 
 function errorResponse(
   status: number,
   code: "unauthorized" | "invalid_request" | "media_not_available",
-  origin: string | null,
+  headers: Headers,
 ) {
-  return new Response(JSON.stringify({ code }), { status, headers: responseHeaders(origin) });
+  return new Response(JSON.stringify({ code }), { status, headers });
 }
 
 function parseTarget(body: unknown): Target | null {
@@ -63,7 +59,11 @@ function parseTarget(body: unknown): Target | null {
     typeof value.message_sticker_id === "string" &&
     UUID_PATTERN.test(value.message_sticker_id)
   ) {
-    return { targetKind: "message_sticker", messageStickerId: value.message_sticker_id, ttlSeconds: 60 };
+    return {
+      targetKind: "message_sticker",
+      messageStickerId: value.message_sticker_id,
+      ttlSeconds: 60,
+    };
   }
 
   if (
@@ -81,7 +81,11 @@ function parseTarget(body: unknown): Target | null {
     };
   }
 
-  if (value.kind === "admin_sticker_preview" && typeof value.sticker_id === "string" && UUID_PATTERN.test(value.sticker_id)) {
+  if (
+    value.kind === "admin_sticker_preview" &&
+    typeof value.sticker_id === "string" &&
+    UUID_PATTERN.test(value.sticker_id)
+  ) {
     return { targetKind: "admin_sticker_preview", stickerId: value.sticker_id, ttlSeconds: 60 };
   }
 
@@ -114,37 +118,42 @@ function parseTarget(body: unknown): Target | null {
     typeof value.asset_id === "string" &&
     UUID_PATTERN.test(value.asset_id)
   ) {
-    return { targetKind: "admin_locked_delivery_preview", targetId: value.asset_id, ttlSeconds: 60 };
+    return {
+      targetKind: "admin_locked_delivery_preview",
+      targetId: value.asset_id,
+      ttlSeconds: 60,
+    };
   }
 
   return null;
 }
 
 Deno.serve(async (request) => {
-  const origin = request.headers.get("Origin");
-  if (request.method === "OPTIONS") {
-    return new Response(null, { status: 204, headers: responseHeaders(origin) });
-  }
-
+  const headers = browserPostHeaders(
+    request,
+    Deno.env.get("AUTH_REDIRECT_ALLOWED_ORIGINS"),
+    "Authorization, Origin",
+  );
+  if (headers instanceof Response) return headers;
   if (request.method !== "POST") {
-    return errorResponse(404, "media_not_available", origin);
+    return errorResponse(404, "media_not_available", headers);
   }
 
   const authorization = request.headers.get("Authorization");
   if (!authorization) {
-    return errorResponse(401, "unauthorized", origin);
+    return errorResponse(401, "unauthorized", headers);
   }
 
   let body: unknown;
   try {
     body = await request.json();
   } catch {
-    return errorResponse(400, "invalid_request", origin);
+    return errorResponse(400, "invalid_request", headers);
   }
 
   const target = parseTarget(body);
   if (!target) {
-    return errorResponse(400, "invalid_request", origin);
+    return errorResponse(400, "invalid_request", headers);
   }
 
   const supabaseUrl = Deno.env.get("SUPABASE_URL");
@@ -154,7 +163,7 @@ Deno.serve(async (request) => {
     Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? Deno.env.get("SUPABASE_SECRET_KEY");
   if (!supabaseUrl || !publishableKey || !serviceRoleKey) {
     console.error("media_view_url_configuration_missing");
-    return errorResponse(404, "media_not_available", origin);
+    return errorResponse(404, "media_not_available", headers);
   }
 
   const caller = createClient(supabaseUrl, publishableKey, {
@@ -163,12 +172,64 @@ Deno.serve(async (request) => {
   });
   const { data: userData, error: userError } = await caller.auth.getUser();
   if (userError || !userData.user) {
-    return errorResponse(401, "unauthorized", origin);
+    return errorResponse(401, "unauthorized", headers);
   }
 
   const trusted = createClient(supabaseUrl, serviceRoleKey, {
     auth: { persistSession: false, autoRefreshToken: false },
   });
+  if (target.targetKind === "message_attachment") {
+    const { data: resolution, error: resolveError } = await trusted.rpc(
+      "resolve_message_attachment_media_for_server",
+      {
+        _actor_user_id: userData.user.id,
+        _attachment_id: target.targetId,
+      },
+    );
+    const resolved =
+      resolution && typeof resolution === "object" ? (resolution as Record<string, unknown>) : null;
+    if (
+      resolveError ||
+      !resolved ||
+      typeof resolved.bucket !== "string" ||
+      typeof resolved.path !== "string" ||
+      typeof resolved.ttl_seconds !== "number" ||
+      resolved.ttl_seconds < 1
+    ) {
+      return errorResponse(404, "media_not_available", headers);
+    }
+
+    const { access_expires_at: accessExpiry, bucket, path, ttl_seconds: ttl } = resolved;
+    const sign = async (seconds: number) => {
+      const { data, error } = await trusted.storage.from(bucket).createSignedUrl(path, seconds);
+      if (error || !data?.signedUrl) {
+        console.error("media_view_url_sign_failed");
+        return null;
+      }
+      return data.signedUrl;
+    };
+    if (accessExpiry !== undefined) {
+      if (typeof accessExpiry !== "string")
+        return errorResponse(404, "media_not_available", headers);
+      const signed = await signTimedMedia(Date.parse(accessExpiry), ttl, sign);
+      if (!signed) return errorResponse(404, "media_not_available", headers);
+      return new Response(JSON.stringify(signed), {
+        status: 200,
+        headers,
+      });
+    }
+
+    const url = await sign(ttl);
+    if (!url) return errorResponse(404, "media_not_available", headers);
+    return new Response(
+      JSON.stringify({ url, expires_at: new Date(Date.now() + ttl * 1000).toISOString() }),
+      {
+        status: 200,
+        headers,
+      },
+    );
+  }
+
   const { data: previewPath, error: resolveError } =
     target.targetKind === "message_sticker"
       ? await trusted.rpc("resolve_sticker_object_path_for_server", {
@@ -179,55 +240,42 @@ Deno.serve(async (request) => {
         ? await trusted.rpc("resolve_conversation_sticker_object_path_for_server", {
             _actor_user_id: userData.user.id,
             _conversation_id: target.conversationId,
-          _sticker_id: target.stickerId,
-        })
+            _sticker_id: target.stickerId,
+          })
         : target.targetKind === "admin_sticker_preview"
           ? await trusted.rpc("resolve_admin_sticker_object_path_for_server", {
               _actor_user_id: userData.user.id,
               _sticker_id: target.stickerId,
             })
           : await trusted.rpc("resolve_character_media_preview_path_for_server", {
-            _actor_user_id: userData.user.id,
-            _target_kind: target.targetKind,
-            _target_id: target.targetId,
-          });
+              _actor_user_id: userData.user.id,
+              _target_kind: target.targetKind,
+              _target_id: target.targetId,
+            });
 
   if (resolveError || typeof previewPath !== "string" || !previewPath) {
-    return errorResponse(404, "media_not_available", origin);
-  }
-
-  let ttlSeconds = target.ttlSeconds;
-  if (target.targetKind === "message_attachment") {
-    const { data: messageAttachmentTtl, error: ttlError } = await trusted.rpc(
-      "get_message_attachment_view_url_ttl_for_server",
-      {
-        _actor_user_id: userData.user.id,
-        _attachment_id: target.targetId,
-      },
-    );
-    if (ttlError || typeof messageAttachmentTtl !== "number" || messageAttachmentTtl < 1) {
-      return errorResponse(404, "media_not_available", origin);
-    }
-    ttlSeconds = messageAttachmentTtl;
+    return errorResponse(404, "media_not_available", headers);
   }
 
   const bucket =
-    target.targetKind === "message_sticker" || target.targetKind === "conversation_sticker" || target.targetKind === "admin_sticker_preview"
+    target.targetKind === "message_sticker" ||
+    target.targetKind === "conversation_sticker" ||
+    target.targetKind === "admin_sticker_preview"
       ? "sticker-media"
       : "character-media";
   const { data: signedUrl, error: signError } = await trusted.storage
     .from(bucket)
-    .createSignedUrl(previewPath, ttlSeconds);
+    .createSignedUrl(previewPath, target.ttlSeconds);
   if (signError || !signedUrl?.signedUrl) {
     console.error("media_view_url_sign_failed");
-    return errorResponse(404, "media_not_available", origin);
+    return errorResponse(404, "media_not_available", headers);
   }
 
   return new Response(
     JSON.stringify({
       url: signedUrl.signedUrl,
-      expires_at: new Date(Date.now() + ttlSeconds * 1000).toISOString(),
+      expires_at: new Date(Date.now() + target.ttlSeconds * 1000).toISOString(),
     }),
-    { status: 200, headers: responseHeaders(origin) },
+    { status: 200, headers },
   );
 });

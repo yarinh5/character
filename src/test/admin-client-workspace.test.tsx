@@ -1,6 +1,7 @@
 import type { ComponentType, ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.stubGlobal(
@@ -108,6 +109,69 @@ const archived = {
   deleted_at: "2026-10-30T00:00:00Z",
 };
 
+it("resubmits the same credit intent after dismissing and reopening an unconfirmed dialog", async () => {
+  io.credits.mockRejectedValueOnce(new Error("connection lost")).mockResolvedValueOnce({});
+  mount();
+  await screen.findByText(clientA.display_name);
+  function fillAndSubmit() {
+    fireEvent.click(screen.getAllByTitle("ניהול קרדיטים")[0]);
+    const dialog = within(screen.getByRole("dialog"));
+    fireEvent.change(dialog.getByLabelText("כמות"), { target: { value: "7" } });
+    fireEvent.change(dialog.getByLabelText("Reason"), { target: { value: "Adjustment" } });
+    fireEvent.click(dialog.getByRole("button", { name: "בצע פעולה" }));
+  }
+  fillAndSubmit();
+  await waitFor(() => expect(io.error).toHaveBeenCalledTimes(1));
+  expect(io.success).not.toHaveBeenCalled();
+  const first = io.credits.mock.calls[0];
+  expect(first).toEqual([
+    {
+      data: {
+        user_id: clientA.user_id,
+        amount: 7,
+        reason: "Adjustment",
+        idempotency_key: expect.any(String),
+      },
+    },
+  ]);
+  fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "ביטול" }));
+  fillAndSubmit();
+  await waitFor(() => expect(io.success).toHaveBeenCalledTimes(1));
+  expect(io.credits.mock.calls[1]).toEqual(first);
+});
+
+it.each(["Escape", "successful submit"])(
+  "restores focus to the actual credit opener after %s",
+  async (dismissal) => {
+    const user = userEvent.setup();
+    mount();
+    await screen.findByText(clientA.display_name);
+    const rows = screen.getAllByTitle("ניהול קרדיטים");
+    const opener = rows[0];
+    opener.focus();
+    await user.keyboard("{Enter}");
+    const dialog = await screen.findByRole("dialog", { name: "ניהול קרדיטים" });
+    expect(dialog).toContainElement(document.activeElement as HTMLElement);
+
+    if (dismissal === "Escape") {
+      await user.keyboard("{Escape}");
+      expect(io.credits).not.toHaveBeenCalled();
+    } else {
+      const controls = within(dialog);
+      fireEvent.change(controls.getByLabelText("כמות"), { target: { value: "7" } });
+      fireEvent.change(controls.getByLabelText("Reason"), { target: { value: "Adjustment" } });
+      controls.getByRole("button", { name: "בצע פעולה" }).focus();
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(io.credits).toHaveBeenCalledTimes(1));
+    }
+
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(opener).toHaveFocus();
+    });
+  },
+);
+
 function makeDetails(profile: typeof clientA | null = clientA) {
   return {
     profile,
@@ -177,6 +241,29 @@ function mount(client = qc()) {
   return { ...view, queryClient: client, rerender };
 }
 
+function loadMoreClientsButton() {
+  const label = "טען לקוחות נוספים";
+  const button = screen.getByText(label, { selector: "button" });
+  expect(button).toHaveRole("button");
+  expect(button).toHaveAccessibleName(label);
+  return button;
+}
+
+it("closes a completed archive confirmation on the active StrictMode mount", async () => {
+  render(
+    <QueryClientProvider client={qc()}>
+      <Page />
+    </QueryClientProvider>,
+    { reactStrictMode: true },
+  );
+  await screen.findByText(clientA.display_name);
+  fireEvent.click(screen.getAllByTitle("ארכוב לקוח")[0]);
+  const dialog = await screen.findByRole("alertdialog");
+  fireEvent.click(within(dialog).getByRole("button", { name: "ארכב לקוח" }));
+  await waitFor(() => expect(io.success).toHaveBeenCalledWith("הלקוח אורכב"));
+  expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+});
+
 const confirmationCases = [
   {
     label: "archive",
@@ -229,13 +316,27 @@ beforeEach(() => {
   });
   io.list
     .mockReset()
-    .mockImplementation(({ data }: { data: { include_archived: boolean } }) =>
-      Promise.resolve(data.include_archived ? [archived] : [clientA, clientB]),
+    .mockImplementation(
+      ({ data }: { data: { include_archived: boolean; search?: string; status?: string } }) => {
+        const rows = data.include_archived ? [archived] : [clientA, clientB];
+        const search = data.search?.toLowerCase() ?? "";
+        return Promise.resolve(
+          rows.filter(
+            (row) =>
+              (!search || row.email.includes(search) || row.display_name.includes(search)) &&
+              (data.status === "active"
+                ? row.status === "active"
+                : data.status === "inactive"
+                  ? row.status === "blocked"
+                  : true),
+          ),
+        );
+      },
     );
   io.details.mockReset().mockResolvedValue(makeDetails());
   for (const fn of [io.update, io.status, io.credits, io.archive, io.pii, io.restore, io.promote])
     fn.mockReset().mockResolvedValue({ ok: true });
-  io.reset.mockReset().mockResolvedValue({ action_link: null });
+  io.reset.mockReset().mockResolvedValue({ ok: true });
   io.navigate.mockReset();
   io.success.mockReset();
   io.error.mockReset();
@@ -391,12 +492,98 @@ describe("admin client workspace", () => {
     fireEvent.change(screen.getByRole("searchbox", { name: "חיפוש לפי שם או אימייל" }), {
       target: { value: "לא קיים" },
     });
-    expect(screen.getByText("לא נמצאו לקוחות התואמים למסננים")).toBeInTheDocument();
+    expect(await screen.findByText("לא נמצאו לקוחות התואמים למסננים")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "איפוס מסננים" }));
-    expect(screen.getByText("2 מתוך 2 לקוחות ברשימה שנטענה")).toBeInTheDocument();
+    expect(await screen.findByText("2 לקוחות שנטענו")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("switch", { name: "הצג לקוחות שנמחקו בלבד" }));
     expect(await screen.findByText(archived.display_name)).toBeInTheDocument();
-    expect(io.list).toHaveBeenLastCalledWith({ data: { include_archived: true } });
+    expect(io.list).toHaveBeenLastCalledWith({
+      data: expect.objectContaining({ include_archived: true }),
+    });
+  });
+
+  it("finds a client beyond the first page and retains stable continuation", async () => {
+    const clients = Array.from({ length: 105 }, (_, index) => ({
+      ...clientA,
+      user_id: `client-${index}`,
+      email: `client${index}@example.test`,
+      display_name: `Client ${index}`,
+      created_at: new Date(Date.UTC(2026, 10, 25) - index * 1000).toISOString(),
+    }));
+    io.list.mockImplementation(
+      ({ data }: { data: { search: string; before_user_id: string | null } }) => {
+        const matching = data.search
+          ? clients.filter((client) => client.email.includes(data.search.toLowerCase()))
+          : clients;
+        const start = data.before_user_id
+          ? matching.findIndex((client) => client.user_id === data.before_user_id) + 1
+          : 0;
+        return Promise.resolve(matching.slice(start, start + 101));
+      },
+    );
+    mount();
+    expect(await screen.findByText("Client 0")).toBeInTheDocument();
+    expect(screen.queryByText("Client 104")).not.toBeInTheDocument();
+    const searchbox = screen.getByRole("searchbox", { name: "חיפוש לפי שם או אימייל" });
+    fireEvent.change(searchbox, {
+      target: { value: "client104@example.test" },
+    });
+    expect(await screen.findByText("Client 104")).toBeInTheDocument();
+    expect(io.list).toHaveBeenLastCalledWith({
+      data: expect.objectContaining({ search: "client104@example.test" }),
+    });
+    fireEvent.change(searchbox, {
+      target: { value: "" },
+    });
+    expect(await screen.findByText("Client 0")).toBeInTheDocument();
+    fireEvent.click(loadMoreClientsButton());
+    expect(await screen.findByText("Client 104")).toBeInTheDocument();
+    expect(screen.getByText("105 לקוחות שנטענו")).toBeInTheDocument();
+  });
+
+  it("keeps earlier client rows when a later page fails and retries that page", async () => {
+    const clients = Array.from({ length: 101 }, (_, index) => ({
+      ...clientA,
+      user_id: `client-${index}`,
+      display_name: `Client ${index}`,
+      created_at: new Date(Date.UTC(2026, 10, 25) - index * 1000).toISOString(),
+    }));
+    let failed = false;
+    io.list.mockImplementation(({ data }: { data: { before_user_id: string | null } }) => {
+      if (!data.before_user_id) return Promise.resolve(clients);
+      if (!failed) {
+        failed = true;
+        return Promise.reject(new Error("page unavailable"));
+      }
+      return Promise.resolve(clients.slice(100));
+    });
+    mount();
+    expect(await screen.findByText("Client 0")).toBeInTheDocument();
+    fireEvent.click(loadMoreClientsButton());
+    expect(await screen.findByRole("alert")).toHaveTextContent("טעינת לקוחות נוספים נכשלה");
+    expect(screen.getByText("Client 0")).toBeInTheDocument();
+    fireEvent.click(loadMoreClientsButton());
+    expect(await screen.findByText("Client 100")).toBeInTheDocument();
+  });
+
+  it("does not present a missing wallet as a zero balance", async () => {
+    io.list.mockResolvedValueOnce([{ ...clientA, credits_balance: null }]);
+    mount();
+    expect(await screen.findByText(clientA.display_name)).toBeInTheDocument();
+    expect(screen.getByText("יתרה לא זמינה")).toBeInTheDocument();
+    expect(screen.getByTitle("ניהול קרדיטים")).toBeDisabled();
+    expect(screen.getByTitle("עריכת לקוח")).toBeEnabled();
+  });
+
+  it("keeps a missing detail wallet unavailable and blocks credit navigation", async () => {
+    io.details.mockResolvedValueOnce({ ...makeDetails(), wallet: null });
+    mount();
+    await screen.findByText(clientA.display_name);
+    fireEvent.click(screen.getAllByTitle("פרטי לקוח")[0]);
+    expect(await screen.findByText("הרשמה הושלמה")).toBeInTheDocument();
+    expect(screen.getByText("לא זמינה")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "ניהול קרדיטים" })).toBeDisabled();
+    expect(io.navigate).not.toHaveBeenCalled();
   });
 
   it("keeps cached rows after refresh failure and clears one warning on retry", async () => {
@@ -465,8 +652,8 @@ describe("admin client workspace", () => {
     );
   });
 
-  it("does not claim a reset link was copied when clipboard writing fails", async () => {
-    io.reset.mockResolvedValueOnce({ action_link: "sensitive-link" });
+  it("confirms owner-email recovery without using the clipboard", async () => {
+    io.reset.mockResolvedValueOnce({ ok: true });
     io.clipboard.mockRejectedValueOnce(new Error("clipboard denied"));
     mount();
     await screen.findByText(clientA.display_name);
@@ -474,7 +661,7 @@ describe("admin client workspace", () => {
     fireEvent.click(
       (await screen.findByRole("dialog", { name: "איפוס סיסמה" })).querySelector("button")!,
     );
-    await waitFor(() => expect(io.error).toHaveBeenCalledWith("העתקת קישור האיפוס נכשלה"));
-    expect(io.success).not.toHaveBeenCalledWith("קישור איפוס הועתק ללוח");
+    await waitFor(() => expect(io.success).toHaveBeenCalledWith("נשלח אימייל איפוס סיסמה"));
+    expect(io.clipboard).not.toHaveBeenCalled();
   });
 });
