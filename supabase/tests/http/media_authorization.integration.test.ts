@@ -1180,6 +1180,7 @@ DELETE FROM private.gift_reward_events WHERE purchase_id IN (
   });
 
   it("rejects browser media requests from an unlisted origin before processing the body", async () => {
+    const origin = "https://unlisted-origin.example.invalid";
     const endpoints = [
       "media-view-url",
       "admin-media-upload-intent",
@@ -1193,14 +1194,80 @@ DELETE FROM private.gift_reward_events WHERE purchase_id IN (
     ];
     for (const name of endpoints) {
       const { error } = await owner.functions.invoke(name, {
-        headers: { Origin: "https://unlisted-origin.example.invalid" },
+        headers: { Origin: origin },
         body: {},
       });
       const response = error?.context as Response | undefined;
       expect(response?.status, name).toBe(403);
+      expect(response?.headers.get("Access-Control-Allow-Origin"), name).not.toBe(origin);
       expect(await response?.json(), name).toEqual({ code: "origin_not_allowed" });
     }
-  });
+
+    // The CLI gateway adds its own CORS header. Check the actual functions inside the
+    // verified local project network for the header policy they control.
+    const db = verifiedLocalFixtureDbContainer();
+    const project = process.env.SUPABASE_LOCAL_PROJECT_ID;
+    if (!project || !/^[a-z0-9][a-z0-9-]{2,62}$/.test(project))
+      throw new Error("Missing local Edge project");
+    const edge = `supabase_edge_runtime_${project}`;
+    const identities = execFileSync(
+      "docker",
+      [
+        "inspect",
+        "--format",
+        '{{.Name}} {{index .Config.Labels "com.supabase.cli.project"}} {{.State.Running}}',
+        db,
+        edge,
+      ],
+      { encoding: "utf8", windowsHide: true },
+    )
+      .trim()
+      .split(/\r?\n/);
+    expect(identities).toEqual([
+      `/supabase_db_${project} ${project} true`,
+      `/${edge} ${project} true`,
+    ]);
+    const delimiter = "\n[local media origin response]\n";
+    const result = execFileSync(
+      "docker",
+      [
+        "exec",
+        "-i",
+        db,
+        "curl",
+        "--noproxy",
+        "*",
+        "--silent",
+        "--show-error",
+        "--max-time",
+        "5",
+        "--include",
+        "--request",
+        "POST",
+        "--data",
+        "{}",
+        "--header",
+        "@-",
+        "--write-out",
+        delimiter,
+        ...endpoints.map((name) => `http://${edge}:8081/${name}`),
+      ],
+      {
+        input: `Authorization: Bearer ${process.env.SUPABASE_LOCAL_ANON_KEY}\nOrigin: ${origin}\nContent-Type: application/json\n`,
+        encoding: "utf8",
+        windowsHide: true,
+      },
+    );
+    const responses = result.split(delimiter);
+    expect(responses.pop()).toBe("");
+    expect(responses).toHaveLength(endpoints.length);
+    for (const [index, raw] of responses.entries()) {
+      const [headers, body] = raw.split(/\r?\n\r?\n/);
+      expect(headers, endpoints[index]).toMatch(/^HTTP\/\S+ 403\b/);
+      expect(headers, endpoints[index]).not.toMatch(/^access-control-allow-origin:/im);
+      expect(JSON.parse(body), endpoints[index]).toEqual({ code: "origin_not_allowed" });
+    }
+  }, 30_000);
 
   it("allows only assigned Operators to catalog and reserve media", async () => {
     const catalog = await assigned.rpc("get_operator_media_catalog", {
