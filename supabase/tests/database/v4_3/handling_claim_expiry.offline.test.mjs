@@ -107,6 +107,8 @@ test("replaying an existing claim returns its original token without extending i
 test("Postgres scenarios cover real pending messages, delayed acceptance, timeout and rejection", () => {
   for (const label of [
     "explicit missing expiry",
+    "explicit missing expiry has no claim side effects",
+    "explicit missing pending has no claim side effects",
     "explicit elapsed NEW",
     "explicit boundary NEW",
     "eligible claim with foreign legacy lock",
@@ -125,5 +127,8 @@ test("Postgres scenarios cover real pending messages, delayed acceptance, timeou
   assert.match(fixture, /public\.operator_heartbeat\(\)/);
   const count = [...fixture.matchAll(/^SELECT (?:is|ok|lives_ok|throws_ok|throws_like)\(/gm)]
     .length;
+  assert.match(fixture, /^BEGIN;/);
+  assert.match(fixture, /SELECT \* FROM finish\(\);\s+ROLLBACK;\s*$/);
+  assert.ok(count >= 43, "retain the covered PostgreSQL scenarios");
   assert.equal(count, Number(fixture.match(/^SELECT plan\((\d+)\);/m)[1]));
 });
