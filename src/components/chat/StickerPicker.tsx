@@ -46,6 +46,8 @@ function describeSendError(errorCode: string) {
   if (errorCode.includes("conversation_locked_by_other_operator"))
     return "השיחה נעולה כרגע לעובד אחר.";
   if (errorCode.includes("sticker_not_available")) return "הסטיקר אינו זמין יותר.";
+  if (errorCode.includes("sticker_price_changed"))
+    return "המחיר השתנה. יש לבחור שוב ולאשר את המחיר העדכני.";
   if (errorCode.includes("insufficient_credits")) return "אין לך מספיק קרדיטים לסטיקר הזה.";
   if (errorCode.includes("paid_sticker_requires_operator_context")) {
     return "סטיקר בתשלום זמין רק לאחר שעובד הצטרף לשיחה";
@@ -192,10 +194,10 @@ export function StickerPicker({
     const ticket = createOperatorSendTicket(
       requestScopeRef.current,
       ++requestSequenceRef.current,
-      role === "operator" ? (expectedCycleId ?? null) : null,
+      role === "client" ? null : (expectedCycleId ?? null),
     );
     activeRequestRef.current = ticket.requestId;
-    const { result, errorCode } = await sender.send(sticker.sticker_id);
+    const { result, errorCode } = await sender.send(sticker.sticker_id, sticker.price_credits);
     if (role === "operator" && readOnlyRef.current) return;
     if (
       activeRequestRef.current !== ticket.requestId ||
@@ -206,7 +208,12 @@ export function StickerPicker({
     activeRequestRef.current = null;
     if (errorCode) {
       toast.error(describeSendError(errorCode));
-      if (errorCode.includes("sticker_not_available")) void catalog.refresh();
+      if (
+        errorCode.includes("sticker_not_available") ||
+        errorCode.includes("sticker_price_changed")
+      ) {
+        void catalog.refresh();
+      }
       return;
     }
     const accepted = result ? onSent(result, conversationId, ticket) : false;

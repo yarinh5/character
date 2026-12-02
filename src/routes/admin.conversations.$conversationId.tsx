@@ -35,6 +35,7 @@ import {
   isNearScrollBottom,
   mergeMessagesById,
   MESSAGE_PAGE_SIZE,
+  type MessageCursor,
   sortMessagesAsc,
 } from "@/lib/messagePagination";
 
@@ -75,6 +76,16 @@ type AdminMessage = {
   message_attachments?: MessageAttachmentData[];
   message_stickers?: MessageStickerData | null;
 };
+
+const adminMessageColumns =
+  "id, content, sender_type, sender_id, operator_id, created_at, is_read, operators(full_name, user_id), message_attachments(id, message_id, kind, position, caption, metadata, created_at), message_stickers(id, message_id, sticker_id, sticker_name_snapshot, collection_name_snapshot, created_at)";
+
+function conversationMessages(conversationId: string) {
+  return supabase
+    .from("messages")
+    .select(adminMessageColumns)
+    .eq("conversation_id", conversationId);
+}
 
 type MessageAttachmentData = ChatMessageAttachment;
 type MessageStickerData = ChatMessageSticker;
@@ -178,6 +189,16 @@ function ConversationDeletionRequest({ conversationId }: { conversationId: strin
 
 function ConvView() {
   const { conversationId } = Route.useParams();
+  const { user } = useAuth();
+  return (
+    <AdminConversation
+      key={JSON.stringify([conversationId, user?.id])}
+      conversationId={conversationId}
+    />
+  );
+}
+
+function AdminConversation({ conversationId }: { conversationId: string }) {
   const qc = useQueryClient();
   const navigate = useNavigate();
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -188,6 +209,7 @@ function ConvView() {
   const [savingNote, setSavingNote] = useState(false);
   const [savingCustomerInfo, setSavingCustomerInfo] = useState(false);
   const [sendingMessage, setSendingMessage] = useState(false);
+  const pendingText = useRef<{ content: string; cycle: string; key: string } | null>(null);
   const [reassignReason, setReassignReason] = useState("");
   const [mediaPickerOpen, setMediaPickerOpen] = useState(false);
   const mediaPickerOpener = useRef<HTMLButtonElement>(null);
@@ -237,36 +259,6 @@ function ConvView() {
     };
   };
 
-  const loadLatestMessages = async (requestVersion: number) => {
-    const { data: msgs, error } = await supabase
-      .from("messages")
-      .select(
-        "id, content, sender_type, sender_id, operator_id, created_at, is_read, operators(full_name, user_id), message_attachments(id, message_id, kind, position, caption, metadata, created_at), message_stickers(id, message_id, sticker_id, sticker_name_snapshot, collection_name_snapshot, created_at)",
-      )
-      .eq("conversation_id", conversationId)
-      .order("created_at", { ascending: false })
-      .order("id", { ascending: false })
-      .limit(MESSAGE_PAGE_SIZE);
-    if (error) throw error;
-
-    const latestMessages = sortMessagesAsc((msgs ?? []) as AdminMessage[]);
-    const operatorUserIds = [
-      ...new Set(latestMessages.map((message) => message.operators?.user_id).filter(Boolean)),
-    ] as string[];
-    const { data: adminRoles } = operatorUserIds.length
-      ? await supabase
-          .from("user_roles")
-          .select("user_id")
-          .in("user_id", operatorUserIds)
-          .eq("role", "admin")
-      : { data: [] as { user_id: string }[] };
-
-    if (requestVersion !== messageRequestVersionRef.current) return;
-    setMessages(latestMessages);
-    setHasOlderMessages(latestMessages.length === MESSAGE_PAGE_SIZE);
-    setAdminOperatorUserIds((adminRoles ?? []).map((role) => role.user_id));
-  };
-
   const loadOlderMessages = async () => {
     if (loadingOlderRef.current || !hasOlderMessages) return;
     const container = scrollRef.current;
@@ -278,12 +270,7 @@ function ConvView() {
     setLoadingOlderMessages(true);
     const previousHeight = container.scrollHeight;
     const previousTop = container.scrollTop;
-    const { data, error } = await supabase
-      .from("messages")
-      .select(
-        "id, content, sender_type, sender_id, operator_id, created_at, is_read, operators(full_name, user_id), message_attachments(id, message_id, kind, position, caption, metadata, created_at), message_stickers(id, message_id, sticker_id, sticker_name_snapshot, collection_name_snapshot, created_at)",
-      )
-      .eq("conversation_id", conversationId)
+    const { data, error } = await conversationMessages(conversationId)
       .or(
         `created_at.lt.${before.created_at},and(created_at.eq.${before.created_at},id.lt.${before.id})`,
       )
@@ -318,7 +305,7 @@ function ConvView() {
       const { data: conv, error } = await supabase
         .from("conversations")
         .select(
-          "id, status, client_id, character_id, assigned_operator_id, characters(id, name, avatar_url), operators(id, full_name)",
+          "id, status, client_id, character_id, assigned_operator_id, inactivity_expires_at, late_claim_expires_at, characters(id, name, avatar_url), operators(id, full_name)",
         )
         .eq("id", conversationId)
         .single();
@@ -386,8 +373,17 @@ function ConvView() {
       const settingsMap = new Map((settings ?? []).map((setting) => [setting.key, setting.value]));
       const mode = settingsMap.get("concurrency_mode");
       const timeout = settingsMap.get("lock_timeout_minutes");
+      const responsibility =
+        currentOperator?.is_active && conv.assigned_operator_id === currentOperator.id
+          ? await supabase.rpc("get_operator_conversation_responsibility", {
+              _conversation_id: conversationId,
+            })
+          : null;
+      const ownedCycleId =
+        responsibility?.data?.[0]?.state === "mine" ? responsibility.data[0].cycle_id : null;
       return {
         conv,
+        ownedCycleId,
         client,
         cprof,
         notes: notes ?? [],
@@ -412,26 +408,6 @@ function ConvView() {
   });
 
   useEffect(() => {
-    const requestVersion = ++messageRequestVersionRef.current;
-    initialScrollDoneRef.current = false;
-    shouldStickToBottomRef.current = true;
-    loadingOlderRef.current = false;
-    setMessages([]);
-    setAdminOperatorUserIds([]);
-    setHasOlderMessages(false);
-    setLoadingOlderMessages(false);
-    loadLatestMessages(requestVersion).catch((error) => {
-      if (requestVersion === messageRequestVersionRef.current)
-        toast.error("טעינת הודעות נכשלה: " + error.message);
-    });
-    return () => {
-      if (messageRequestVersionRef.current === requestVersion) {
-        messageRequestVersionRef.current += 1;
-      }
-    };
-  }, [conversationId]);
-
-  useEffect(() => {
     if (!user?.id) return;
     supabase.rpc("mark_conversation_read", {
       _conversation_id: conversationId,
@@ -440,6 +416,85 @@ function ConvView() {
   }, [conversationId, user?.id]);
 
   useEffect(() => {
+    const requestVersion = ++messageRequestVersionRef.current;
+    let disposed = false;
+    let initialized = false;
+    let syncing = false;
+    let requested = false;
+    let checkpoint: MessageCursor | null = null;
+
+    const mergePage = (page: AdminMessage[]) => {
+      setMessages((current) => mergeMessagesById(page, current));
+      const userIds = [...new Set(page.flatMap((message) => message.operators?.user_id ?? []))];
+      if (userIds.length) {
+        void supabase
+          .from("user_roles")
+          .select("user_id")
+          .in("user_id", userIds)
+          .eq("role", "admin")
+          .then(({ data: roles }) => {
+            if (!disposed)
+              setAdminOperatorUserIds((current) => [
+                ...new Set([...current, ...(roles ?? []).map((role) => role.user_id)]),
+              ]);
+          });
+      }
+    };
+
+    // Only pages read from Postgres advance this cursor. An insert delivered during
+    // a disconnect/rejoin cannot skip the undelivered rows before it.
+    const synchronize = async () => {
+      requested = true;
+      if (syncing) return;
+      syncing = true;
+      try {
+        while (requested && !disposed) {
+          requested = false;
+          if (!initialized) {
+            const { data, error } = await conversationMessages(conversationId)
+              .order("created_at", { ascending: false })
+              .order("id", { ascending: false })
+              .limit(MESSAGE_PAGE_SIZE);
+            if (disposed) return;
+            if (error) throw error;
+            const page = (data ?? []) as AdminMessage[];
+            mergePage(page);
+            checkpoint = page[0] ?? null;
+            setHasOlderMessages(page.length === MESSAGE_PAGE_SIZE);
+            initialized = true;
+          } else {
+            let more = true;
+            while (more && !disposed) {
+              let query = conversationMessages(conversationId);
+              if (checkpoint) {
+                query = query.or(
+                  `created_at.gt.${checkpoint.created_at},and(created_at.eq.${checkpoint.created_at},id.gt.${checkpoint.id})`,
+                );
+              }
+              const { data, error } = await query
+                .order("created_at", { ascending: true })
+                .order("id", { ascending: true })
+                .limit(MESSAGE_PAGE_SIZE);
+              if (disposed) return;
+              if (error) throw error;
+              const page = (data ?? []) as AdminMessage[];
+              if (page.length) {
+                mergePage(page);
+                checkpoint = page[page.length - 1];
+              }
+              more = page.length === MESSAGE_PAGE_SIZE;
+            }
+          }
+        }
+      } catch {
+        if (!disposed) toast.error("טעינת הודעות נכשלה");
+      } finally {
+        syncing = false;
+        if (requested && !disposed) void synchronize();
+      }
+    };
+    void synchronize();
+
     const ch = supabase
       .channel(`admin-conv-${conversationId}`)
       .on(
@@ -451,7 +506,7 @@ function ConvView() {
           filter: `conversation_id=eq.${conversationId}`,
         },
         (payload) => {
-          const requestVersion = messageRequestVersionRef.current;
+          if (disposed || payload.eventType === "DELETE") return;
           const nextMessage = payload.new as AdminMessage;
           shouldStickToBottomRef.current = isNearScrollBottom(scrollRef.current);
           if (payload.eventType === "UPDATE") {
@@ -514,6 +569,19 @@ function ConvView() {
           }
         },
       )
+      .subscribe((status) => {
+        if (!disposed && status === "SUBSCRIBED") void synchronize();
+      });
+    return () => {
+      disposed = true;
+      messageRequestVersionRef.current += 1;
+      void supabase.removeChannel(ch);
+    };
+  }, [conversationId]);
+
+  useEffect(() => {
+    const ch = supabase
+      .channel(`admin-conv-details-${conversationId}`)
       .on(
         "postgres_changes",
         { event: "*", schema: "public", table: "conversations", filter: `id=eq.${conversationId}` },
@@ -573,7 +641,7 @@ function ConvView() {
       toast.error("יש להזין סיבה להעברת הטיפול.");
       return;
     }
-    const { error } = await supabase.rpc("admin_reassign_conversation", {
+    const { data: receipt, error } = await supabase.rpc("admin_reassign_conversation", {
       _conversation_id: conversationId,
       _operator_id: opId,
       _reason: reason,
@@ -582,6 +650,28 @@ function ConvView() {
       toast.error("עדכון שיוך legacy נכשל: " + error.message);
       return;
     }
+    const transfer = receipt as {
+      conversation_id?: string;
+      cycle_id?: string;
+      operator_id?: string;
+    } | null;
+    if (
+      transfer?.conversation_id !== conversationId ||
+      transfer.operator_id !== opId ||
+      !transfer.cycle_id
+    ) {
+      toast.error("לא התקבל אישור להעברת הטיפול");
+      return;
+    }
+    qc.setQueryData<typeof data>(
+      ["admin-conv", conversationId, user?.id],
+      (current) =>
+        current && {
+          ...current,
+          conv: { ...current.conv, assigned_operator_id: opId },
+          ownedCycleId: opId === current.currentOperator?.id ? transfer.cycle_id! : null,
+        },
+    );
     setReassignReason("");
     toast.success("הטיפול הועבר ותועד");
     qc.invalidateQueries({ queryKey: ["admin-conv", conversationId] });
@@ -602,42 +692,55 @@ function ConvView() {
 
   const sendMessage = async () => {
     const content = messageInput.trim();
-    if (!content || sendingMessage || !data?.currentOperator?.id) return;
+    if (!content || sendingMessage || !data?.ownedCycleId) return;
     if (content.length > 2000) {
       toast.error("ההודעה ארוכה מדי");
       return;
     }
 
-    setSendingMessage(true);
-    const { data: result, error } = await supabase.rpc("send_operator_message", {
-      _conversation_id: conversationId,
-      _content: content,
-    });
-    setSendingMessage(false);
-
-    if (error) {
-      if (error.message.includes("operator_record_required")) {
-        toast.error("כדי לענות צריך רשומת עובד פעילה לאדמין הזה");
-        return;
-      }
-      if (error.message.includes("operator_not_assigned_to_character")) {
-        toast.error("האדמין לא משויך לדמות של השיחה");
-        return;
-      }
-      if (error.message.includes("conversation_locked_by_other_operator")) {
-        toast.error("השיחה נעולה כרגע לעובד אחר");
-        return;
-      }
-      if (error.message.includes("conversation_closed")) {
-        toast.error("השיחה סגורה. פתח אותה מחדש כדי לענות");
-        return;
-      }
-      toast.error("שליחת ההודעה נכשלה");
-      return;
+    const cycle = data.ownedCycleId;
+    if (pendingText.current?.content !== content || pendingText.current?.cycle !== cycle) {
+      pendingText.current = { content, cycle, key: crypto.randomUUID() };
     }
+    const version = messageRequestVersionRef.current;
+    setSendingMessage(true);
+    try {
+      const { data: result, error } = await supabase.rpc("send_operator_message", {
+        _conversation_id: conversationId,
+        _content: content,
+        _expected_cycle_id: cycle,
+        _idempotency_key: pendingText.current.key,
+      });
+      if (messageRequestVersionRef.current !== version) return;
 
-    const message = (result as { message?: AdminMessage } | null)?.message;
-    if (message) {
+      if (error) {
+        if (error.message.includes("operator_record_required")) {
+          toast.error("כדי לענות צריך רשומת עובד פעילה לאדמין הזה");
+          return;
+        }
+        if (error.message.includes("operator_not_assigned_to_character")) {
+          toast.error("האדמין לא משויך לדמות של השיחה");
+          return;
+        }
+        if (error.message.includes("conversation_locked_by_other_operator")) {
+          toast.error("השיחה נעולה כרגע לעובד אחר");
+          return;
+        }
+        if (error.message.includes("conversation_closed")) {
+          toast.error("השיחה סגורה. פתח אותה מחדש כדי לענות");
+          return;
+        }
+        void qc.invalidateQueries({ queryKey: ["admin-conv", conversationId] });
+        toast.error("שליחת ההודעה נכשלה");
+        return;
+      }
+
+      const receipt = result as { message?: AdminMessage; cycle_id?: string } | null;
+      if (receipt?.cycle_id !== cycle || !receipt.message?.id) {
+        toast.error("לא התקבל אישור לשליחה. אפשר לנסות שוב עם אותה הודעה.");
+        return;
+      }
+      const message = receipt.message;
       shouldStickToBottomRef.current = true;
       setMessages((prev) =>
         mergeMessagesById(prev, [
@@ -649,8 +752,14 @@ function ConvView() {
           },
         ]),
       );
+      pendingText.current = null;
+      setMessageInput((draft) => (draft.trim() === content ? "" : draft));
+    } catch {
+      if (messageRequestVersionRef.current === version)
+        toast.error("לא התקבל אישור לשליחה. אפשר לנסות שוב עם אותה הודעה.");
+    } finally {
+      if (messageRequestVersionRef.current === version) setSendingMessage(false);
     }
-    setMessageInput("");
   };
 
   const handleStickerSent = (result: StickerSendResult) => {
@@ -710,6 +819,17 @@ function ConvView() {
     qc.invalidateQueries({ queryKey: ["admin-conv", conversationId] });
   };
 
+  const deadline = data?.conv.late_claim_expires_at ?? data?.conv.inactivity_expires_at;
+  const [clock, setClock] = useState(Date.now);
+  useEffect(() => {
+    if (!deadline || !data?.ownedCycleId) return;
+    const timer = window.setTimeout(
+      () => setClock(Date.now()),
+      Math.max(0, Date.parse(deadline) - Date.now() + 1),
+    );
+    return () => window.clearTimeout(timer);
+  }, [deadline, data?.ownedCycleId]);
+
   if (isLoading || !data) {
     return (
       <div className="p-8 max-w-6xl mx-auto">
@@ -727,8 +847,10 @@ function ConvView() {
   const canReply = Boolean(
     data.currentOperator?.id && data.currentOperator.is_active && data.currentOperatorAssigned,
   );
+  const ownedCycleId =
+    data.ownedCycleId && deadline && Date.parse(deadline) > clock ? data.ownedCycleId : null;
   const composerDisabled =
-    sendingMessage || Boolean(lockHeldByOther) || data.conv.status === "closed";
+    sendingMessage || !ownedCycleId || Boolean(lockHeldByOther) || data.conv.status === "closed";
   const replyBlockedMessage = !data.currentOperator?.id
     ? "כדי לענות בשם הדמות, צריך ליצור לאדמין רשומת עובד פעילה ולשייך אותה לדמות הזו."
     : !data.currentOperator.is_active
@@ -876,6 +998,11 @@ function ConvView() {
                   </div>
                 ) : (
                   <div className="space-y-2">
+                    {!ownedCycleId && (
+                      <p className="text-xs text-muted-foreground">
+                        כדי לענות בשם הדמות, יש לקחת את הטיפול עם סיבה.
+                      </p>
+                    )}
                     {lockHeldByOther && (
                       <div className="rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-xs text-warning">
                         השיחה נעולה כרגע ל{activeLock?.operators?.full_name ?? "עובד אחר"}. Lock
@@ -959,8 +1086,7 @@ function ConvView() {
             </CardHeader>
             <CardContent className="space-y-3">
               <div className="rounded-lg border bg-muted/40 p-3 text-xs text-muted-foreground">
-                מקור האמת לשיחות עובדים הוא Shared Inbox לפי שיוך העובדים לדמות. השדה כאן נשמר
-                כ־legacy metadata בלבד.
+                העברת הטיפול מעניקה לנבחר בלעדיות לשליחה בשם הדמות ומתועדת עם הסיבה.
               </div>
               <div>
                 <label className="text-xs text-muted-foreground">סיבת לקיחה או העברת טיפול</label>
@@ -971,6 +1097,17 @@ function ConvView() {
                   placeholder="לדוגמה: העברה לפי החלטת מנהל"
                   maxLength={500}
                 />
+                {canReply && !ownedCycleId && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    className="mb-2"
+                    disabled={reassignReason.trim().length < 3 || data.conv.status === "closed"}
+                    onClick={() => data.currentOperator && void reassign(data.currentOperator.id)}
+                  >
+                    לקיחת טיפול
+                  </Button>
+                )}
                 <Select onValueChange={reassign}>
                   <SelectTrigger>
                     <SelectValue placeholder="בחר עובד לקבלת הטיפול" />
@@ -1157,20 +1294,28 @@ function ConvView() {
           )}
         </div>
       </div>
-      <OperatorMediaPicker
-        actor="admin"
-        conversationId={conversationId}
-        open={mediaPickerOpen}
-        onOpenChange={setMediaPickerOpen}
-        returnFocusRef={mediaPickerOpener}
-      />
-      <StickerPicker
-        conversationId={conversationId}
-        open={stickerPickerOpen}
-        onOpenChange={setStickerPickerOpen}
-        role="admin"
-        onSent={handleStickerSent}
-      />
+      {ownedCycleId && (
+        <>
+          <OperatorMediaPicker
+            key={`media-${ownedCycleId}`}
+            expectedCycleId={ownedCycleId}
+            actor="admin"
+            conversationId={conversationId}
+            open={mediaPickerOpen}
+            onOpenChange={setMediaPickerOpen}
+            returnFocusRef={mediaPickerOpener}
+          />
+          <StickerPicker
+            key={`sticker-${ownedCycleId}`}
+            expectedCycleId={ownedCycleId}
+            conversationId={conversationId}
+            open={stickerPickerOpen}
+            onOpenChange={setStickerPickerOpen}
+            role="admin"
+            onSent={handleStickerSent}
+          />
+        </>
+      )}
     </div>
   );
 }

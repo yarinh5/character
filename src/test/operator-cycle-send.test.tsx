@@ -21,6 +21,7 @@ import { toast } from "sonner";
 import { fixtureEventRowBelongsToOwnership } from "../../supabase/tests/http/v4_3_http_fixtures";
 
 const rpcMock = vi.hoisted(() => vi.fn());
+const stickerOffer = vi.hoisted(() => ({ price: 0, refresh: vi.fn() }));
 
 vi.mock("@/integrations/supabase/client", () => ({
   supabase: { rpc: rpcMock },
@@ -38,10 +39,10 @@ vi.mock("@/hooks/useConversationStickers", () => ({
         sticker_id: "00000000-0000-4000-8000-000000000301",
         name: "בדיקה",
         collection_name: "אוסף",
-        price_credits: 0,
+        price_credits: stickerOffer.price,
       },
     ],
-    refresh: vi.fn(),
+    refresh: stickerOffer.refresh,
   }),
 }));
 vi.mock("@/hooks/useMediaViewUrl", () => ({
@@ -784,38 +785,41 @@ describe("picker completion isolation", () => {
     expect(screen.getByRole("dialog")).toBeInTheDocument();
   });
 
-  it("passes a current sticker generation and expected cycle without changing client/admin APIs", async () => {
-    rpcMock.mockResolvedValue({ data: { cycle_id: cycleA }, error: null });
-    const onOpenChange = vi.fn();
-    const onSent = vi.fn(
-      (_result: unknown, _conversationId: string, _ticket?: OperatorSendTicket) => true,
-    );
-    render(
-      <StickerPicker
-        conversationId={conversationA}
-        open
-        onOpenChange={onOpenChange}
-        role="operator"
-        expectedCycleId={cycleB}
-        operatorSendGeneration={7}
-        onSent={onSent}
-      />,
-    );
+  it.each(["operator", "admin"] as const)(
+    "binds the %s sticker send to its expected cycle",
+    async (role) => {
+      rpcMock.mockResolvedValue({ data: { cycle_id: cycleB }, error: null });
+      const onOpenChange = vi.fn();
+      const onSent = vi.fn(
+        (_result: unknown, _conversationId: string, _ticket?: OperatorSendTicket) => true,
+      );
+      render(
+        <StickerPicker
+          conversationId={conversationA}
+          open
+          onOpenChange={onOpenChange}
+          role={role}
+          expectedCycleId={cycleB}
+          operatorSendGeneration={7}
+          onSent={onSent}
+        />,
+      );
 
-    fireEvent.click(screen.getByRole("button", { name: /שליחת סטיקר אוסף: בדיקה/ }));
+      fireEvent.click(screen.getByRole("button", { name: /שליחת סטיקר אוסף: בדיקה/ }));
 
-    await waitFor(() => expect(onSent).toHaveBeenCalledTimes(1));
-    expect(rpcMock).toHaveBeenCalledWith(
-      "send_operator_sticker_message",
-      expect.objectContaining({ _conversation_id: conversationA, _expected_cycle_id: cycleB }),
-    );
-    expect(onSent.mock.calls[0][2]).toMatchObject({
-      conversationId: conversationA,
-      generation: 7,
-      expectedCycleId: cycleB,
-    });
-    expect(onOpenChange).toHaveBeenCalledWith(false);
-  });
+      await waitFor(() => expect(onSent).toHaveBeenCalledTimes(1));
+      expect(rpcMock).toHaveBeenCalledWith(
+        "send_operator_sticker_message",
+        expect.objectContaining({ _conversation_id: conversationA, _expected_cycle_id: cycleB }),
+      );
+      expect(onSent.mock.calls[0][2]).toMatchObject({
+        conversationId: conversationA,
+        generation: 7,
+        expectedCycleId: cycleB,
+      });
+      expect(onOpenChange).toHaveBeenCalledWith(false);
+    },
+  );
 
   it("does not publish a cycle or close the sticker picker after a failed send", async () => {
     rpcMock.mockResolvedValue({ data: null, error: { message: "send_denied" } });
@@ -886,6 +890,54 @@ describe("picker completion isolation", () => {
       "send_client_sticker_message",
       expect.not.objectContaining({ _expected_cycle_id: expect.anything() }),
     );
+    expect(rpcMock.mock.calls[0][1]._accepted_price_credits).toBe(0);
+  });
+
+  it("refreshes a rejected quote and waits for the Client to confirm the new price", async () => {
+    stickerOffer.price = 90;
+    stickerOffer.refresh.mockClear();
+    try {
+      rpcMock.mockResolvedValueOnce({ data: null, error: { message: "sticker_price_changed" } });
+      const onSent = vi.fn();
+      const picker = (
+        <StickerPicker
+          conversationId={conversationA}
+          open
+          onOpenChange={vi.fn()}
+          role="client"
+          onSent={onSent}
+        />
+      );
+      const view = render(picker);
+      const select = () =>
+        fireEvent.click(screen.getByRole("button", { name: /שליחת סטיקר אוסף: בדיקה/ }));
+      select();
+      expect(screen.getByRole("alertdialog")).toHaveTextContent("90 קרדיטים");
+      expect(rpcMock).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole("button", { name: "שלח" }));
+      await waitFor(() => expect(stickerOffer.refresh).toHaveBeenCalledOnce());
+      expect(rpcMock.mock.calls[0][1]._accepted_price_credits).toBe(90);
+      expect(onSent).not.toHaveBeenCalled();
+      stickerOffer.price = 100;
+      view.rerender(
+        <StickerPicker
+          conversationId={conversationA}
+          open
+          onOpenChange={vi.fn()}
+          role="client"
+          onSent={onSent}
+        />,
+      );
+      select();
+      expect(screen.getByRole("alertdialog")).toHaveTextContent("100 קרדיטים");
+      expect(rpcMock).toHaveBeenCalledTimes(1);
+      rpcMock.mockResolvedValueOnce({ data: { message: { id: "confirmed-gift" } }, error: null });
+      fireEvent.click(screen.getByRole("button", { name: "שלח" }));
+      await waitFor(() => expect(onSent).toHaveBeenCalledOnce());
+      expect(rpcMock.mock.calls[1][1]._accepted_price_credits).toBe(100);
+    } finally {
+      stickerOffer.price = 0;
+    }
   });
 
   it("does not let an old media completion close B or clear B's reservation", async () => {
@@ -1068,7 +1120,7 @@ describe("picker completion isolation", () => {
     expect(screen.getByRole("button", { name: /שלח מדיה/ })).toBeEnabled();
   });
 
-  it("preserves the admin media flow without adding operator cycle arguments", async () => {
+  it("sends Admin media with the documented cycle returned by the transfer", async () => {
     rpcMock.mockImplementation((name: string) => {
       if (name === "get_admin_media_catalog") {
         return Promise.resolve({ data: [mediaAsset], error: null });
@@ -1082,7 +1134,7 @@ describe("picker completion isolation", () => {
           error: null,
         });
       }
-      if (name === "send_admin_media_message") {
+      if (name === "send_operator_media_message") {
         return Promise.resolve({ data: { already_sent: false }, error: null });
       }
       throw new Error(`Unexpected RPC: ${name}`);
@@ -1091,6 +1143,7 @@ describe("picker completion isolation", () => {
     render(
       <OperatorMediaPicker
         actor="admin"
+        expectedCycleId={cycleA}
         conversationId={conversationA}
         open
         onOpenChange={onOpenChange}
@@ -1102,8 +1155,8 @@ describe("picker completion isolation", () => {
 
     await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
     expect(rpcMock).toHaveBeenCalledWith(
-      "send_admin_media_message",
-      expect.not.objectContaining({ _expected_cycle_id: expect.anything() }),
+      "send_operator_media_message",
+      expect.objectContaining({ _expected_cycle_id: cycleA, _view_mode: "permanent" }),
     );
   });
 });

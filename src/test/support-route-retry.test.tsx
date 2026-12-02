@@ -3,7 +3,8 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const io = vi.hoisted(() => ({ rpc: vi.fn(), from: vi.fn(), error: vi.fn() }));
+const io = vi.hoisted(() => ({ rpc: vi.fn(), from: vi.fn(), error: vi.fn(), userId: "client-a" }));
+vi.mock("@/lib/auth", () => ({ useAuth: () => ({ user: { id: io.userId } }) }));
 vi.mock("@/integrations/supabase/client", () => ({ supabase: { from: io.from, rpc: io.rpc } }));
 vi.mock("@/components/admin/AdminLayout", () => ({
   PageHeader: ({ title }: { title: string }) => <h1>{title}</h1>,
@@ -57,6 +58,7 @@ function simulateLostResponse() {
 }
 
 beforeEach(() => {
+  io.userId = "client-a";
   io.rpc.mockReset();
   io.error.mockReset();
   io.from.mockImplementation((table: string) => {
@@ -75,6 +77,36 @@ beforeEach(() => {
 });
 
 describe("support route retry after an ambiguous reply", () => {
+  it("starts a new identity with an empty ticket list and form even if its read fails", async () => {
+    const Page = ClientRoute.options.component!;
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const renderPage = () => (
+      <QueryClientProvider client={client}>
+        <Page />
+      </QueryClientProvider>
+    );
+    const page = render(renderPage());
+    await screen.findByLabelText("הוספת מידע");
+    change("נושא", "Draft for A");
+    let failRead!: (result: { data: null; error: Error }) => void;
+    const pending = new Promise<{ data: null; error: Error }>((resolve) => {
+      failRead = resolve;
+    });
+    io.from.mockImplementation(() => {
+      const query = { select: () => query, eq: () => query, order: () => pending };
+      return query;
+    });
+    io.userId = "client-b";
+    page.rerender(renderPage());
+    expect(screen.getByLabelText("נושא")).toHaveValue("");
+    expect(screen.queryByText(ticket.description)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("הוספת מידע")).not.toBeInTheDocument();
+    failRead({ data: null, error: new Error("read unavailable") });
+    await waitFor(() =>
+      expect(client.getQueryState(["client-support-tickets", "client-b"])?.status).toBe("error"),
+    );
+    expect(screen.queryByText(ticket.description)).not.toBeInTheDocument();
+  });
   it("reuses the creation key and forgets it after confirmed success", async () => {
     mount("client");
     const stored = simulateLostResponse();

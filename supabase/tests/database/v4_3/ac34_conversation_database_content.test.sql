@@ -82,6 +82,31 @@ VALUES ('00000000-0000-4000-8000-000000340106', '00000000-0000-4000-8000-0000003
 INSERT INTO public.customer_info_entries (client_id, conversation_id, operator_id, created_by_user_id, content, metadata)
 VALUES ('00000000-0000-4000-8000-000000340102', '00000000-0000-4000-8000-000000340106', '00000000-0000-4000-8000-000000340104', '00000000-0000-4000-8000-000000340103', 'AC34 private entry', '{"private":"entry"}');
 
+-- Existing objects may appear in both a queued Storage manifest and a later legal hold.
+INSERT INTO storage.objects (bucket_id, name)
+VALUES ('client-media', 'ac34/target/source.webp'), ('client-media', 'ac34/target/preview.webp'),
+  ('client-media', 'ac34/other/preview.webp');
+INSERT INTO public.notifications (user_id, type, title, body, link)
+VALUES ('00000000-0000-4000-8000-000000340103', 'new_message', 'Legacy excerpt', 'Legacy target',
+  '/operator/chat/00000000-0000-4000-8000-000000340106');
+
+SET LOCAL ROLE service_role;
+SET LOCAL "request.jwt.claim.role" = 'service_role';
+SELECT is(public.resolve_message_attachment_media_for_server(
+  '00000000-0000-4000-8000-000000340102', '00000000-0000-4000-8000-000000340303')->>'path',
+  'ac34/target/preview.webp', 'An eligible client can request fresh media before the gate closes');
+SAVEPOINT ac34_media_recovery;
+SELECT public.begin_restore_recovery_for_server('00000000-0000-4000-8000-000000340681',
+  'ac34-media-lock', 'ac34-media-authority', 'ac34-media-snapshot', now(),
+  '00000000-0000-4000-8000-000000340101', repeat('a', 64));
+SELECT bool_and(public.resolve_message_attachment_media_for_server(actor, attachment) IS NULL) AS recovery_denied
+FROM (VALUES ('00000000-0000-4000-8000-000000340102'::UUID, '00000000-0000-4000-8000-000000340303'::UUID),
+  ('00000000-0000-4000-8000-000000340101'::UUID, '00000000-0000-4000-8000-000000340503'::UUID))
+  AS target(actor, attachment) \gset
+ROLLBACK TO SAVEPOINT ac34_media_recovery;
+SELECT ok(:'recovery_denied'::BOOLEAN, 'Recovery blocks fresh owner-upload and staff Gift media resolutions');
+RESET ROLE;
+
 SET LOCAL ROLE authenticated;
 SET LOCAL "request.jwt.claim.role" = 'authenticated';
 SET LOCAL "request.jwt.claim.sub" = '00000000-0000-4000-8000-000000340101';
@@ -118,6 +143,9 @@ SELECT ok(EXISTS (
 UPDATE public.system_settings SET value = 'true'::jsonb WHERE key = 'conversation_deletion_irreversible_enabled';
 SET LOCAL ROLE service_role;
 SET LOCAL "request.jwt.claim.role" = 'service_role';
+SELECT is(public.resolve_message_attachment_media_for_server(
+  '00000000-0000-4000-8000-000000340102', '00000000-0000-4000-8000-000000340303'),
+  NULL::JSONB, 'A blocked conversation denies fresh attachment resolution immediately');
 SELECT set_config('ac34.claim', (SELECT claim_token::text FROM public.claim_conversation_deletion_step_for_server(current_setting('ac34.request')::uuid) WHERE step_name = 'database_content'), true);
 SELECT ok(current_setting('ac34.claim', true) IS NOT NULL, 'Service obtains a fenced database_content claim');
 SELECT throws_like($$SELECT public.execute_conversation_deletion_database_step_for_server(current_setting('ac34.request')::uuid, '00000000-0000-4000-8000-000000340699')$$, 'conversation_deletion_step_claim_stale', 'Wrong token cannot execute');
@@ -128,13 +156,60 @@ SELECT is((current_setting('ac34.first')::jsonb ->> 'storage_objects_manifested'
 SELECT is((public.execute_conversation_deletion_database_step_for_server(current_setting('ac34.request')::uuid, current_setting('ac34.claim')::uuid)->>'messages_redacted')::integer, 0, 'Repeat execution under the same claim is idempotent');
 SELECT is(public.complete_conversation_deletion_step_for_server(current_setting('ac34.request')::uuid, 'database_content', current_setting('ac34.claim')::uuid, current_setting('ac34.first')::jsonb), 'processing', 'Fenced completion leaves later work pending');
 SELECT throws_like($$SELECT public.execute_conversation_deletion_database_step_for_server(current_setting('ac34.request')::uuid, current_setting('ac34.claim')::uuid)$$, 'conversation_deletion_step_claim_stale', 'Completed claim cannot re-execute');
+RESET ROLE;
+INSERT INTO private.deletion_holds (id, subject_kind, subject_id, record_type, reason, review_at)
+VALUES ('00000000-0000-4000-8000-000000340682', 'conversation', '00000000-0000-4000-8000-000000340106',
+  'personal_content', 'Synthetic media hold', now() + interval '1 day');
+SELECT results_eq(
+  $$ SELECT o.name FROM private.deletion_hold_storage_objects pin JOIN storage.objects o ON o.id = pin.object_id
+     WHERE pin.hold_id = '00000000-0000-4000-8000-000000340682' ORDER BY o.name $$,
+  $$ VALUES ('ac34/target/preview.webp'::TEXT), ('ac34/target/source.webp'::TEXT) $$,
+  'The active hold pins both target objects at the provider metadata boundary');
+SELECT ok(EXISTS (
+  SELECT 1 FROM pg_constraint WHERE conrelid = 'private.deletion_hold_storage_objects'::regclass
+    AND confrelid = 'storage.objects'::regclass AND contype = 'f' AND confdeltype = 'r'
+    AND convalidated AND NOT condeferrable
+), 'Storage cannot commit a metadata removal before checking active hold references');
+SET LOCAL ROLE service_role;
+SELECT is_empty($$SELECT * FROM public.claim_conversation_deletion_step_for_server(current_setting('ac34.request')::uuid)$$,
+  'A hold registered after the database step prevents a Storage claim');
+SELECT is_empty($$SELECT * FROM public.claim_conversation_deletion_step_for_server(current_setting('ac34.request')::uuid)$$,
+  'Worker retries remain blocked for the lifetime of that hold');
+RESET ROLE;
+SELECT is((SELECT attempt_count FROM private.conversation_deletion_steps
+  WHERE request_id = current_setting('ac34.request')::uuid AND step_name = 'storage'), 0,
+  'Hold-only retries do not consume a Storage attempt');
+UPDATE private.deletion_holds SET released_at = clock_timestamp() WHERE id = '00000000-0000-4000-8000-000000340682';
+SET LOCAL ROLE service_role;
 SELECT set_config('ac34.storage_claim', (SELECT claim_token::text FROM public.claim_conversation_deletion_step_for_server(current_setting('ac34.request')::uuid) WHERE step_name = 'storage'), true);
 SELECT ok(current_setting('ac34.storage_claim', true) IS NOT NULL, 'Storage can be claimed only after database_content completes');
 SELECT results_eq(
   $$SELECT bucket_id, object_path FROM public.list_deletion_storage_objects_for_server('conversation', current_setting('ac34.request')::uuid, current_setting('ac34.storage_claim')::uuid)$$,
   $$VALUES ('client-media'::text, 'ac34/target/preview.webp'::text), ('client-media'::text, 'ac34/target/source.webp'::text)$$,
   'Fenced Storage list exposes only target upload paths');
+SELECT lives_ok($$ SELECT public.authorize_deletion_storage_object_for_server('conversation',
+  current_setting('ac34.request')::uuid, current_setting('ac34.storage_claim')::uuid,
+  'client-media', 'ac34/target/preview.webp') $$, 'A released hold allows a current manifested object');
 RESET ROLE;
+INSERT INTO private.deletion_holds (subject_kind, subject_id, record_type, reason, review_at)
+VALUES ('conversation', '00000000-0000-4000-8000-000000340106', '*', 'Synthetic subsequent hold', now() + interval '1 day');
+SET LOCAL ROLE service_role;
+SELECT throws_ok($$ SELECT public.authorize_deletion_storage_object_for_server('conversation',
+  current_setting('ac34.request')::uuid, current_setting('ac34.storage_claim')::uuid,
+  'client-media', 'ac34/target/preview.webp') $$, 'P0001', 'deletion_subject_held',
+  'A second hold revokes per-object dispatch from an already listed manifest');
+RESET ROLE;
+SELECT is((SELECT count(*) FROM storage.objects WHERE bucket_id = 'client-media' AND name LIKE 'ac34/target/%'), 2::bigint,
+  'Both held Storage objects remain present after the retries');
+
+SELECT is((SELECT last_message_preview FROM public.conversations WHERE id = '00000000-0000-4000-8000-000000340106'),
+  NULL::TEXT, 'Conversation deletion clears the conversation preview');
+SELECT is((SELECT count(*) FROM public.notifications WHERE type = 'new_message' AND body IS NOT NULL
+  AND (conversation_id = '00000000-0000-4000-8000-000000340106'
+    OR link = '/operator/chat/00000000-0000-4000-8000-000000340106')), 0::bigint,
+  'Excerpt removal covers multiple recipients and link-only legacy notifications');
+SELECT is((SELECT last_message_preview FROM public.conversations WHERE id = '00000000-0000-4000-8000-000000340107'),
+  'AC34 unrelated text', 'Another conversation keeps its preview');
 
 SELECT ok((SELECT bool_and(content = '[deleted]' AND (sender_type <> 'client' OR sender_id IS NULL)) FROM public.messages WHERE conversation_id = '00000000-0000-4000-8000-000000340106'), 'Target text, media, sticker and paid-open message bodies are redacted');
 SELECT is((SELECT content FROM public.messages WHERE id = '00000000-0000-4000-8000-000000340205'), 'AC34 unrelated text', 'Other conversation remains untouched');

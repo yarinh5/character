@@ -1,6 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { FormEvent, useMemo, useRef, useState } from "react";
+import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { LifeBuoy, RefreshCw } from "lucide-react";
 import { toast } from "sonner";
 
@@ -10,6 +10,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { supabase } from "@/integrations/supabase/client";
+import { useAuth } from "@/lib/auth";
 import { formatSupportTarget, getSupportFirstResponseState } from "@/lib/supportSla";
 import {
   createSupportTicketWithDependencies,
@@ -34,20 +35,33 @@ const responseStateLabels: Record<string, string> = {
 };
 
 function ClientSupportPage() {
+  const { user } = useAuth();
+  return user ? <ClientTickets key={user.id} userId={user.id} /> : null;
+}
+
+function ClientTickets({ userId }: { userId: string }) {
   const qc = useQueryClient();
+  const active = useRef(true);
+  useEffect(() => {
+    active.current = true;
+    return () => {
+      active.current = false;
+    };
+  }, []);
   const pendingSubmissions = useRef(new Map<string, string>());
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [form, setForm] = useState({ subject: "", category: "technical", description: "" });
   const [message, setMessage] = useState("");
 
   const tickets = useQuery({
-    queryKey: ["client-support-tickets"],
+    queryKey: ["client-support-tickets", userId],
     queryFn: async () => {
       const { data, error } = await supabase
         .from("support_tickets")
         .select(
           "id,subject,category,description,status,created_at,updated_at,version,first_response_target_at,first_response_timezone,first_human_response_at,first_response_within_target",
         )
+        .eq("client_id", userId)
         .order("created_at", { ascending: false });
       if (error) throw error;
       return data ?? [];
@@ -55,7 +69,7 @@ function ClientSupportPage() {
   });
   const activeId = selectedId ?? tickets.data?.[0]?.id ?? null;
   const messages = useQuery({
-    queryKey: ["client-support-messages", activeId],
+    queryKey: ["client-support-messages", userId, activeId],
     enabled: !!activeId,
     queryFn: async () => {
       const { data, error } = await supabase
@@ -97,12 +111,15 @@ function ClientSupportPage() {
           ),
       ),
     onSuccess: async (saved) => {
+      if (!active.current) return;
       setForm({ subject: "", category: "technical", description: "" });
       setSelectedId(saved.id);
-      await qc.invalidateQueries({ queryKey: ["client-support-tickets"] });
-      toast.success(`הפנייה נשמרה: ${saved.id}`);
+      await qc.invalidateQueries({ queryKey: ["client-support-tickets", userId] });
+      if (active.current) toast.success(`הפנייה נשמרה: ${saved.id}`);
     },
-    onError: () => toast.error("לא ניתן לאשר שהפנייה נשמרה. אפשר לשלוח שוב את אותה הטיוטה."),
+    onError: () => {
+      if (active.current) toast.error("לא ניתן לאשר שהפנייה נשמרה. אפשר לשלוח שוב את אותה הטיוטה.");
+    },
   });
 
   const addMessage = useMutation({
@@ -126,14 +143,17 @@ function ClientSupportPage() {
       );
     },
     onSuccess: async () => {
+      if (!active.current) return;
       setMessage("");
       await Promise.all([
-        qc.invalidateQueries({ queryKey: ["client-support-messages", activeId] }),
-        qc.invalidateQueries({ queryKey: ["client-support-tickets"] }),
+        qc.invalidateQueries({ queryKey: ["client-support-messages", userId, activeId] }),
+        qc.invalidateQueries({ queryKey: ["client-support-tickets", userId] }),
       ]);
-      toast.success("המידע נוסף לפנייה");
+      if (active.current) toast.success("המידע נוסף לפנייה");
     },
-    onError: () => toast.error("לא ניתן לאשר שהמידע נשמר. אפשר לשלוח שוב את אותה הטיוטה."),
+    onError: () => {
+      if (active.current) toast.error("לא ניתן לאשר שהמידע נשמר. אפשר לשלוח שוב את אותה הטיוטה.");
+    },
   });
 
   const submitTicket = (event: FormEvent) => {

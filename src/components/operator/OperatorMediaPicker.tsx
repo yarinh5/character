@@ -571,15 +571,17 @@ export function OperatorMediaPicker({
     const ticket = createOperatorSendTicket(
       requestScopeRef.current,
       ++sendRequestSequenceRef.current,
-      actor === "operator" ? (expectedCycleId ?? null) : null,
+      expectedCycleId ?? null,
     );
     activeSendRequestRef.current = ticket.requestId;
     setSending(true);
     const { data, error } =
       actor === "admin"
-        ? await supabase.rpc("send_admin_media_message", {
+        ? await supabase.rpc("send_operator_media_message", {
             _reservation_id: reservation.reservationId,
-            _caption: caption.trim() || undefined,
+            _caption: caption.trim(),
+            _view_mode: "permanent",
+            _expected_cycle_id: expectedCycleId ?? null,
           })
         : reservation.accessMode === "locked"
           ? await supabase.rpc(

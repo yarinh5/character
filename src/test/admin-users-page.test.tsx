@@ -33,7 +33,7 @@ vi.mock("@/lib/admin-users.functions", () => ({
   adminSoftDeleteUser: vi.fn(),
 }));
 vi.mock("@/lib/impersonation.functions", () => ({
-  adminImpersonate: vi.fn(),
+  adminOpenSupportView: vi.fn(),
   adminSendPasswordReset: io.sendReset,
 }));
 vi.mock("sonner", () => ({ toast: { success: io.success, error: io.error } }));
@@ -107,13 +107,15 @@ describe("admin users directory", () => {
     mount();
     expect(await screen.findByText("Admin Target")).toBeInTheDocument();
     expect(
-      screen.queryByRole("button", { name: "התחזות אל Admin Target" }),
+      screen.queryByRole("button", { name: "תצוגת תמיכה עבור Admin Target" }),
     ).not.toBeInTheDocument();
     expect(
       screen.queryByRole("button", { name: "חסימה עבור Admin Target" }),
     ).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "מחיקת Admin Target" })).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "התחזות אל Operator Target" })).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "תצוגת תמיכה עבור Operator Target" }),
+    ).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "חסימה עבור Operator Target" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "מחיקת Operator Target" })).toBeInTheDocument();
   });

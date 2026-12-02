@@ -5,7 +5,7 @@ import type { AppRole } from "@/lib/auth";
 type PresenceRole = Extract<AppRole, "client" | "operator" | "admin">;
 export type ConversationPresenceUser = {
   userId: string;
-  role: PresenceRole;
+  role: PresenceRole | "character";
   displayName: string;
   onlineAt: string;
 };
@@ -75,7 +75,7 @@ export function useConversationPresence({
       .filter((entry) => entry.user_id !== userId)
       .map((entry) => ({
         userId: entry.user_id,
-        role: entry.role as PresenceRole,
+        role: entry.role as ConversationPresenceUser["role"],
         displayName: entry.display_name,
         onlineAt: entry.online_at,
       }));
@@ -111,7 +111,7 @@ export function useConversationPresence({
         {
           event: "*",
           schema: "public",
-          table: "conversation_presence_states",
+          table: "conversation_presence_updates",
           filter: `conversation_id=eq.${conversationId}`,
         },
         () => void refresh(),

@@ -29,13 +29,13 @@ async function getActiveTarget(userId: string) {
   return { ...data, email };
 }
 
-export const adminImpersonate = createServerFn({ method: "POST" })
+export const adminOpenSupportView = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((d) => z.object({ user_id: z.string().uuid() }).parse(d))
   .handler(async ({ data, context }) => {
     await ensureAdmin(context.userId);
     if (data.user_id === context.userId) {
-      throw new Error("לא ניתן להתחזות לעצמך");
+      throw new Error("תצוגת התמיכה מיועדת לחשבון אחר");
     }
     const target = await getActiveTarget(data.user_id);
     const { data: targetAdminRole, error: roleError } = await supabaseAdmin
@@ -45,24 +45,27 @@ export const adminImpersonate = createServerFn({ method: "POST" })
       .eq("role", "admin")
       .maybeSingle();
     if (roleError) throw new Error(roleError.message);
-    if (targetAdminRole) throw new Error("admin_impersonation_forbidden");
+    if (targetAdminRole) throw new Error("admin_support_target_forbidden");
 
-    const { data: link, error } = await supabaseAdmin.auth.admin.generateLink({
-      type: "magiclink",
-      email: target.email,
-    });
-    if (error || !link?.properties?.action_link) {
-      throw new Error(error?.message ?? "יצירת קישור נכשלה");
-    }
-
-    await logAudit(context.userId, "user.impersonated", "user", data.user_id, {
-      email: target.email,
-    });
-
+    const { data: operator, error: operatorError } = await supabaseAdmin
+      .from("operators")
+      .select("id")
+      .eq("user_id", data.user_id)
+      .is("deleted_at", null)
+      .maybeSingle();
+    if (operatorError) throw new Error(operatorError.message);
+    const { data: conversations, error } = await context.supabase
+      .from("conversations")
+      .select("id, status, characters(name)")
+      .eq(operator ? "assigned_operator_id" : "client_id", operator?.id ?? data.user_id)
+      .order("last_message_at", { ascending: false, nullsFirst: false })
+      .limit(10);
+    if (error) throw new Error(error.message);
+    await logAudit(context.userId, "user.support_viewed", "user", data.user_id, {}, true);
     return {
-      action_link: link.properties.action_link,
       email: target.email,
       display_name: target.display_name,
+      conversations: conversations ?? [],
     };
   });
 

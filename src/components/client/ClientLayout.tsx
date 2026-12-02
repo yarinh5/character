@@ -1,4 +1,5 @@
 import { ReactNode, useEffect, useState } from "react";
+import { ImpersonationBanner } from "@/components/common/ImpersonationBanner";
 import { Link, useRouterState, useNavigate } from "@tanstack/react-router";
 import {
   Users,
@@ -145,6 +146,7 @@ export function ClientLayout({ children }: { children: ReactNode }) {
 
       {/* Main */}
       <main id="main-content" tabIndex={-1} className="flex-1 min-w-0 pb-20 md:pb-0">
+        <ImpersonationBanner />
         {children}
       </main>
 

@@ -117,7 +117,7 @@ VALUES (
   clock_timestamp()
 );
 
-SELECT plan(30);
+SELECT plan(49);
 
 SELECT is(
   to_regprocedure('private.assert_operator_can_send_conversation_message(uuid,boolean)'),
@@ -387,6 +387,90 @@ SELECT is(
   '{"assigned_operator_id":null,"active_cycle_count":0}'::jsonb,
   'Rejected non-pending release send creates no cycle or ownership'
 );
+
+-- The actual Admin workspace uses an assigned active worker identity even if its
+-- sole current role is Admin. The transfer receipt is the authority for every send.
+DELETE FROM public.user_roles WHERE user_id = '00000000-0000-4000-8000-000000090104' AND role = 'operator';
+UPDATE public.system_settings SET value = 'true'::jsonb WHERE key IN ('stickers_enabled', 'scoring_enabled');
+INSERT INTO public.sticker_collections (id, slug, name, character_id, is_active)
+VALUES ('00000000-0000-4000-8000-000000097201','m208-admin','Admin sticker catalog','00000000-0000-4000-8000-000000092103',true);
+INSERT INTO public.stickers (id, collection_id, slug, name, object_path, width, height, byte_size, is_active, ingest_status, processed_at, price_credits)
+VALUES ('00000000-0000-4000-8000-000000097202','00000000-0000-4000-8000-000000097201','m208-sticker','Admin sticker',
+  'collections/00000000-0000-4000-8000-000000097201/stickers/00000000-0000-4000-8000-000000097202/render.webp',1,1,1,true,'ready',clock_timestamp(),0);
+INSERT INTO public.media_tags (id, character_id, name, is_default)
+VALUES ('00000000-0000-4000-8000-000000097203','00000000-0000-4000-8000-000000092103','M208 media',false);
+INSERT INTO public.character_media_assets
+  (id, character_id, media_tag_id, source_path, preview_path, content_type, status, ingest_status, display_name, preview_generated_at)
+VALUES ('00000000-0000-4000-8000-000000097204','00000000-0000-4000-8000-000000092103','00000000-0000-4000-8000-000000097203',
+  'assets/m208-admin/source.webp','assets/m208-admin/preview.webp','image/webp','available','ready','M208 media',clock_timestamp());
+INSERT INTO public.character_media_asset_characters (media_asset_id, character_id)
+VALUES ('00000000-0000-4000-8000-000000097204','00000000-0000-4000-8000-000000092103');
+INSERT INTO public.character_media_asset_tags (media_asset_id, media_tag_id)
+VALUES ('00000000-0000-4000-8000-000000097204','00000000-0000-4000-8000-000000097203');
+INSERT INTO public.messages (conversation_id,sender_type,sender_id,content)
+VALUES ('00000000-0000-4000-8000-000000093103','client','00000000-0000-4000-8000-000000090101','Admin handling request');
+
+SET LOCAL ROLE authenticated;
+SET LOCAL "request.jwt.claim.sub" = '00000000-0000-4000-8000-000000090103';
+SELECT lives_ok($$SELECT public.block_client_for_operator('00000000-0000-4000-8000-000000090101',
+  'operator local block',NULL,'00000000-0000-4000-8000-000000093103','chat')$$,'New target records a local block');
+SET LOCAL "request.jwt.claim.sub" = '00000000-0000-4000-8000-000000090104';
+SELECT throws_like($$SELECT public.admin_reassign_conversation('00000000-0000-4000-8000-000000093103',
+  '00000000-0000-4000-8000-000000091103','reviewed transfer to blocked worker')$$,'client_blocked_by_operator',
+  'Admin cannot transfer the conversation to a worker who has blocked its client');
+RESET ROLE;
+SELECT ok(EXISTS (SELECT 1 FROM public.conversation_handling_cycles
+  WHERE id = current_setting('v4_3_e1.admin_cycle')::uuid AND ended_at IS NULL)
+  AND NOT EXISTS (SELECT 1 FROM public.audit_logs WHERE metadata->>'reason' = 'reviewed transfer to blocked worker'),
+  'A refused transfer preserves the current authority and its audit');
+SET LOCAL ROLE authenticated;
+SELECT lives_ok($$SELECT set_config('m208.admin_cycle', public.admin_reassign_conversation('00000000-0000-4000-8000-000000093103',
+  '00000000-0000-4000-8000-000000091104','reviewed Admin takeover')->>'cycle_id',true)$$,
+  'Taking responsibility with a reason returns the new Admin cycle');
+SELECT is((SELECT cycle_id FROM public.get_operator_conversation_responsibility('00000000-0000-4000-8000-000000093103')
+  WHERE state = 'mine'), current_setting('m208.admin_cycle')::uuid,'Reload recovers the owned documented cycle');
+SELECT lives_ok($$SELECT public.send_operator_message('00000000-0000-4000-8000-000000093103','Admin text',current_setting('m208.admin_cycle')::uuid,
+  '00000000-0000-4000-8000-000000097211')$$,'Admin sends text on the documented cycle');
+SELECT lives_ok($$SELECT public.send_operator_message('00000000-0000-4000-8000-000000093103','Admin text',current_setting('m208.admin_cycle')::uuid,
+  '00000000-0000-4000-8000-000000097211')$$,'Retry uses the same Admin text receipt');
+SELECT lives_ok($$SELECT set_config('m208.reservation',public.reserve_admin_character_media_asset('00000000-0000-4000-8000-000000093103',
+  '00000000-0000-4000-8000-000000097204')->>'reservation_id',true)$$,'Admin reserves media for the owned cycle');
+SELECT lives_ok($$SELECT public.send_operator_media_message(current_setting('m208.reservation')::uuid,'Admin photo','permanent',
+  current_setting('m208.admin_cycle')::uuid)$$,'Admin sends the reserved media on the documented cycle');
+SELECT lives_ok($$SELECT public.send_operator_sticker_message('00000000-0000-4000-8000-000000093103','00000000-0000-4000-8000-000000097202',
+  '00000000-0000-4000-8000-000000097212',current_setting('m208.admin_cycle')::uuid)$$,'Admin sends a sticker on the documented cycle');
+RESET ROLE;
+SELECT is((SELECT count(*) FROM public.messages m JOIN private.handling_send_authority_evidence e ON e.message_id = m.id
+  WHERE m.conversation_id = '00000000-0000-4000-8000-000000093103' AND m.sender_type = 'operator'
+    AND m.sender_id = '00000000-0000-4000-8000-000000090104' AND e.actor_user_id = m.sender_id
+    AND m.handling_cycle_id = current_setting('m208.admin_cycle')::uuid AND e.handling_cycle_id = m.handling_cycle_id
+    AND m.handling_effect = 'staff_response'),3::bigint,'All three Admin sends keep the actor, character-side message and exact cycle; retry has one outcome');
+SELECT is((SELECT count(*) FROM public.operator_score_events WHERE operator_id = '00000000-0000-4000-8000-000000091104'),
+  0::bigint,'Admin text, media and sticker create no Operator Points events');
+SELECT ok(NOT EXISTS (SELECT 1 FROM public.operator_point_transactions WHERE operator_id = '00000000-0000-4000-8000-000000091104')
+  AND EXISTS (SELECT 1 FROM public.message_attachments a JOIN public.messages m ON m.id = a.message_id WHERE m.content = 'Admin photo')
+  AND EXISTS (SELECT 1 FROM public.message_stickers WHERE sticker_id = '00000000-0000-4000-8000-000000097202'),
+  'Admin sends preserve their attachments and leave the Operator Points ledger untouched');
+SET LOCAL ROLE authenticated;
+SELECT lives_ok($$SELECT set_config('m208.worker_cycle',public.admin_reassign_conversation('00000000-0000-4000-8000-000000093103',
+  '00000000-0000-4000-8000-000000091102','return to worker')->>'cycle_id',true)$$,'Admin returns authority to a worker');
+SELECT throws_like($$SELECT public.send_operator_message('00000000-0000-4000-8000-000000093103','revoked',current_setting('m208.admin_cycle')::uuid)$$,
+  'admin_takeover_required','Transfer immediately revokes Admin text authority');
+SELECT throws_like($$SELECT public.send_operator_media_message(current_setting('m208.reservation')::uuid,'Admin photo','permanent',current_setting('m208.admin_cycle')::uuid)$$,
+  'admin_takeover_required','Transfer revokes Admin media replay authority');
+SELECT throws_like($$SELECT public.send_operator_sticker_message('00000000-0000-4000-8000-000000093103','00000000-0000-4000-8000-000000097202',
+  '00000000-0000-4000-8000-000000097212',current_setting('m208.admin_cycle')::uuid)$$,
+  'admin_takeover_required','Transfer revokes Admin sticker replay authority');
+RESET ROLE;
+INSERT INTO public.messages (conversation_id,sender_type,sender_id,content)
+VALUES ('00000000-0000-4000-8000-000000093103','client','00000000-0000-4000-8000-000000090101','New client message for worker');
+SET LOCAL ROLE authenticated;
+SET LOCAL "request.jwt.claim.sub" = '00000000-0000-4000-8000-000000090102';
+SELECT lives_ok($$SELECT public.send_operator_message('00000000-0000-4000-8000-000000093103','worker reply after Admin',current_setting('m208.worker_cycle')::uuid)$$,
+  'A regular worker can send after the transfer');
+RESET ROLE;
+SELECT is((SELECT count(*) FROM public.operator_score_events e JOIN public.messages m ON m.id = e.message_id
+  WHERE m.content = 'worker reply after Admin' AND e.points = 1),1::bigint,'The regular worker still earns the first response point');
 
 SELECT * FROM finish();
 ROLLBACK;

@@ -30,6 +30,9 @@ const ids = Object.fromEntries(
     "gift",
     "purchaseKey",
     "emptyKey",
+    "secondTabKey",
+    "openKey",
+    "adjustmentKey",
   ].map((name) => [name, randomUUID()]),
 );
 const sessions = [];
@@ -154,6 +157,8 @@ const baselineSql = `SELECT json_build_object(
   'conversations',(SELECT count(*) FROM public.conversations),
   'messages',(SELECT count(*) FROM public.messages),
   'attachments',(SELECT count(*) FROM public.message_attachments),
+  'purchase_aliases',(SELECT count(*) FROM private.gift_attachment_purchase_aliases),
+  'gift_sessions',(SELECT count(*) FROM private.gift_attachment_open_sessions),
   'collections',(SELECT count(*) FROM public.sticker_collections),
   'stickers',(SELECT count(*) FROM public.stickers),
   'message_stickers',(SELECT count(*) FROM public.message_stickers),
@@ -242,7 +247,7 @@ async function waitForBlockedPurchase(observer, first, second) {
   );
 }
 
-async function assertPurchase(observer, key, expectedCount) {
+async function assertPurchase(observer, key, expectedCount, expectedStatus = "purchased") {
   const state = await observer.json(`SELECT json_build_object(
     'purchases',(SELECT count(*) FROM public.gift_attachment_purchases WHERE client_id=${quote(ids.client)} AND idempotency_key=${quote(key)}),
     'receipt',(SELECT json_build_object('id',id,'status',status,'price',price_credits_snapshot,
@@ -271,7 +276,7 @@ async function assertPurchase(observer, key, expectedCount) {
   assert.equal(state.purchases, 1);
   assert.equal(state.events, 1);
   assert.equal(state.charges, 1);
-  assert.equal(state.receipt.status, "purchased");
+  assert.equal(state.receipt.status, expectedStatus);
   assert.equal(state.receipt.price, 100);
   assert.ok(state.receipt.charge && state.receipt.message);
   assert.equal(state.pool.status, "distributed");
@@ -349,6 +354,9 @@ async function cleanup(observer) {
       (SELECT id FROM public.gift_attachment_purchases WHERE client_id=${quote(ids.client)} AND attachment_id=${quote(ids.attachment)});
     DELETE FROM public.message_stickers WHERE message_id IN
       (SELECT gift_message_id FROM public.gift_attachment_purchases WHERE client_id=${quote(ids.client)} AND attachment_id=${quote(ids.attachment)});
+    DELETE FROM private.gift_attachment_purchase_aliases WHERE client_id=${quote(ids.client)};
+    DELETE FROM private.gift_attachment_open_sessions WHERE client_id=${quote(ids.client)};
+    DELETE FROM public.operator_point_transactions WHERE id=${quote(ids.adjustmentKey)} AND operator_id=${quote(ids.operator1)};
     DELETE FROM public.gift_attachment_purchases WHERE client_id=${quote(ids.client)} AND attachment_id=${quote(ids.attachment)};
     DELETE FROM public.credit_transactions WHERE user_id=${quote(ids.client)}
       AND message_attachment_id=${quote(ids.attachment)} AND reason='attachment_gift_purchase';
@@ -412,26 +420,17 @@ try {
   await authenticate(second);
   const firstReceipt = await first.json(purchaseSql(ids.purchaseKey));
   assert.equal(firstReceipt.already_purchased, false);
-  pendingSecond = second.query(purchaseSql(ids.purchaseKey));
+  // Two available prices must still settle one unconsumed entitlement across independent tabs.
+  pendingSecond = second.query(purchaseSql(ids.secondTabKey));
   pendingSecond.catch(() => {});
   await waitForBlockedPurchase(observer, first, second);
   await first.ok("COMMIT;");
   const secondResult = await pendingSecond;
-  if (secondResult.failed === "false") {
-    const secondReceipt = JSON.parse(secondResult.lines.at(-1));
-    assert.equal(secondReceipt.purchase_id, firstReceipt.purchase_id);
-    assert.equal(secondReceipt.already_purchased, true);
-    await second.ok("COMMIT;");
-  } else {
-    // The current RPC can see no purchase before waiting on the attachment, then hit the unique key.
-    assert.equal(
-      secondResult.sqlstate,
-      "23505",
-      `unexpected losing RPC failure: ${secondResult.message}`,
-    );
-    assert.match(secondResult.message, /gift_attachment_purchases_client_id_idempotency_key_key/);
-    await second.ok("ROLLBACK;");
-  }
+  assert.equal(secondResult.failed, "false", secondResult.message);
+  const secondReceipt = JSON.parse(secondResult.lines.at(-1));
+  assert.equal(secondReceipt.purchase_id, firstReceipt.purchase_id);
+  assert.equal(secondReceipt.already_purchased, true);
+  await second.ok("COMMIT;");
   await authenticate(second);
   const replay = await second.json(purchaseSql(ids.purchaseKey));
   assert.equal(replay.purchase_id, firstReceipt.purchase_id);
@@ -441,13 +440,37 @@ try {
   assert.equal(distributed.receipt.id, firstReceipt.purchase_id);
   await assertLedgerTotals(observer, 1, 100, 100, 5);
 
+  const openSql = `SELECT public.open_attachment_gift_purchase(${quote(ids.attachment)},
+    ${quote(firstReceipt.purchase_id)},${quote(ids.openKey)});`;
+  await authenticate(first);
+  await authenticate(second);
+  const opened = await first.json(openSql);
+  pendingSecond = second.json(openSql);
+  pendingSecond.catch(() => {});
+  await waitForBlockedPurchase(observer, first, second);
+  await first.ok("COMMIT;");
+  const openReplay = await pendingSecond;
+  assert.equal(openReplay.already_opened, true);
+  assert.equal(openReplay.session_id, opened.session_id);
+  assert.equal(openReplay.expires_at, opened.expires_at);
+  await second.ok("COMMIT;");
+
   await observer.ok(
     `UPDATE public.operators SET presence_status='offline' WHERE id IN (${operators});`,
   );
   await authenticate(first);
+  await authenticate(second);
   const emptyReceipt = await first.json(purchaseSql(ids.emptyKey));
   assert.equal(emptyReceipt.already_purchased, false);
+  // Only one price remains in the wallet. Both same-key callers receive its receipt.
+  pendingSecond = second.json(purchaseSql(ids.emptyKey));
+  pendingSecond.catch(() => {});
+  await waitForBlockedPurchase(observer, first, second);
   await first.ok("COMMIT;");
+  const secondTab = await pendingSecond;
+  assert.equal(secondTab.purchase_id, emptyReceipt.purchase_id);
+  assert.equal(secondTab.already_purchased, true);
+  await second.ok("COMMIT;");
   const empty = await assertPurchase(observer, ids.emptyKey, 0);
   assert.equal(empty.receipt.id, emptyReceipt.purchase_id);
   await observer.ok(
@@ -459,13 +482,35 @@ try {
     "later presence does not allocate an empty purchase retroactively",
   );
   assert.deepEqual(
-    await assertPurchase(observer, ids.purchaseKey, 2),
-    distributed,
+    await assertPurchase(observer, ids.purchaseKey, 2, "opened"),
+    { ...distributed, receipt: { ...distributed.receipt, status: "opened" } },
     "the later purchase does not mutate the concurrent purchase pool",
   );
   await assertLedgerTotals(observer, 2, 0, 200, 5);
+  await observer.ok(
+    `INSERT INTO public.user_roles (user_id, role) VALUES (${quote(ids.operatorUser2)}, 'admin');`,
+  );
+  await authenticate(first, ids.operatorUser2);
+  await authenticate(second, ids.operatorUser2);
+  const adjustSql = `SELECT public.admin_adjust_operator_points(${quote(ids.operator1)}, 2.5,
+    'Manual correction', ${quote(ids.adjustmentKey)});`;
+  const adjustmentReceipt = await first.json(adjustSql);
+  pendingSecond = second.json(adjustSql);
+  pendingSecond.catch(() => {});
+  await waitForBlockedPurchase(observer, first, second);
+  await first.ok("COMMIT;");
+  assert.deepEqual(await pendingSecond, adjustmentReceipt);
+  await second.ok("COMMIT;");
+  assert.deepEqual(
+    await observer.json(`SELECT json_build_object(
+    'balance', (SELECT balance FROM public.operator_point_wallets WHERE operator_id = ${quote(ids.operator1)}),
+    'entries', (SELECT count(*) FROM public.operator_point_transactions WHERE operator_id = ${quote(ids.operator1)} AND event_type = 'admin_adjustment'),
+    'audits', (SELECT count(*) FROM public.audit_logs WHERE action = 'operator_points.adjusted'
+      AND actor_user_id = ${quote(ids.operatorUser2)} AND metadata->>'point_transaction_id' = ${quote(ids.adjustmentKey)}));`),
+    { balance: 7.5, entries: 1, audits: 1 },
+  );
   console.log(
-    "PASS: same-operator heartbeat sessions count once; blocked same-key purchase has one debit/pool and one Point transaction per eligible operator; replay and zero-eligible snapshot conserve Points.",
+    "PASS: concurrent purchase and open retries share receipts; another tab reuses an unconsumed purchase; Gift pools and manual Point adjustments settle once.",
   );
 } catch (error) {
   console.error(

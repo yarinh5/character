@@ -1,7 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Activity,
   BarChart3,
@@ -58,6 +58,11 @@ import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/lib/auth";
 import { AnalyticsContent } from "@/routes/operator.analytics";
 import { fetchOperatorPerformance } from "@/lib/operatorPerformance";
+import {
+  createOperatorPointAdjustmentRequests,
+  creditAdjustmentUnconfirmed,
+  isAdminCreditAdjustmentReceipt,
+} from "@/lib/admin-credit-adjustment";
 import { adminCreateInvite } from "@/lib/invites.functions";
 import { adminSendPasswordReset } from "@/lib/impersonation.functions";
 import {
@@ -179,6 +184,7 @@ function OperatorsPage() {
 
 function OperatorWorkspace({ adminId }: { adminId: string }) {
   const qc = useQueryClient();
+  const [beginPointAdjustment] = useState(() => createOperatorPointAdjustmentRequests(adminId));
   const listOperators = useServerFn(adminListOperators);
   const [createOpen, setCreateOpen] = useState(false);
   const [inviteOpen, setInviteOpen] = useState(false);
@@ -761,6 +767,7 @@ function OperatorWorkspace({ adminId }: { adminId: string }) {
         <OperatorCreditsDialog
           adminId={adminId}
           operator={creditsOp}
+          beginAdjustment={beginPointAdjustment}
           onClose={() => setCreditsOp(null)}
           onChanged={refreshCreditData}
         />
@@ -1039,11 +1046,13 @@ function OperatorMonitoringDialog({
 function OperatorCreditsDialog({
   adminId,
   operator,
+  beginAdjustment,
   onClose,
   onChanged,
 }: {
   adminId: string;
   operator: Operator;
+  beginAdjustment: ReturnType<typeof createOperatorPointAdjustmentRequests>;
   onClose: () => void;
   onChanged: () => void;
 }) {
@@ -1051,6 +1060,7 @@ function OperatorCreditsDialog({
   const [amount, setAmount] = useState("");
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
+  const inFlight = useRef(false);
 
   const { data, isLoading, error } = useQuery({
     queryKey: ["admin-operator-credits", adminId, operator.id],
@@ -1080,6 +1090,7 @@ function OperatorCreditsDialog({
   });
 
   const adjust = async () => {
+    if (inFlight.current) return;
     const parsedAmount = Number(amount);
     if (!Number.isFinite(parsedAmount) || parsedAmount === 0) {
       toast.error("יש להזין כמות נקודות תקינה ושונה מאפס");
@@ -1090,12 +1101,15 @@ function OperatorCreditsDialog({
       return;
     }
 
+    inFlight.current = true;
     setBusy(true);
     try {
-      const { error } = await supabase.rpc("admin_adjust_operator_points", {
+      const request = await beginAdjustment(operator.id, parsedAmount, reason.trim());
+      const { data: receipt, error } = await supabase.rpc("admin_adjust_operator_points", {
         _operator_id: operator.id,
         _amount: parsedAmount,
         _reason: reason.trim(),
+        _idempotency_key: request.key,
       });
       if (error) {
         if (error.message.includes("insufficient_operator_points")) {
@@ -1106,12 +1120,20 @@ function OperatorCreditsDialog({
         return;
       }
 
+      if (!isAdminCreditAdjustmentReceipt(receipt, request.key)) {
+        toast.error(creditAdjustmentUnconfirmed);
+        return;
+      }
+      request.confirm();
       toast.success(parsedAmount > 0 ? "נקודות נוספו לעובד" : "נקודות הופחתו מהעובד");
       setAmount("");
       setReason("");
       onChanged();
       qc.invalidateQueries({ queryKey: ["admin-operator-credits", adminId, operator.id] });
+    } catch {
+      toast.error(creditAdjustmentUnconfirmed);
     } finally {
+      inFlight.current = false;
       setBusy(false);
     }
   };

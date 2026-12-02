@@ -23,6 +23,12 @@ export type DeletionWorkflowIo = {
     requestId: string,
     claimToken: string,
   ): Promise<DeletionStorageObject[]>;
+  authorizeStorageObject(
+    kind: DeletionKind,
+    requestId: string,
+    claimToken: string,
+    object: DeletionStorageObject,
+  ): Promise<void>;
   removeStorage(bucketId: string, objectPath: string): Promise<void>;
   storageObjectExists(bucketId: string, objectPath: string): Promise<boolean>;
   completeStorageObject(
@@ -99,6 +105,7 @@ export async function runDeletionWorkflowStep(
     } else if (claim.step_name === "storage") {
       const objects = await io.listStorage(kind, requestId, claim.claim_token);
       for (const object of objects) {
+        await io.authorizeStorageObject(kind, requestId, claim.claim_token, object);
         await mutate(async () => {
           await io.removeStorage(object.bucket_id, object.object_path);
           if (await io.storageObjectExists(object.bucket_id, object.object_path)) {

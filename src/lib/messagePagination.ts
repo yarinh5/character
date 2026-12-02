@@ -7,10 +7,18 @@ export type PaginatedMessageBase = {
 
 export type MessageCursor = Pick<PaginatedMessageBase, "created_at" | "id">;
 
+function subMillisecondTime(timestamp: string) {
+  const fraction = /\.(\d+)/.exec(timestamp)?.[1] ?? "";
+  return Number(fraction.slice(3, 6).padEnd(3, "0"));
+}
+
 export function sortMessagesAsc<T extends PaginatedMessageBase>(messages: T[]) {
   return [...messages].sort((a, b) => {
-    const createdAtComparison = new Date(a.created_at).getTime() - new Date(b.created_at).getTime();
-    return createdAtComparison || a.id.localeCompare(b.id);
+    return (
+      Date.parse(a.created_at) - Date.parse(b.created_at) ||
+      subMillisecondTime(a.created_at) - subMillisecondTime(b.created_at) ||
+      a.id.localeCompare(b.id)
+    );
   });
 }
 

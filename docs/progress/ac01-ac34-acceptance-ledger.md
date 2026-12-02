@@ -1,5 +1,7 @@
 # AC01-AC34 acceptance ledger
 
+The table records the original M208 acceptance evidence. The [independent findings validation](../engineering-handoff-m208.md#independent-findings-validation) supersedes the original delivery decision and records the affected-path reruns and outstanding owner decisions.
+
 The [Definition of Done](../definition-of-done.md) separates engineering completion, product acceptance, public launch readiness, and contractual delivery. The [M208 engineering handoff](../engineering-handoff-m208.md) identifies the candidate, configuration boundaries, contractual questions and external inputs. Earlier revisions below identify the original tested sources, including sources kept in the private acceptance archive. They do not imply a rerun on M208 or publication of raw receipts.
 
 | Criterion | Local status | Evidence scope and tested source                                                                                                                                                |

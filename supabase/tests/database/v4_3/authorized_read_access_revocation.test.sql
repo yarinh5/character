@@ -43,7 +43,7 @@ UPDATE public.client_profiles
 SET age = 29, city_id = '00000000-0000-4000-8000-0000000c7101'
 WHERE user_id = '00000000-0000-4000-8000-0000000c0101';
 
-SELECT plan(87);
+SELECT plan(93);
 SELECT ok(to_regclass('public.user_conversation_access_versions') IS NOT NULL, 'Access-version signal exists');
 SELECT ok(to_regclass('public.conversation_presence_states') IS NOT NULL, 'RLS presence projection exists');
 SELECT ok(NOT has_table_privilege('authenticated', 'public.user_conversation_access_versions', 'UPDATE'), 'Browser cannot forge access versions');
@@ -93,6 +93,16 @@ RESET ROLE;
 SELECT is((SELECT operator_id FROM public.conversation_handling_cycles WHERE id = '00000000-0000-4000-8000-0000000c6101'), '00000000-0000-4000-8000-0000000c1102'::uuid, 'Presence does not change ownership');
 SELECT is((SELECT role FROM public.conversation_presence_states WHERE conversation_id = '00000000-0000-4000-8000-0000000c3101' AND user_id = '00000000-0000-4000-8000-0000000c0103'), 'operator', 'Presence role comes from trusted server identity');
 SELECT is((SELECT display_name FROM public.conversation_presence_states WHERE conversation_id = '00000000-0000-4000-8000-0000000c3101' AND user_id = '00000000-0000-4000-8000-0000000c0103'), 'WP01.5 reader', 'Presence display name ignores caller-supplied identity');
+SELECT ok(NOT has_table_privilege('authenticated', 'public.conversation_presence_states', 'SELECT'), 'Internal identity rows are RPC-only');
+SELECT ok(NOT EXISTS (SELECT FROM pg_publication_tables WHERE pubname='supabase_realtime' AND tablename='conversation_presence_states'), 'Raw presence is outside Realtime');
+SELECT is((SELECT array_agg(column_name::text COLLATE "default" ORDER BY ordinal_position) FROM information_schema.columns WHERE table_schema='public' AND table_name='conversation_presence_updates'), ARRAY['conversation_id','updated_at']::text[], 'Published refresh signal has no actor fields');
+SET LOCAL ROLE authenticated;
+SELECT results_eq($$SELECT user_id, display_name FROM public.get_conversation_presence('00000000-0000-4000-8000-0000000c3101')$$, $$VALUES ('00000000-0000-4000-8000-0000000c0103'::uuid, 'WP01.5 reader'::text)$$, 'Authorized staff retain the internal presence view');
+SET LOCAL "request.jwt.claim.sub" = '00000000-0000-4000-8000-0000000c0101';
+SELECT results_eq($$SELECT user_id, role, display_name, is_typing FROM public.get_conversation_presence('00000000-0000-4000-8000-0000000c3101')$$, $$VALUES ('00000000-0000-4000-8000-0000000c2101'::uuid, 'character'::text, 'WP01.5 character'::text, true)$$, 'Customer receives a single typing character');
+SELECT is((SELECT count(*) FROM public.conversation_presence_updates WHERE conversation_id='00000000-0000-4000-8000-0000000c3101'),1::bigint,'Conversation reader receives the scoped refresh signal');
+RESET ROLE;
+SET LOCAL "request.jwt.claim.sub" = '00000000-0000-4000-8000-0000000c0103';
 
 -- Exercise the RPC as real caller identities, including staff with a retained client role.
 INSERT INTO public.user_roles (user_id, role) VALUES

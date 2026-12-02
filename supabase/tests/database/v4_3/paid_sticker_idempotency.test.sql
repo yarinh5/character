@@ -131,7 +131,7 @@ SET
   lifetime_earned = EXCLUDED.lifetime_earned,
   lifetime_spent = EXCLUDED.lifetime_spent;
 
-SELECT plan(19);
+SELECT plan(21);
 
 SET LOCAL ROLE authenticated;
 SET LOCAL "request.jwt.claim.role" = 'authenticated';
@@ -294,6 +294,19 @@ SELECT ok(EXISTS (
     AND message.handling_cycle_id = cycle.id
     AND message.handling_effect = 'staff_response'
 ), 'The saved Operator Sticker is classified inside its authorized cycle');
+
+-- A catalog item can become a Gift after a legacy paid Sticker was already settled.
+UPDATE public.stickers SET is_gift = true, price_credits = 100
+WHERE id = '00000000-0000-4000-8000-000000008801';
+SET LOCAL ROLE authenticated;
+SET LOCAL "request.jwt.claim.sub" = '00000000-0000-4000-8000-000000000301';
+SELECT is(public.send_client_sticker_message('00000000-0000-4000-8000-000000004401',
+  '00000000-0000-4000-8000-000000008801', '00000000-0000-4000-8000-000000009901')->'message'->>'id',
+  current_setting('v4_3.first_send_response')::jsonb->'message'->>'id',
+  'The original price-less client can recover the old paid Sticker receipt after a Gift catalog change');
+RESET ROLE;
+SELECT is((SELECT count(*) FROM private.gift_reward_events WHERE sticker_send_attempt_id IS NOT NULL), 0::bigint,
+  'Replaying an old paid Sticker does not retroactively award Gift Points');
 
 SELECT * FROM finish();
 ROLLBACK;

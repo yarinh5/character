@@ -408,6 +408,32 @@ describe("account deletion verification orchestration", () => {
 });
 
 describe("deletion worker orchestration", () => {
+  it("checks each object again when a conversation hold arrives after the manifest was read", async () => {
+    const io = workflowIo("storage");
+    const first = { bucket_id: "client-media", object_path: "fixture/first" };
+    const held = { bucket_id: "client-media", object_path: "fixture/held" };
+    io.listStorage = vi.fn().mockResolvedValue([first, held]);
+    io.authorizeStorageObject = vi
+      .fn()
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValue(new Error("storage_deletion_not_authorized"));
+
+    await expect(runDeletionWorkflowStep(io, "conversation", "request-a")).rejects.toThrow(
+      "storage_deletion_not_authorized",
+    );
+    expect(io.authorizeStorageObject).toHaveBeenNthCalledWith(
+      2,
+      "conversation",
+      "request-a",
+      "claim-a",
+      held,
+    );
+    expect(io.removeStorage).toHaveBeenCalledTimes(1);
+    expect(io.removeStorage).toHaveBeenCalledWith(first.bucket_id, first.object_path);
+    expect(io.completeStorageObject).toHaveBeenCalledTimes(1);
+    expect(io.complete).not.toHaveBeenCalled();
+  });
+
   it("preserves both claims when a marked recovery mutation has an unknown result", async () => {
     const io = workflowIo("storage");
     io.listStorage = vi.fn().mockResolvedValue([{ bucket_id: "owned", object_path: "one" }]);
@@ -590,6 +616,7 @@ function workflowIo(stepName: string): DeletionWorkflowIo {
     }),
     executeDatabase: vi.fn(),
     listStorage: vi.fn().mockResolvedValue([]),
+    authorizeStorageObject: vi.fn(),
     removeStorage: vi.fn(),
     storageObjectExists: vi.fn().mockResolvedValue(false),
     completeStorageObject: vi.fn(),

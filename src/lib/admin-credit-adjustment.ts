@@ -13,6 +13,31 @@ export function createAdminCreditAdjustmentRequests() {
   };
 }
 
+export function createOperatorPointAdjustmentRequests(adminId: string) {
+  const beginInMemory = createAdminCreditAdjustmentRequests();
+  return async (operatorId: string, amount: number, reason: string) => {
+    const request = beginInMemory(operatorId, amount, reason);
+    try {
+      // Preserve a lost receipt across a tab refresh without storing the adjustment reason.
+      const payload = new TextEncoder().encode(JSON.stringify([operatorId, amount, reason]));
+      const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", payload));
+      const fingerprint = Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
+      const slot = `operator-point-adjustment:${adminId}:${fingerprint}`;
+      const key = sessionStorage.getItem(slot) ?? request.key;
+      sessionStorage.setItem(slot, key);
+      return {
+        key,
+        confirm: () => {
+          request.confirm();
+          if (sessionStorage.getItem(slot) === key) sessionStorage.removeItem(slot);
+        },
+      };
+    } catch {
+      return request;
+    }
+  };
+}
+
 export function isAdminCreditAdjustmentReceipt(value: unknown, key: string): boolean {
   return (
     typeof value === "object" &&

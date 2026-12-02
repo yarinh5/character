@@ -43,7 +43,7 @@ vi.mock("@/lib/admin-users.functions", () => ({
   adminSoftDeleteUser: io.deleteUser,
 }));
 vi.mock("@/lib/impersonation.functions", () => ({
-  adminImpersonate: io.impersonate,
+  adminOpenSupportView: io.impersonate,
   adminSendPasswordReset: io.sendReset,
 }));
 vi.mock("@/components/common/ImpersonationBanner", () => ({
@@ -140,7 +140,7 @@ describe("QA admin accessibility regressions", () => {
       `עריכת ${rowName}`,
       `איפוס סיסמה עבור ${rowName}`,
       `שליחת קישור איפוס סיסמה עבור ${rowName}`,
-      `התחזות אל ${rowName}`,
+      `תצוגת תמיכה עבור ${rowName}`,
       `חסימה עבור ${rowName}`,
       `מחיקת ${rowName}`,
     ]) {

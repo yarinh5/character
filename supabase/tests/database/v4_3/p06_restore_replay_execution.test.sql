@@ -1,7 +1,7 @@
 BEGIN;
 CREATE EXTENSION IF NOT EXISTS pgtap WITH SCHEMA extensions;
 SET LOCAL search_path = extensions, public, pg_catalog;
-SELECT plan(30);
+SELECT plan(35);
 
 INSERT INTO auth.users (id, aud, role, email, email_confirmed_at) VALUES
   ('00000000-0000-4000-8000-0000000d0631', 'authenticated', 'authenticated', 'p06-execution-admin@example.invalid', now()),
@@ -17,6 +17,9 @@ INSERT INTO public.conversations (id, client_id, character_id, status) VALUES
 INSERT INTO public.messages (id, conversation_id, sender_type, sender_id, content) VALUES
   ('00000000-0000-4000-8000-0000000d0637', '00000000-0000-4000-8000-0000000d0635', 'client', '00000000-0000-4000-8000-0000000d0632', 'Synthetic target content'),
   ('00000000-0000-4000-8000-0000000d0638', '00000000-0000-4000-8000-0000000d0636', 'client', '00000000-0000-4000-8000-0000000d0632', 'Synthetic unrelated content');
+INSERT INTO public.notifications (user_id, type, title, body, conversation_id)
+SELECT '00000000-0000-4000-8000-0000000d0631', 'new_message', 'Replay excerpt', content, conversation_id
+FROM public.messages WHERE id IN ('00000000-0000-4000-8000-0000000d0637', '00000000-0000-4000-8000-0000000d0638');
 
 SET LOCAL ROLE authenticated;
 SET LOCAL request.jwt.claims = '{"role":"authenticated","sub":"00000000-0000-4000-8000-0000000d0631"}';
@@ -178,7 +181,7 @@ CREATE TEMP VIEW replay_handling_state AS
 SELECT jsonb_build_object(
   'message', (SELECT to_jsonb(message) - ARRAY['content', 'sender_id']
     FROM public.messages message WHERE message.id = '00000000-0000-4000-8000-0000000d0637'),
-  'conversation', to_jsonb(conversation),
+  'conversation', to_jsonb(conversation) - ARRAY['last_message_preview', 'updated_at'],
   'cycles', (SELECT jsonb_agg(to_jsonb(cycle) ORDER BY cycle.id)
     FROM public.conversation_handling_cycles cycle WHERE cycle.conversation_id = conversation.id),
   'work_items', (SELECT jsonb_agg(to_jsonb(item) ORDER BY item.id)
@@ -225,8 +228,16 @@ SELECT results_eq(
 SELECT results_eq(
   $$ SELECT snapshot FROM replay_handling_state $$,
   $$ SELECT snapshot FROM replay_handling_before $$,
-  'database replay keeps message classification, conversation, cycles and work items unchanged'
+  'database replay preserves message classification and conversation handling state'
 );
+SELECT is((SELECT last_message_preview FROM public.conversations WHERE id = '00000000-0000-4000-8000-0000000d0635'),
+  NULL::TEXT, 'Signed replay removes the restored conversation preview');
+SELECT is((SELECT body FROM public.notifications WHERE title = 'Replay excerpt'
+  AND conversation_id = '00000000-0000-4000-8000-0000000d0635'), NULL::TEXT,
+  'Signed replay redacts the restored notification excerpt');
+SELECT is((SELECT body FROM public.notifications WHERE title = 'Replay excerpt'
+  AND conversation_id = '00000000-0000-4000-8000-0000000d0636'), 'Synthetic unrelated content',
+  'Signed replay preserves the unrelated notification excerpt');
 SELECT is(
   (SELECT content FROM public.messages WHERE id = '00000000-0000-4000-8000-0000000d0638'),
   'Synthetic unrelated content', 'the unrelated message remains intact'
@@ -257,6 +268,17 @@ SELECT throws_ok(
 RESET ROLE;
 UPDATE private.deletion_completion_ledger SET active_system_completed_at = now()
 WHERE request_kind = 'conversation' AND request_id = (SELECT id FROM replay_execution_request);
+UPDATE public.notifications SET body = 'Historic replay fixture' WHERE title = 'Replay excerpt'
+  AND conversation_id = '00000000-0000-4000-8000-0000000d0635';
+SET LOCAL ROLE service_role;
+SELECT is_empty($$ SELECT s.* FROM replay_execution_claim r
+  CROSS JOIN LATERAL public.claim_restore_deletion_workflow_step_for_server(
+    r.event_id, 2, r.request_kind, r.request_id, r.claim_token) s $$,
+  'Signed replay can repair recorded historical completion without reclaiming an already completed step');
+RESET ROLE;
+SELECT is((SELECT body FROM public.notifications WHERE title = 'Replay excerpt'
+  AND conversation_id = '00000000-0000-4000-8000-0000000d0635'), NULL::TEXT,
+  'The bound replay removed the restored historical excerpt before accepting completion');
 SET LOCAL ROLE service_role;
 SELECT lives_ok(
   $$ SELECT public.complete_restore_deletion_workflow_replay_for_server(event_id, 2, request_kind, request_id, claim_token)

@@ -32,13 +32,16 @@ vi.mock("@/integrations/supabase/client.server", () => ({
 }));
 vi.mock("@/lib/audit.server", () => ({ logAudit: io.audit }));
 
-import { adminImpersonate, adminSendPasswordReset } from "@/lib/impersonation.functions";
+import { adminOpenSupportView, adminSendPasswordReset } from "@/lib/impersonation.functions";
 
 type Input = { data: { user_id: string }; context: { userId: string } };
-const impersonate = adminImpersonate as unknown as (input: Input) => Promise<unknown>;
+const openView = adminOpenSupportView as unknown as (input: Input) => Promise<unknown>;
 const reset = adminSendPasswordReset as unknown as (input: Input) => Promise<unknown>;
 const targetId = "00000000-0000-4000-8000-000000000002";
-const input = () => ({ data: { user_id: targetId }, context: { userId: "admin-a" } });
+const input = () => ({
+  data: { user_id: targetId },
+  context: { userId: "admin-a", supabase: { from: io.from } },
+});
 
 beforeEach(() => {
   io.role.mockReset().mockResolvedValue({ data: { role: "admin" }, error: null });
@@ -61,6 +64,18 @@ beforeEach(() => {
     if (table === "user_roles")
       return { select: () => ({ eq: () => ({ eq: () => ({ maybeSingle: io.role }) }) }) };
     if (table === "profiles") return { select: () => ({ eq: () => ({ maybeSingle: io.target }) }) };
+    if (table === "operators")
+      return {
+        select: () => ({
+          eq: () => ({ is: () => ({ maybeSingle: async () => ({ data: null, error: null }) }) }),
+        }),
+      };
+    if (table === "conversations")
+      return {
+        select: () => ({
+          eq: () => ({ order: () => ({ limit: async () => ({ data: [], error: null }) }) }),
+        }),
+      };
     throw new Error(`Unexpected table: ${table}`);
   });
 });
@@ -75,7 +90,7 @@ describe("admin user link generation", () => {
     ],
   ])("does not create links for a %s user", async (_case, state) => {
     io.target.mockResolvedValue({ data: { email: "user@example.test", ...state }, error: null });
-    await expect(impersonate(input())).rejects.toThrow();
+    await expect(openView(input())).rejects.toThrow();
     await expect(reset(input())).rejects.toThrow();
     expect(io.generateLink).not.toHaveBeenCalled();
     expect(io.audit).not.toHaveBeenCalled();
@@ -83,31 +98,50 @@ describe("admin user link generation", () => {
 
   it("does not mask a failed profile lookup as a missing user", async () => {
     io.target.mockResolvedValue({ data: null, error: { message: "db unavailable" } });
-    await expect(impersonate(input())).rejects.toThrow("db unavailable");
+    await expect(openView(input())).rejects.toThrow("db unavailable");
     await expect(reset(input())).rejects.toThrow("db unavailable");
     expect(io.generateLink).not.toHaveBeenCalled();
   });
 
-  it("preserves authorized active-user links", async () => {
+  it("opens an audited support view under the admin's identity", async () => {
     io.role.mockResolvedValueOnce({ data: { role: "admin" }, error: null });
     io.role.mockResolvedValueOnce({ data: null, error: null });
-    await expect(impersonate(input())).resolves.toEqual(
-      expect.objectContaining({ email: "user@example.test" }),
+    await expect(openView(input())).resolves.toEqual({
+      email: "user@example.test",
+      display_name: "User",
+      conversations: [],
+    });
+    expect(io.audit).toHaveBeenCalledWith(
+      "admin-a",
+      "user.support_viewed",
+      "user",
+      targetId,
+      {},
+      true,
     );
+    expect(io.generateLink).not.toHaveBeenCalled();
+  });
+
+  it("keeps the separate password reset operation available", async () => {
     io.role.mockReset().mockResolvedValue({ data: { role: "admin" }, error: null });
     await expect(reset(input())).resolves.toEqual(expect.objectContaining({ ok: true }));
-    expect(io.generateLink).toHaveBeenNthCalledWith(1, {
-      type: "magiclink",
-      email: "user@example.test",
-    });
-    expect(io.generateLink).toHaveBeenNthCalledWith(2, {
+    expect(io.generateLink).toHaveBeenCalledWith({
       type: "recovery",
       email: "user@example.test",
     });
   });
 
+  it("withholds support data when the audit write fails", async () => {
+    io.role
+      .mockResolvedValueOnce({ data: { role: "admin" }, error: null })
+      .mockResolvedValueOnce({ data: null, error: null });
+    io.audit.mockRejectedValueOnce(new Error("audit_write_failed"));
+    await expect(openView(input())).rejects.toThrow("audit_write_failed");
+    expect(io.generateLink).not.toHaveBeenCalled();
+  });
+
   it("does not issue an impersonation link for another admin", async () => {
-    await expect(impersonate(input())).rejects.toThrow("admin");
+    await expect(openView(input())).rejects.toThrow("admin");
     expect(io.generateLink).not.toHaveBeenCalled();
     expect(io.audit).not.toHaveBeenCalled();
   });
@@ -115,7 +149,7 @@ describe("admin user link generation", () => {
   it("fails closed when the target admin-role lookup fails", async () => {
     io.role.mockResolvedValueOnce({ data: { role: "admin" }, error: null });
     io.role.mockResolvedValueOnce({ data: null, error: { message: "role lookup failed" } });
-    await expect(impersonate(input())).rejects.toThrow("role lookup failed");
+    await expect(openView(input())).rejects.toThrow("role lookup failed");
     expect(io.generateLink).not.toHaveBeenCalled();
     expect(io.audit).not.toHaveBeenCalled();
   });

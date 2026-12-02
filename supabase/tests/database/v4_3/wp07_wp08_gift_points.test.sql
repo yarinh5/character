@@ -1,7 +1,7 @@
 BEGIN;
 CREATE EXTENSION IF NOT EXISTS pgtap WITH SCHEMA extensions;
 SET LOCAL search_path = extensions, public, pg_catalog;
-SELECT plan(40);
+SELECT plan(55);
 
 SELECT is(
   (SELECT value #>> '{}' FROM public.system_settings WHERE key = 'operator_points_rule_version'),
@@ -156,10 +156,20 @@ SELECT is(
   true,
   'A purchase retry is idempotent'
 );
+SELECT is(public.purchase_attachment_gift(
+  '00000000-0000-4000-8000-000000078911', '00000000-0000-4000-8000-000000078801',
+  '00000000-0000-4000-8000-000000078924')->>'purchase_id',
+  current_setting('wp07.purchase')::jsonb->>'purchase_id',
+  'Another tab requesting the unconsumed opening receives the paid entitlement');
 SELECT set_config('wp07.open', public.open_attachment_gift_purchase(
   '00000000-0000-4000-8000-000000078911',
   (current_setting('wp07.purchase')::jsonb->>'purchase_id')::uuid,
   '00000000-0000-4000-8000-000000078923')::text, true);
+SELECT is(public.purchase_attachment_gift(
+  '00000000-0000-4000-8000-000000078911', '00000000-0000-4000-8000-000000078801',
+  '00000000-0000-4000-8000-000000078924')->>'purchase_id',
+  current_setting('wp07.purchase')::jsonb->>'purchase_id',
+  'The other tab can recover its receipt after the opening was consumed');
 RESET ROLE;
 
 SELECT is((SELECT balance FROM public.credit_wallets WHERE user_id = '00000000-0000-4000-8000-000000078001'), 200, 'The exact Gift is charged once');
@@ -255,6 +265,8 @@ UPDATE public.operators SET presence_status = 'online', last_seen_at = clock_tim
 WHERE id IN ('00000000-0000-4000-8000-000000078102', '00000000-0000-4000-8000-000000078103');
 
 SET LOCAL ROLE authenticated;
+SELECT public.open_attachment_gift_purchase('00000000-0000-4000-8000-000000078911',
+  '00000000-0000-4000-8000-000000078932', '00000000-0000-4000-8000-000000078936');
 SELECT set_config('wp08.ac22_two', public.purchase_attachment_gift(
   '00000000-0000-4000-8000-000000078911', '00000000-0000-4000-8000-000000078801',
   '00000000-0000-4000-8000-000000078934')::text, true);
@@ -281,6 +293,8 @@ WHERE id IN (
 );
 
 SET LOCAL ROLE authenticated;
+SELECT public.open_attachment_gift_purchase('00000000-0000-4000-8000-000000078911',
+  (current_setting('wp08.ac22_two')::jsonb->>'purchase_id')::uuid, '00000000-0000-4000-8000-000000078937');
 SELECT set_config('wp08.ac22_four', public.purchase_attachment_gift(
   '00000000-0000-4000-8000-000000078911', '00000000-0000-4000-8000-000000078801',
   '00000000-0000-4000-8000-000000078935')::text, true);
@@ -399,5 +413,88 @@ SELECT results_eq($$
 $$, $$VALUES (1, 1, 1::numeric)$$,
   'The Sticker is the first reply in the new turn and credits exactly one point');
 
+-- The Client sticker picker can buy the same catalog Gift without a linked image.
+UPDATE public.system_settings SET value = 'true'::jsonb WHERE key = 'stickers_enabled';
+UPDATE public.operators SET presence_status = CASE WHEN id IN
+  ('00000000-0000-4000-8000-000000078102', '00000000-0000-4000-8000-000000078103')
+  THEN 'online' ELSE 'offline' END, last_seen_at = clock_timestamp();
+UPDATE public.credit_wallets SET balance = 225 WHERE user_id = '00000000-0000-4000-8000-000000078001';
+SET LOCAL ROLE authenticated;
+SELECT throws_like($$SELECT public.send_client_sticker_message('00000000-0000-4000-8000-000000078501',
+  '00000000-0000-4000-8000-000000078801', '00000000-0000-4000-8000-000000078951', 0)$$,
+  'sticker_price_changed', 'An item presented as free cannot debit the Client');
+SELECT throws_like($$SELECT public.send_client_sticker_message('00000000-0000-4000-8000-000000078501',
+  '00000000-0000-4000-8000-000000078801', '00000000-0000-4000-8000-000000078951', 90)$$,
+  'sticker_price_changed', 'A previous lower quote cannot buy a higher-priced Gift');
+SELECT throws_like($$SELECT public.send_client_sticker_message('00000000-0000-4000-8000-000000078501',
+  '00000000-0000-4000-8000-000000078801', '00000000-0000-4000-8000-000000078951')$$,
+  'sticker_price_changed', 'A legacy caller requires a price confirmation before a new Gift charge');
+SELECT set_config('wp08.regular_gift', public.send_client_sticker_message('00000000-0000-4000-8000-000000078501',
+  '00000000-0000-4000-8000-000000078801', '00000000-0000-4000-8000-000000078951', 100)::text, true);
+RESET ROLE;
+SELECT results_eq($$
+  SELECT event.reward_pool_points, event.eligible_operator_count, allocation.amount,
+    points.event_type, debit.amount, sticker.payout_transaction_id IS NULL
+  FROM private.sticker_send_attempts attempt
+  JOIN private.gift_reward_events event ON event.sticker_send_attempt_id = attempt.id
+  JOIN private.gift_reward_allocations allocation ON allocation.gift_reward_event_id = event.id
+  JOIN public.operator_point_transactions points ON points.id = allocation.point_transaction_id
+  JOIN public.message_stickers sticker ON sticker.message_id = attempt.message_id
+  JOIN public.credit_transactions debit ON debit.id = sticker.charged_transaction_id
+  WHERE attempt.idempotency_key = '00000000-0000-4000-8000-000000078951'
+    AND sticker.is_gift_purchase AND debit.id = attempt.charged_transaction_id
+  ORDER BY allocation.operator_id$$,
+  $$VALUES (10::numeric, 2, 5::numeric, 'gift_pool'::text, -100, true),
+           (10::numeric, 2, 5::numeric, 'gift_pool'::text, -100, true)$$,
+  'The regular 100-credit Gift pays each of two eligible Operators five Points');
+UPDATE public.stickers SET price_credits = 125 WHERE id = '00000000-0000-4000-8000-000000078801';
+SET LOCAL ROLE authenticated;
+SELECT is(public.send_client_sticker_message('00000000-0000-4000-8000-000000078501',
+  '00000000-0000-4000-8000-000000078801', '00000000-0000-4000-8000-000000078951', 100)->'message'->>'id',
+  current_setting('wp08.regular_gift')::jsonb->'message'->>'id',
+  'A completed Gift replays its original price and message after a catalog change');
+RESET ROLE;
+UPDATE public.operators SET presence_status = 'offline';
+INSERT INTO public.characters (id, name) VALUES ('00000000-0000-4000-8000-000000078202', 'Unassigned character');
+INSERT INTO public.conversations (id, client_id, character_id) VALUES ('00000000-0000-4000-8000-000000078502',
+  '00000000-0000-4000-8000-000000078001', '00000000-0000-4000-8000-000000078202');
+SET LOCAL ROLE authenticated;
+SELECT is((public.send_client_sticker_message('00000000-0000-4000-8000-000000078502',
+  '00000000-0000-4000-8000-000000078801', '00000000-0000-4000-8000-000000078952', 125)->>'balance')::integer,
+  0, 'A newly accepted price can buy a Gift in a conversation without a payout Operator');
+RESET ROLE;
+SELECT results_eq($$SELECT eligible_operator_count, distributed_points, unallocated_points
+   FROM private.gift_reward_events WHERE sticker_send_attempt_id IS NOT NULL ORDER BY reward_pool_points$$,
+  $$VALUES (2, 10::numeric, 0::numeric), (0, 0::numeric, 12.5::numeric)$$,
+  'Only the two completed purchases create pools, with no retroactive allocation');
+SELECT is((SELECT count(*) FROM public.credit_transactions WHERE type = 'sticker_payout'), 0::bigint,
+  'Regular Gift sends do not credit a legacy Operator wallet');
+
+SET LOCAL ROLE authenticated;
+SET LOCAL "request.jwt.claim.sub" = '00000000-0000-4000-8000-000000078005';
+SELECT set_config('wp08.adjustment', public.admin_adjust_operator_points('00000000-0000-4000-8000-000000078102',
+  2.5, 'Manual correction', '00000000-0000-4000-8000-000000078953')::text, true);
+SELECT is(public.admin_adjust_operator_points('00000000-0000-4000-8000-000000078102',
+  2.5, 'Manual correction', '00000000-0000-4000-8000-000000078953'), current_setting('wp08.adjustment')::jsonb,
+  'A lost Operator Points adjustment response can be replayed with the original balance');
+SELECT throws_like($$SELECT public.admin_adjust_operator_points('00000000-0000-4000-8000-000000078102',
+  3, 'Manual correction', '00000000-0000-4000-8000-000000078953')$$,
+  'operator_point_adjustment_idempotency_conflict', 'Reusing an adjustment key with another amount is rejected');
+RESET ROLE;
+SELECT is((SELECT count(*) FROM public.operator_point_transactions WHERE event_type = 'admin_adjustment'), 1::bigint,
+  'Only one manual Point transaction is committed');
+SELECT is((SELECT count(*) FROM public.audit_logs WHERE action = 'operator_points.adjusted'
+  AND metadata->>'point_transaction_id' = '00000000-0000-4000-8000-000000078953'), 1::bigint,
+  'Only one audit entry is committed for the adjustment');
+INSERT INTO private.restore_recovery_events
+  (id, external_lock_id, external_authority_id, source_snapshot_id, source_snapshot_at, owner_admin_id)
+VALUES ('00000000-0000-4000-8000-000000078954', 'wp08-lock', 'wp08-authority', 'wp08-snapshot',
+  now(), '00000000-0000-4000-8000-000000078005');
+UPDATE private.restore_recovery_control SET access_state = 'blocked', current_event_id = '00000000-0000-4000-8000-000000078954';
+SET LOCAL ROLE authenticated;
+SELECT throws_like($$SELECT public.admin_adjust_operator_points('00000000-0000-4000-8000-000000078102',
+  2, 'Recovery correction', '00000000-0000-4000-8000-000000078955')$$,
+  'system_recovery_blocked', 'The recovery gate blocks a new manual Point adjustment');
+RESET ROLE;
 SELECT * FROM finish();
 ROLLBACK;

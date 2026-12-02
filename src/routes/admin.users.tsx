@@ -54,9 +54,7 @@ import {
   adminSetStatus,
   adminSoftDeleteUser,
 } from "@/lib/admin-users.functions";
-import { adminImpersonate, adminSendPasswordReset } from "@/lib/impersonation.functions";
-import { supabase } from "@/integrations/supabase/client";
-import { startImpersonation } from "@/components/common/ImpersonationBanner";
+import { adminOpenSupportView, adminSendPasswordReset } from "@/lib/impersonation.functions";
 import { useAuth } from "@/lib/auth";
 
 export const Route = createFileRoute("/admin/users")({
@@ -262,7 +260,7 @@ function UsersPage() {
                     <SendResetButton user={u} />
                     {u.role !== "admin" && (
                       <>
-                        <ImpersonateButton user={u} />
+                        <SupportViewButton user={u} />
                         <ToggleStatusButton user={u} onDone={invalidate} />
                         <Button
                           size="sm"
@@ -401,27 +399,14 @@ function SendResetButton({ user }: { user: Row }) {
   );
 }
 
-function ImpersonateButton({ user }: { user: Row }) {
-  const impersonate = useServerFn(adminImpersonate);
+function SupportViewButton({ user }: { user: Row }) {
+  const openSupport = useServerFn(adminOpenSupportView);
+  const [view, setView] = useState<Awaited<ReturnType<typeof openSupport>> | null>(null);
   const [busy, setBusy] = useState(false);
   const click = async () => {
-    if (!confirm(`להתחזות ל-${user.email}? התנתקות מחשבונך תידרש לסיום ההתחזות.`)) return;
     setBusy(true);
     try {
-      const { data: sessionData } = await supabase.auth.getSession();
-      const adminRefresh = sessionData.session?.refresh_token;
-      const adminEmail = sessionData.session?.user?.email;
-      if (!adminRefresh || !adminEmail) {
-        toast.error("אין session פעיל");
-        return;
-      }
-      const res = await impersonate({ data: { user_id: user.user_id } });
-      if (!res.action_link) {
-        toast.error("יצירת קישור נכשלה");
-        return;
-      }
-      startImpersonation(adminRefresh, adminEmail, res.email);
-      window.location.href = res.action_link;
+      setView(await openSupport({ data: { user_id: user.user_id } }));
     } catch (e) {
       toast.error((e as Error).message);
     } finally {
@@ -429,16 +414,48 @@ function ImpersonateButton({ user }: { user: Row }) {
     }
   };
   return (
-    <Button
-      size="sm"
-      variant="ghost"
-      onClick={click}
-      disabled={busy}
-      title="התחזה למשתמש"
-      aria-label={`התחזות אל ${user.display_name ?? user.email ?? "משתמש"}`}
-    >
-      <UserCog className="h-4 w-4" />
-    </Button>
+    <>
+      <Button
+        size="sm"
+        variant="ghost"
+        onClick={click}
+        disabled={busy}
+        title="פתיחת תצוגת תמיכה"
+        aria-label={`תצוגת תמיכה עבור ${user.display_name ?? user.email ?? "משתמש"}`}
+      >
+        <UserCog className="h-4 w-4" />
+      </Button>
+      {view && (
+        <Dialog
+          open
+          onOpenChange={(open) => {
+            if (!open) setView(null);
+          }}
+        >
+          <DialogContent dir="rtl">
+            <DialogHeader>
+              <DialogTitle>תצוגת תמיכה עבור {view.display_name ?? view.email}</DialogTitle>
+              <DialogDescription>
+                עד עשר שיחות אחרונות של החשבון. השיחות נפתחות בהרשאות המנהל שלך.
+              </DialogDescription>
+            </DialogHeader>
+            {view.conversations.length === 0 ? (
+              <p>אין שיחות להצגה.</p>
+            ) : (
+              <ul>
+                {view.conversations.map((conversation) => (
+                  <li key={conversation.id}>
+                    <a className="underline" href={`/admin/conversations/${conversation.id}`}>
+                      {conversation.characters?.name ?? "שיחה"} · {conversation.id}
+                    </a>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </DialogContent>
+        </Dialog>
+      )}
+    </>
   );
 }
 

@@ -1284,6 +1284,20 @@ export type Database = {
           },
         ];
       };
+      conversation_presence_updates: {
+        Row: { conversation_id: string; updated_at: string };
+        Insert: { conversation_id: string; updated_at: string };
+        Update: { conversation_id?: string; updated_at?: string };
+        Relationships: [
+          {
+            foreignKeyName: "conversation_presence_updates_conversation_id_fkey";
+            columns: ["conversation_id"];
+            isOneToOne: true;
+            referencedRelation: "conversations";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
       client_level_transitions: {
         Row: {
           client_id: string;
@@ -1327,6 +1341,7 @@ export type Database = {
           handling_state_updated_at: string | null;
           id: string;
           inactivity_expires_at: string | null;
+          late_claim_expires_at: string | null;
           last_business_message_at: string | null;
           last_handling_message_sequence: number | null;
           last_message_at: string | null;
@@ -1349,6 +1364,7 @@ export type Database = {
           handling_state_updated_at?: string | null;
           id?: string;
           inactivity_expires_at?: string | null;
+          late_claim_expires_at?: string | null;
           last_business_message_at?: string | null;
           last_handling_message_sequence?: number | null;
           last_message_at?: string | null;
@@ -1371,6 +1387,7 @@ export type Database = {
           handling_state_updated_at?: string | null;
           id?: string;
           inactivity_expires_at?: string | null;
+          late_claim_expires_at?: string | null;
           last_business_message_at?: string | null;
           last_handling_message_sequence?: number | null;
           last_message_at?: string | null;
@@ -1792,6 +1809,7 @@ export type Database = {
       invites: {
         Row: {
           accepted_at: string | null;
+          accepted_by: string | null;
           character_ids: string[];
           created_at: string;
           email: string;
@@ -1805,6 +1823,7 @@ export type Database = {
         };
         Insert: {
           accepted_at?: string | null;
+          accepted_by?: string | null;
           character_ids?: string[];
           created_at?: string;
           email: string;
@@ -1818,6 +1837,7 @@ export type Database = {
         };
         Update: {
           accepted_at?: string | null;
+          accepted_by?: string | null;
           character_ids?: string[];
           created_at?: string;
           email?: string;
@@ -2046,6 +2066,7 @@ export type Database = {
       };
       message_stickers: {
         Row: {
+          is_gift_purchase: boolean;
           charged_transaction_id: string | null;
           collection_name_snapshot: string;
           created_at: string;
@@ -2060,6 +2081,7 @@ export type Database = {
         };
         Insert: {
           charged_transaction_id?: string | null;
+          is_gift_purchase?: boolean;
           collection_name_snapshot: string;
           created_at?: string;
           id?: string;
@@ -2073,6 +2095,7 @@ export type Database = {
         };
         Update: {
           charged_transaction_id?: string | null;
+          is_gift_purchase?: boolean;
           collection_name_snapshot?: string;
           created_at?: string;
           id?: string;
@@ -2746,6 +2769,7 @@ export type Database = {
           id: string;
           reason: string;
           reporter_id: string;
+          resolved_at: string | null;
           status: Database["public"]["Enums"]["report_status"];
           updated_at: string;
         };
@@ -2756,6 +2780,7 @@ export type Database = {
           id?: string;
           reason: string;
           reporter_id: string;
+          resolved_at?: string | null;
           status?: Database["public"]["Enums"]["report_status"];
           updated_at?: string;
         };
@@ -2766,6 +2791,7 @@ export type Database = {
           id?: string;
           reason?: string;
           reporter_id?: string;
+          resolved_at?: string | null;
           status?: Database["public"]["Enums"]["report_status"];
           updated_at?: string;
         };
@@ -3543,8 +3569,26 @@ export type Database = {
         Returns: boolean;
       };
       admin_adjust_operator_points: {
-        Args: { _amount: number; _operator_id: string; _reason: string };
+        Args: { _amount: number; _operator_id: string; _reason: string; _idempotency_key: string };
         Returns: Json;
+      };
+      accept_operator_invite: {
+        Args: { _token_hash: string };
+        Returns: undefined;
+      };
+      authorize_deletion_storage_object_for_server: {
+        Args: {
+          _request_kind: string;
+          _request_id: string;
+          _claim_token: string;
+          _bucket_id: string;
+          _object_path: string;
+        };
+        Returns: undefined;
+      };
+      lookup_operator_invite_account_for_server: {
+        Args: { _email: string };
+        Returns: { user_id: string; is_admin: boolean }[];
       };
       admin_reassign_conversation: {
         Args: { _conversation_id: string; _operator_id: string; _reason: string };
@@ -4657,6 +4701,7 @@ export type Database = {
       };
       send_client_sticker_message: {
         Args: {
+          _accepted_price_credits?: number;
           _conversation_id: string;
           _idempotency_key: string;
           _sticker_id: string;
@@ -4876,6 +4921,7 @@ export type Database = {
           handling_state_updated_at: string | null;
           id: string;
           inactivity_expires_at: string | null;
+          late_claim_expires_at: string | null;
           last_business_message_at: string | null;
           last_handling_message_sequence: number | null;
           last_message_at: string | null;

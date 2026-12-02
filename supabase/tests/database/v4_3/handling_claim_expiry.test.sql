@@ -1,7 +1,7 @@
 BEGIN;
 CREATE EXTENSION IF NOT EXISTS pgtap WITH SCHEMA extensions;
 SET LOCAL search_path = extensions, public, pg_catalog;
-SELECT plan(30);
+SELECT plan(43);
 
 -- Future PostgreSQL acceptance coverage. Not executed by the Offline Node suite.
 CREATE OR REPLACE FUNCTION pg_temp.claim_expiry_create_user(_id uuid, _email text)
@@ -121,26 +121,42 @@ SELECT set_config('claim_expiry.before', pg_temp.claim_expiry_state('00000000-00
 SET LOCAL "request.jwt.claim.role" = 'authenticated';
 SET LOCAL "request.jwt.claim.sub" = '00000000-0000-4000-8000-0000000e0101';
 SET LOCAL ROLE authenticated;
-SELECT throws_ok(
+SELECT lives_ok(
   $$SELECT public.claim_new_conversation(current_setting('claim_expiry.item_id')::uuid)$$,
-  'P0001', 'conversation_claim_state_expired', 'explicit elapsed expiry'
+  'explicit elapsed NEW starts a fresh handling cycle'
 );
 RESET ROLE;
-SELECT is(pg_temp.claim_expiry_state('00000000-0000-4000-8000-0000000e3102'), current_setting('claim_expiry.before')::jsonb,
-          'explicit elapsed expiry has no claim side effects');
+SELECT ok((
+  SELECT c.pending_since = m.created_at AND c.last_business_message_at = m.created_at
+    AND c.inactivity_expires_at = m.created_at + interval '180 seconds'
+    AND c.late_claim_expires_at BETWEEN cycle.started_at + interval '179 seconds'
+                                    AND clock_timestamp() + interval '180 seconds'
+  FROM public.conversations c JOIN claim_expiry_cases e ON e.conversation_id = c.id
+  JOIN public.messages m ON m.id = e.message_id
+  JOIN public.conversation_handling_cycles cycle ON cycle.conversation_id = c.id AND cycle.ended_at IS NULL
+  WHERE c.id = '00000000-0000-4000-8000-0000000e3102'
+), 'explicit elapsed claim preserves waiting seniority and gives the owner 180 seconds');
 
 SELECT set_config('claim_expiry.item_id', (SELECT work_item_id::text FROM claim_expiry_cases WHERE conversation_id = '00000000-0000-4000-8000-0000000e3103'), true);
 SELECT set_config('claim_expiry.before', pg_temp.claim_expiry_state('00000000-0000-4000-8000-0000000e3103')::text, true);
 SET LOCAL "request.jwt.claim.role" = 'authenticated';
 SET LOCAL "request.jwt.claim.sub" = '00000000-0000-4000-8000-0000000e0101';
 SET LOCAL ROLE authenticated;
-SELECT throws_ok(
+SELECT lives_ok(
   $$SELECT public.claim_new_conversation(current_setting('claim_expiry.item_id')::uuid)$$,
-  'P0001', 'conversation_claim_state_expired', 'explicit boundary expiry'
+  'explicit boundary NEW starts a fresh handling cycle'
 );
 RESET ROLE;
-SELECT is(pg_temp.claim_expiry_state('00000000-0000-4000-8000-0000000e3103'), current_setting('claim_expiry.before')::jsonb,
-          'explicit boundary expiry has no claim side effects');
+SELECT ok((
+  SELECT c.pending_since = m.created_at AND c.last_business_message_at = m.created_at
+    AND c.inactivity_expires_at = m.created_at + interval '180 seconds'
+    AND c.late_claim_expires_at BETWEEN cycle.started_at + interval '179 seconds'
+                                    AND clock_timestamp() + interval '180 seconds'
+  FROM public.conversations c JOIN claim_expiry_cases e ON e.conversation_id = c.id
+  JOIN public.messages m ON m.id = e.message_id
+  JOIN public.conversation_handling_cycles cycle ON cycle.conversation_id = c.id AND cycle.ended_at IS NULL
+  WHERE c.id = '00000000-0000-4000-8000-0000000e3103'
+), 'explicit boundary claim preserves waiting seniority and gives the owner 180 seconds');
 
 SELECT set_config('claim_expiry.item_id', (SELECT work_item_id::text FROM claim_expiry_cases WHERE conversation_id = '00000000-0000-4000-8000-0000000e3105'), true);
 SELECT set_config('claim_expiry.before', pg_temp.claim_expiry_state('00000000-0000-4000-8000-0000000e3105')::text, true);
@@ -174,7 +190,7 @@ SELECT is((
   JOIN public.conversation_work_items w ON w.id = cycle.work_item_id AND w.conversation_id = c.id
   WHERE c.id = '00000000-0000-4000-8000-0000000e3104' AND cycle.ended_at IS NULL AND cycle.operator_id = '00000000-0000-4000-8000-0000000e1101'
     AND cycle.id::text = current_setting('claim_expiry.success')::jsonb->>'cycle_id'
-    AND w.id = current_setting('claim_expiry.item_id')::uuid AND w.status = 'assigned'
+    AND c.late_claim_expires_at IS NULL AND w.id = current_setting('claim_expiry.item_id')::uuid AND w.status = 'assigned'
     AND w.responsible_operator_id = cycle.operator_id AND c.assigned_operator_id = cycle.operator_id
 ), 1::bigint, 'Future claim creates exactly one consistently linked active cycle');
 SELECT is((SELECT to_jsonb(l) FROM public.conversation_locks l WHERE l.conversation_id = '00000000-0000-4000-8000-0000000e3104'),
@@ -230,20 +246,21 @@ SELECT is(pg_temp.claim_expiry_state('00000000-0000-4000-8000-0000000e3104'), cu
 -- Snapshot every row before allocation; invalid rows must be untouched, not repaired.
 CREATE TEMP TABLE claim_expiry_before ON COMMIT DROP AS
 SELECT conversation_id, pg_temp.claim_expiry_state(conversation_id) AS state FROM claim_expiry_cases;
-SELECT is(private.allocate_new_conversations(500), 1, 'Allocator accepts only the future NEW case');
+UPDATE public.operators SET availability_status = 'available' WHERE id = '00000000-0000-4000-8000-0000000e1102';
+SELECT is(private.allocate_new_conversations(500), 3, 'Allocator accepts the waiting elapsed, boundary and future NEW cases');
 SELECT is((SELECT count(*) FROM public.conversation_handling_cycles
-           WHERE conversation_id = '00000000-0000-4000-8000-0000000e3109' AND operator_id = '00000000-0000-4000-8000-0000000e1101' AND ended_at IS NULL),
+           WHERE conversation_id = '00000000-0000-4000-8000-0000000e3109' AND ended_at IS NULL),
           1::bigint, 'Allocator creates one cycle for valid future expiry');
 SELECT is((
   SELECT count(*) FROM claim_expiry_cases e JOIN claim_expiry_before b USING (conversation_id)
-  WHERE e.route = 'automatic' AND e.kind <> 'future' AND pg_temp.claim_expiry_state(e.conversation_id) = b.state
-), 4::bigint, 'allocator skips invalid rows without mutation');
+  WHERE e.route = 'automatic' AND e.kind IN ('nonpending','missing') AND pg_temp.claim_expiry_state(e.conversation_id) = b.state
+), 2::bigint, 'allocator skips invalid rows without mutation');
 SELECT is(pg_temp.claim_expiry_state('00000000-0000-4000-8000-0000000e3104'),
           (SELECT state FROM claim_expiry_before WHERE conversation_id = '00000000-0000-4000-8000-0000000e3104'),
           'Allocator does not replace an already active cycle even with elapsed expiry');
 SELECT is((SELECT to_jsonb(l) FROM public.conversation_locks l WHERE l.conversation_id = '00000000-0000-4000-8000-0000000e3109'),
           (SELECT lock_before FROM claim_expiry_cases WHERE conversation_id = '00000000-0000-4000-8000-0000000e3109'),
-          'Automatic allocation leaves valid foreign lock unchanged');
+          'Automatic allocation leaves the existing legacy lock unchanged');
 SELECT ok(
   NOT EXISTS (SELECT 1 FROM public.messages m JOIN claim_expiry_cases e ON e.conversation_id = m.conversation_id WHERE m.sender_type = 'operator')
   AND NOT EXISTS (SELECT 1 FROM private.handling_send_authority_evidence a JOIN claim_expiry_cases e ON e.conversation_id = a.conversation_id),
@@ -254,23 +271,90 @@ SET LOCAL ROLE authenticated;
 SELECT lives_ok($$SELECT public.run_handling_allocation(500)$$, 'Admin wrapper performs its normal stale cleanup');
 RESET ROLE;
 SELECT ok(
-  (SELECT count(*) FROM public.conversation_handling_cycles WHERE conversation_id = '00000000-0000-4000-8000-0000000e3104') = 1
-  AND EXISTS (SELECT 1 FROM public.conversation_handling_cycles WHERE id = current_setting('claim_expiry.cycle_id')::uuid AND ended_at IS NOT NULL)
+  (SELECT count(*) FROM public.conversation_handling_cycles WHERE conversation_id = '00000000-0000-4000-8000-0000000e3104') = 2
+  AND EXISTS (SELECT 1 FROM public.conversation_handling_cycles WHERE id = current_setting('claim_expiry.cycle_id')::uuid AND ended_at IS NOT NULL AND end_reason = 'timeout')
   AND EXISTS (SELECT 1 FROM public.conversations c JOIN public.conversation_work_items w ON w.conversation_id = c.id
-              WHERE c.id = '00000000-0000-4000-8000-0000000e3104' AND c.assigned_operator_id IS NULL AND c.needs_handling IS TRUE
-                AND w.status = 'new' AND w.responsible_operator_id IS NULL AND c.inactivity_expires_at <= clock_timestamp()),
-  'admin cleanup does not reclaim expired NEW'
+    JOIN public.conversation_handling_cycles cycle ON cycle.work_item_id = w.id AND cycle.ended_at IS NULL
+    WHERE c.id = '00000000-0000-4000-8000-0000000e3104' AND c.assigned_operator_id = cycle.operator_id AND c.needs_handling IS TRUE
+      AND c.pending_since = (SELECT created_at FROM public.messages WHERE id = w.last_client_message_id)
+      AND w.status = 'assigned' AND w.responsible_operator_id = cycle.operator_id AND c.late_claim_expires_at > clock_timestamp()),
+  'timeout requeues and the waiting request receives exactly one new usable cycle, preserving priority'
 );
 SELECT is((
   SELECT count(*) FROM claim_expiry_cases e JOIN claim_expiry_before b USING (conversation_id)
-  WHERE e.route = 'automatic' AND e.kind <> 'future' AND pg_temp.claim_expiry_state(e.conversation_id) = b.state
-), 4::bigint, 'Admin wrapper preserves invalid NEW rows independently of cleanup effects');
+  WHERE e.route = 'automatic' AND e.kind IN ('nonpending','missing') AND pg_temp.claim_expiry_state(e.conversation_id) = b.state
+), 2::bigint, 'Admin wrapper preserves invalid NEW rows independently of cleanup effects');
 SELECT set_config('claim_expiry.before', pg_temp.claim_expiry_state('00000000-0000-4000-8000-0000000e3104')::text, true);
 SET LOCAL "request.jwt.claim.sub" = '00000000-0000-4000-8000-0000000e0101';
 SET LOCAL ROLE authenticated;
-SELECT lives_ok($$SELECT public.operator_heartbeat()$$, 'Heartbeat wrapper runs without claiming elapsed work');
+SELECT lives_ok($$SELECT public.operator_heartbeat()$$, 'Heartbeat leaves the active replacement window intact');
 RESET ROLE;
 SELECT is(pg_temp.claim_expiry_state('00000000-0000-4000-8000-0000000e3104'), current_setting('claim_expiry.before')::jsonb,
-          'heartbeat does not reclaim expired NEW');
+          'heartbeat does not renew an active late claim');
+SET LOCAL ROLE authenticated;
+SELECT throws_ok($$SELECT public.send_operator_message('00000000-0000-4000-8000-0000000e3104', 'old token',
+  current_setting('claim_expiry.cycle_id')::uuid)$$, 'P0001', 'handling_cycle_token_invalid',
+  'The timed-out token cannot send after replacement');
+RESET ROLE;
+SELECT set_config('claim_expiry.late_cycle', (SELECT id::text FROM public.conversation_handling_cycles
+  WHERE conversation_id = '00000000-0000-4000-8000-0000000e3102' AND ended_at IS NULL), true);
+SET LOCAL ROLE authenticated;
+SELECT lives_ok($$SELECT public.send_operator_message('00000000-0000-4000-8000-0000000e3102', 'first reply after long wait',
+  current_setting('claim_expiry.late_cycle')::uuid)$$, 'The valid late cycle can deliver its first response');
+RESET ROLE;
+SELECT ok((SELECT late_claim_expires_at IS NULL AND needs_handling IS FALSE
+  AND inactivity_expires_at = last_business_message_at + interval '180 seconds' FROM public.conversations
+  WHERE id = '00000000-0000-4000-8000-0000000e3102'), 'A saved business message restores the normal deadline');
+-- No eligible worker for twenty minutes, then the assigned worker first comes online.
+INSERT INTO public.characters (id, name, is_active, is_visible, availability_status)
+VALUES ('00000000-0000-4000-8000-0000000e2102','Late first heartbeat',true,true,'available');
+INSERT INTO public.character_operator_assignments (character_id, operator_id)
+VALUES ('00000000-0000-4000-8000-0000000e2102','00000000-0000-4000-8000-0000000e1102');
+UPDATE public.operators SET presence_status='offline',last_seen_at=clock_timestamp() - interval '1 hour'
+WHERE id='00000000-0000-4000-8000-0000000e1102';
+INSERT INTO public.conversations (id,client_id,character_id)
+VALUES ('00000000-0000-4000-8000-0000000e3120','00000000-0000-4000-8000-0000000e0111','00000000-0000-4000-8000-0000000e2102');
+INSERT INTO public.messages (id,conversation_id,sender_type,sender_id,content,created_at)
+VALUES ('00000000-0000-4000-8000-0000000e4120','00000000-0000-4000-8000-0000000e3120','client','00000000-0000-4000-8000-0000000e0111',
+  'A client waiting for the first operator',clock_timestamp()-interval '20 minutes');
+SELECT private.allocate_new_conversations(500);
+SELECT ok((SELECT w.status='new' AND c.assigned_operator_id IS NULL AND c.late_claim_expires_at IS NULL
+  AND c.pending_since = m.created_at FROM public.conversations c JOIN public.conversation_work_items w ON w.conversation_id=c.id
+  JOIN public.messages m ON m.id=w.last_client_message_id WHERE c.id='00000000-0000-4000-8000-0000000e3120'),
+  'Without an eligible worker the original request stays unowned in NEW');
+SET LOCAL "request.jwt.claim.sub"='00000000-0000-4000-8000-0000000e0102';
+SET LOCAL ROLE authenticated;
+SELECT lives_ok($$SELECT public.operator_heartbeat()$$,'The first eligible heartbeat allocates the waiting request');
+SELECT ok(EXISTS (SELECT 1 FROM public.get_operator_new_queue() WHERE conversation_id='00000000-0000-4000-8000-0000000e3120'
+  AND queue_state='assigned' AND wait_seconds>=1199 AND sla_state='critical'),'The queue still shows the original twenty-minute SLA wait');
+RESET ROLE;
+SELECT set_config('claim_expiry.late_deadline',(SELECT late_claim_expires_at::text FROM public.conversations
+  WHERE id='00000000-0000-4000-8000-0000000e3120'),true);
+SELECT ok(current_setting('claim_expiry.late_deadline')::timestamptz BETWEEN clock_timestamp()+interval '178 seconds'
+  AND clock_timestamp()+interval '180 seconds','The newly allocated operator receives a fresh finite send window');
+SET LOCAL ROLE authenticated;
+SELECT lives_ok($$SELECT public.mark_conversation_read('00000000-0000-4000-8000-0000000e3120','operator')$$,'Reading succeeds during the late window');
+SELECT lives_ok($$SELECT public.set_conversation_presence('00000000-0000-4000-8000-0000000e3120','operator','Worker',true,true)$$,
+  'The owner can publish typing presence during the late window');
+SELECT lives_ok($$SELECT public.operator_heartbeat()$$,'The active owner can update its heartbeat');
+RESET ROLE;
+SELECT is((SELECT late_claim_expires_at FROM public.conversations WHERE id='00000000-0000-4000-8000-0000000e3120'),
+  current_setting('claim_expiry.late_deadline')::timestamptz,'Read, typing, presence and heartbeat preserve the exact accepted deadline');
+
+-- An actual pending request may be accepted with an Admin transfer after its old window.
+INSERT INTO public.conversations (id,client_id,character_id)
+VALUES ('00000000-0000-4000-8000-0000000e3121','00000000-0000-4000-8000-0000000e0112','00000000-0000-4000-8000-0000000e2102');
+INSERT INTO public.messages (id,conversation_id,sender_type,sender_id,content,created_at)
+VALUES ('00000000-0000-4000-8000-0000000e4121','00000000-0000-4000-8000-0000000e3121','client','00000000-0000-4000-8000-0000000e0112',
+  'A waiting request for Admin assignment',clock_timestamp()-interval '10 minutes');
+SET LOCAL "request.jwt.claim.sub"='00000000-0000-4000-8000-0000000e0103';
+SET LOCAL ROLE authenticated;
+SELECT lives_ok($$SELECT public.admin_reassign_conversation('00000000-0000-4000-8000-0000000e3121','00000000-0000-4000-8000-0000000e1102',
+  'First assignment after waiting')$$,'Admin can allocate genuinely waiting work after the old window');
+RESET ROLE;
+SELECT ok((SELECT c.pending_since=m.created_at AND c.last_business_message_at=m.created_at AND c.late_claim_expires_at>clock_timestamp()
+  FROM public.conversations c JOIN public.messages m ON m.conversation_id=c.id WHERE c.id='00000000-0000-4000-8000-0000000e3121'),
+  'Admin late acceptance preserves priority and business activity');
+
 SELECT * FROM finish();
 ROLLBACK;

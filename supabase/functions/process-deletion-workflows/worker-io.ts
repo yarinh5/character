@@ -84,6 +84,16 @@ export function createDeletionWorkflowIo(
       if (error) throw new Error("storage_manifest_failed");
       return data ?? [];
     },
+    async authorizeStorageObject(requestKind, requestId, claimToken, object) {
+      const { error } = await trusted.rpc("authorize_deletion_storage_object_for_server", {
+        _request_kind: requestKind,
+        _request_id: requestId,
+        _claim_token: claimToken,
+        _bucket_id: object.bucket_id,
+        _object_path: object.object_path,
+      });
+      if (error) throw new Error("storage_deletion_not_authorized");
+    },
     async removeStorage(bucketId, objectPath) {
       const { error } = await trusted.storage.from(bucketId).remove([objectPath]);
       if (error) throw new Error("storage_delete_failed");

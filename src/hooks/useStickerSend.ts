@@ -429,6 +429,7 @@ export function useStickerSend(
   const send = useCallback(
     async (
       stickerId: string,
+      acceptedPriceCredits: number,
     ): Promise<{ result: StickerSendResult | null; errorCode: string | null }> => {
       if (sendingStickerId || Date.now() < cooldownUntil) {
         return { result: null, errorCode: "sticker_rate_limited" };
@@ -456,13 +457,14 @@ export function useStickerSend(
         };
         const { data, error } =
           role === "client"
-            ? await supabase.rpc("send_client_sticker_message", args)
-            : role === "admin"
-              ? await supabase.rpc("send_admin_sticker_message", args)
-              : await supabase.rpc("send_operator_sticker_message", {
-                  ...args,
-                  _expected_cycle_id: expectedCycleId ?? null,
-                });
+            ? await supabase.rpc("send_client_sticker_message", {
+                ...args,
+                _accepted_price_credits: acceptedPriceCredits,
+              })
+            : await supabase.rpc("send_operator_sticker_message", {
+                ...args,
+                _expected_cycle_id: expectedCycleId ?? null,
+              });
 
         if (!isCurrentRequest()) return { result: null, errorCode: null };
 

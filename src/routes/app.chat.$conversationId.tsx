@@ -483,9 +483,7 @@ function ClientChat({
   }
 
   const character = conv?.characters;
-  const characterTyping = typingUsers.some(
-    (presence) => presence.role === "operator" || presence.role === "admin",
-  );
+  const characterTyping = typingUsers.some((presence) => presence.role === "character");
   const operatorLastReadAt = readSummary?.operator_last_read_at
     ? new Date(readSummary.operator_last_read_at).toLocaleTimeString("he-IL", {
         hour: "2-digit",
