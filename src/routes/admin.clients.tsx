@@ -134,12 +134,12 @@ type ClientDetails = {
 
 function useMountedRef() {
   const mounted = useRef(true);
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
       mounted.current = false;
-    },
-    [],
-  );
+    };
+  }, []);
   return mounted;
 }
 

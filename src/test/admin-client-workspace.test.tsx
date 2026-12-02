@@ -241,6 +241,29 @@ function mount(client = qc()) {
   return { ...view, queryClient: client, rerender };
 }
 
+function loadMoreClientsButton() {
+  const label = "טען לקוחות נוספים";
+  const button = screen.getByText(label, { selector: "button" });
+  expect(button).toHaveRole("button");
+  expect(button).toHaveAccessibleName(label);
+  return button;
+}
+
+it("closes a completed archive confirmation on the active StrictMode mount", async () => {
+  render(
+    <QueryClientProvider client={qc()}>
+      <Page />
+    </QueryClientProvider>,
+    { reactStrictMode: true },
+  );
+  await screen.findByText(clientA.display_name);
+  fireEvent.click(screen.getAllByTitle("ארכוב לקוח")[0]);
+  const dialog = await screen.findByRole("alertdialog");
+  fireEvent.click(within(dialog).getByRole("button", { name: "ארכב לקוח" }));
+  await waitFor(() => expect(io.success).toHaveBeenCalledWith("הלקוח אורכב"));
+  expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+});
+
 const confirmationCases = [
   {
     label: "archive",
@@ -501,18 +524,19 @@ describe("admin client workspace", () => {
     mount();
     expect(await screen.findByText("Client 0")).toBeInTheDocument();
     expect(screen.queryByText("Client 104")).not.toBeInTheDocument();
-    fireEvent.change(screen.getByRole("searchbox", { name: "חיפוש לפי שם או אימייל" }), {
+    const searchbox = screen.getByRole("searchbox", { name: "חיפוש לפי שם או אימייל" });
+    fireEvent.change(searchbox, {
       target: { value: "client104@example.test" },
     });
     expect(await screen.findByText("Client 104")).toBeInTheDocument();
     expect(io.list).toHaveBeenLastCalledWith({
       data: expect.objectContaining({ search: "client104@example.test" }),
     });
-    fireEvent.change(screen.getByRole("searchbox", { name: "חיפוש לפי שם או אימייל" }), {
+    fireEvent.change(searchbox, {
       target: { value: "" },
     });
     expect(await screen.findByText("Client 0")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "טען לקוחות נוספים" }));
+    fireEvent.click(loadMoreClientsButton());
     expect(await screen.findByText("Client 104")).toBeInTheDocument();
     expect(screen.getByText("105 לקוחות שנטענו")).toBeInTheDocument();
   });
@@ -535,10 +559,10 @@ describe("admin client workspace", () => {
     });
     mount();
     expect(await screen.findByText("Client 0")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "טען לקוחות נוספים" }));
+    fireEvent.click(loadMoreClientsButton());
     expect(await screen.findByRole("alert")).toHaveTextContent("טעינת לקוחות נוספים נכשלה");
     expect(screen.getByText("Client 0")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "טען לקוחות נוספים" }));
+    fireEvent.click(loadMoreClientsButton());
     expect(await screen.findByText("Client 100")).toBeInTheDocument();
   });
 
