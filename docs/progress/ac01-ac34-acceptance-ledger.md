@@ -2,6 +2,8 @@
 
 The table includes the original acceptance receipts and dated post-audit updates for affected criteria. The [post-audit findings disposition](../engineering-handoff-m208.md#post-audit-remediation-and-disposition-of-all-36-identifiers) records the 36 decisions and the remaining external conditions.
 
+The 2026-12-02 [targeted M218 follow-up](../engineering-handoff-m208.md#targeted-m218-follow-up-2026-12-02) supersedes affected-path conclusions from the prior integrated M218 run. Its new DB, HTTP, application and concurrency evidence is scoped; a new combined three-panel browser run is outstanding.
+
 The [Definition of Done](../definition-of-done.md) separates engineering completion, product acceptance, public launch readiness, and contractual delivery. The [M208 engineering handoff](../engineering-handoff-m208.md) identifies the candidate, configuration boundaries, contractual questions and external inputs. Earlier revisions below identify the original tested sources, including sources kept in the private acceptance archive. They do not imply a rerun on M208 or publication of raw receipts.
 
 | Criterion | Local status | Evidence scope and tested source                                                                                                                                                                                                                                                                                                      |
@@ -43,6 +45,17 @@ The [Definition of Done](../definition-of-done.md) separates engineering complet
 | AC34      | PASS         | M207 active-cycle closure and deletion DB/HTTP `6aa545f` with additive tested coverage; M205 Storage/Finalize `9bbe2a8`. Commercial retention pending. Post-audit: conversation hold, Storage retry, two retained objects and a single final receipt through Deno.                                                                    |
 
 ### Post-audit verification
+
+**Targeted closure at source `52ae8dd` (2026-12-02).** The following updates qualify the historical PASS rows; they do not add acceptance criteria or replace external approvals.
+
+| Affected criteria | New evidence and current boundary |
+| --- | --- |
+| AC01, AC05, AC28, AC31 | Local allocation, read sequence, replay retry and per-tab presence regressions passed in SQL/component suites; five concurrency harnesses passed. Three-panel browser reconnect on this new revision is outstanding. |
+| AC15, AC17, AC20, AC22, AC33 | Client Credit, paid Sticker and Gift retry keys survived simulated lost responses and remounts in component tests. The Gift/Points two-session harness settled once. No commercial charge was made. |
+| AC26, AC32, AC34 | Overlapping legal holds, caption/metadata redaction, ordinary recovery gate and signed replay passed local DB/worker tests. The actual Deno deletion handler rejected invalid authorization and input. Physical Storage deletion and full Auth/replay lifecycle were not rerun after this change. |
+| AC29, AC30 | Clean installation of 219 migrations and populated 218-to-219 upgrade passed. Typecheck, 1,004/1,004 application tests, 98/98 offline checks, 2,022/2,022 pgTAP, 54/54 executed HTTP cases with two existing skips, build, lint and format checks passed. The compiled local Worker served `/login` with HTTP 200. |
+
+Engineering implementation and scoped local gates are complete for the targeted findings. Full combined browser acceptance and the stated deletion/Storage lifecycle rerun remain unverified on this revision. AC16-B remains DEFERRED. Launch and contractual decisions are unchanged.
 
 The integrated application, migrations and gateway/Deno tests are at `0cb4417`. Local results include 988 application tests at the default timeout, 98 offline tests, 1,975 database assertions, 56 HTTP tests, five two-session harnesses and authenticated Chromium journeys across the three panels. See the [handoff](../engineering-handoff-m208.md#final-local-verification) for source scope, exact gates, installation, upgrade and lifecycle results. Older receipts in the table continue to identify evidence for unaffected behavior.
 
