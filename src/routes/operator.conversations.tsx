@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import type { Database } from "@/integrations/supabase/types";
 import { useAuth } from "@/lib/auth";
+import { fetchDirectoryPage, useDirectoryNavigation } from "@/lib/conversationDirectory";
 import { fetchUnreadCounts, logSupabaseError } from "@/lib/readStates";
 import { fetchSlaRiskConversations } from "@/lib/slaMonitoring";
 import { useOperator, ConversationStatusBadge } from "@/components/operator/OperatorLayout";
@@ -67,33 +68,65 @@ export function OperatorConversationsPage() {
     () => ["operator-conversations", user?.id ?? "anonymous"] as const,
     [user?.id],
   );
+  const paging = useDirectoryNavigation(
+    JSON.stringify([
+      user?.id,
+      isAdmin,
+      operator?.id,
+      search.trim(),
+      filter,
+      characterFilter,
+      accessGeneration,
+    ]),
+  );
+  const characterOptions = useQuery({
+    queryKey: [...conversationQueryPrefix, "characters", operator?.id, isAdmin, accessGeneration],
+    enabled: Boolean(user?.id) && accessChannelState === "ready",
+    queryFn: async () => {
+      if (isAdmin) {
+        const { data, error } = await supabase.from("characters").select("id,name").order("name");
+        if (error) throw error;
+        return data ?? [];
+      }
+      if (!operator) return [];
+      const { data, error } = await supabase
+        .from("character_operator_assignments")
+        .select("characters(id,name)")
+        .eq("operator_id", operator.id);
+      if (error) throw error;
+      return (data ?? []).flatMap((row) => (row.characters ? [row.characters] : []));
+    },
+  });
 
   const { data, isLoading, isFetching, error, refetch } = useQuery({
-    queryKey: [...conversationQueryPrefix, operator?.id ?? "admin", isAdmin, accessGeneration],
+    queryKey: [
+      ...conversationQueryPrefix,
+      operator?.id ?? "admin",
+      isAdmin,
+      accessGeneration,
+      filter,
+      characterFilter,
+      search.trim(),
+      paging.before,
+    ],
     queryFn: async () => {
-      let characterIds: string[] | null = null;
-      if (operator && !isAdmin) {
-        const { data: assignments, error: assignmentsError } = await supabase
-          .from("character_operator_assignments")
-          .select("character_id")
-          .eq("operator_id", operator.id);
-        if (assignmentsError) {
-          logSupabaseError("operator.conversations assignments", assignmentsError);
-          throw assignmentsError;
-        }
-        characterIds = (assignments ?? []).map((assignment) => assignment.character_id);
-        if (characterIds.length === 0) return [];
-      }
-
-      let q = supabase
+      const { keys, next } = await fetchDirectoryPage(
+        true,
+        search,
+        filter,
+        characterFilter,
+        paging.before,
+      );
+      if (!keys.length) return { rows: [], next };
+      const { data, error } = await supabase
         .from("conversations")
         .select(
           "id, status, last_message_at, last_message_preview, operator_unread_count, client_id, characters(id, name, avatar_url)",
         )
-        .order("last_message_at", { ascending: false, nullsFirst: false })
-        .limit(300);
-      if (characterIds) q = q.in("character_id", characterIds);
-      const { data, error } = await q;
+        .in(
+          "id",
+          keys.map((key) => key.conversation_id),
+        );
       if (error) {
         logSupabaseError("operator.conversations conversations", error);
         throw error;
@@ -119,7 +152,7 @@ export function OperatorConversationsPage() {
       }
 
       const conversationIds = (data ?? []).map((c) => c.id);
-      if (conversationIds.length === 0) return [];
+      if (conversationIds.length === 0) return { rows: [], next };
       const [unread, slaRisks, context] = await Promise.all([
         fetchUnreadCounts(conversationIds),
         fetchSlaRiskConversations(100),
@@ -130,7 +163,10 @@ export function OperatorConversationsPage() {
       const contextsByConversation = new Map(
         (context.data ?? []).map((row) => [row.conversation_id, row]),
       );
-      return (data ?? []).flatMap((c): Row[] => {
+      const byId = new Map((data ?? []).map((row) => [row.id, row]));
+      const rows = keys.flatMap((key): Row[] => {
+        const c = byId.get(key.conversation_id);
+        if (!c) return [];
         const clientContext = contextsByConversation.get(c.id);
         if (!clientContext) return [];
         return [
@@ -144,6 +180,7 @@ export function OperatorConversationsPage() {
           },
         ];
       });
+      return { rows, next };
     },
     enabled: Boolean(user?.id) && accessChannelState === "ready",
     refetchInterval: 30000,
@@ -234,36 +271,14 @@ export function OperatorConversationsPage() {
   }, [qc, user?.id]);
 
   const characters = useMemo(() => {
-    const map = new Map<string, string>();
-    (data ?? []).forEach((c) => {
+    const map = new Map((characterOptions.data ?? []).map((row) => [row.id, row.name]));
+    (data?.rows ?? []).forEach((c) => {
       if (c.characters) map.set(c.characters.id, c.characters.name);
     });
     return Array.from(map.entries());
-  }, [data]);
+  }, [data, characterOptions.data]);
 
-  const filtered = useMemo(() => {
-    let list = data ?? [];
-    if (filter !== "all") list = list.filter((c) => c.status === filter);
-    if (characterFilter !== "all") list = list.filter((c) => c.characters?.id === characterFilter);
-    if (search.trim()) {
-      const q = search.trim().toLowerCase();
-      list = list.filter(
-        (c) =>
-          (c.profiles?.display_name ?? "").toLowerCase().includes(q) ||
-          (c.client_context?.client_city ?? "").toLowerCase().includes(q) ||
-          String(c.client_context?.client_age ?? "") === q,
-      );
-    }
-    // unread first, then last_message_at
-    return [...list].sort((a, b) => {
-      const ua = a.operator_unread_count > 0 ? 1 : 0;
-      const ub = b.operator_unread_count > 0 ? 1 : 0;
-      if (ua !== ub) return ub - ua;
-      const ta = a.last_message_at ? new Date(a.last_message_at).getTime() : 0;
-      const tb = b.last_message_at ? new Date(b.last_message_at).getTime() : 0;
-      return tb - ta;
-    });
-  }, [data, filter, characterFilter, search]);
+  const filtered = data?.rows ?? [];
 
   const resetFilters = () => {
     setFilter("all");
@@ -271,7 +286,12 @@ export function OperatorConversationsPage() {
     setSearch("");
   };
 
-  const hasConversations = (data?.length ?? 0) > 0;
+  const hasConversations =
+    filtered.length > 0 ||
+    Boolean(search.trim()) ||
+    filter !== "all" ||
+    characterFilter !== "all" ||
+    !!paging.before;
 
   return (
     <div className="max-w-4xl mx-auto p-4 md:p-8" dir="rtl">
@@ -484,6 +504,22 @@ export function OperatorConversationsPage() {
             </Link>
           ))}
       </div>
+      {accessChannelState === "ready" && !isLoading && !error && (paging.before || data?.next) && (
+        <nav className="mt-4 flex gap-2" aria-label="עמודי שיחות">
+          <Button variant="outline" disabled={!paging.before} onClick={paging.previous}>
+            הקודם
+          </Button>
+          <Button
+            variant="outline"
+            disabled={!data?.next}
+            onClick={() => {
+              if (data?.next) paging.next(data.next);
+            }}
+          >
+            הבא
+          </Button>
+        </nav>
+      )}
     </div>
   );
 }

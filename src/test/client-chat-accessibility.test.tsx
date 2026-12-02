@@ -11,6 +11,7 @@ const io = vi.hoisted(() => ({
   hide: vi.fn(),
   report: vi.fn(),
   legacyReport: vi.fn(),
+  executedRead: vi.fn(),
 }));
 const realtime = vi.hoisted(() => ({
   messages: [] as unknown[],
@@ -38,7 +39,10 @@ vi.mock("@/lib/conversationPresence", () => ({
     stopTyping: vi.fn(),
   }),
 }));
-vi.mock("@/lib/readStates", () => ({ fetchReadSummary: vi.fn().mockResolvedValue(null) }));
+vi.mock("@/lib/readStates", async (load) => ({
+  ...(await load<typeof import("@/lib/readStates")>()),
+  fetchReadSummary: vi.fn().mockResolvedValue(null),
+}));
 vi.mock("@/lib/analyticsEvents", () => ({ trackAnalyticsEvent: vi.fn() }));
 vi.mock("@/lib/characterAvailability", () => ({
   fetchCharacterLiveAvailability: vi
@@ -107,11 +111,39 @@ vi.mock("@/integrations/supabase/client", () => {
       };
     }
     if (table === "messages") {
+      let afterSequence: number | undefined;
+      let ascending = false;
       const query = {
         eq: () => query,
-        order: () => query,
-        limit: () =>
-          realtime.pendingMessages ?? Promise.resolve({ data: realtime.messages, error: null }),
+        gt: (column: string, watermark: number) => {
+          if (column !== "handling_sequence") throw new Error("unexpected replay cursor");
+          afterSequence = watermark;
+          return query;
+        },
+        order: (_column: string, opts?: { ascending: boolean }) => {
+          ascending = opts?.ascending !== false;
+          return query;
+        },
+        limit: (size: number) => {
+          const rows = realtime.messages as {
+            created_at: string;
+            id: string;
+            handling_sequence: number;
+          }[];
+          const sorted = [...rows]
+            .filter((row) => afterSequence === undefined || row.handling_sequence > afterSequence)
+            .sort(
+              (a, b) =>
+                (afterSequence !== undefined
+                  ? a.handling_sequence - b.handling_sequence
+                  : a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id)) *
+                (ascending ? 1 : -1),
+            );
+          return (
+            realtime.pendingMessages ??
+            Promise.resolve({ data: sorted.slice(0, size), error: null })
+          );
+        },
       };
       return { select: () => query };
     }
@@ -148,6 +180,13 @@ vi.mock("@/integrations/supabase/client", () => {
         if (name === "send_client_message") return io.send(args);
         if (name === "hide_conversation_for_client") return io.hide(args);
         if (name === "submit_client_conversation_report") return io.report(args);
+        if (name === "mark_conversation_read")
+          return {
+            then(resolve: (value: unknown) => unknown) {
+              io.executedRead(args);
+              return Promise.resolve({ data: null, error: null }).then(resolve);
+            },
+          };
         return Promise.resolve({ data: null, error: null });
       }),
       channel: () => channel,
@@ -163,6 +202,7 @@ const Page = (Route as unknown as { component: ComponentType }).component;
 
 beforeEach(() => {
   io.send.mockReset();
+  io.executedRead.mockClear();
   io.hide.mockReset().mockResolvedValue({ data: null, error: null, status: 204 });
   io.report.mockReset();
   io.legacyReport.mockReset().mockResolvedValue({
@@ -295,6 +335,7 @@ describe("client chat accessibility regressions", () => {
     realtime.messages = [
       {
         id: "message-catch-up",
+        handling_sequence: 1,
         conversation_id: "conversation-a",
         sender_type: "operator",
         sender_id: "operator-a",
@@ -312,6 +353,53 @@ describe("client chat accessibility regressions", () => {
       realtime.system?.({ extension: "postgres_changes", status: "ok" });
     });
     expect(await screen.findByText("Catch-up message")).toBeInTheDocument();
+  });
+
+  it("replays every missed row after the confirmed checkpoint, even when the newest INSERT arrived first", async () => {
+    const rows = Array.from({ length: 124 }, (_, index) => ({
+      id: String(index).padStart(3, "0"),
+      handling_sequence: index + 1,
+      conversation_id: "conversation-a",
+      sender_type: "operator",
+      sender_id: "operator-a",
+      content: `Replay row ${index}`,
+      created_at: `2026-11-27T10:00:00.${String(Math.floor(index / 2)).padStart(6, "0")}Z`,
+      is_read: true,
+      message_attachments: [],
+      message_stickers: null,
+    }));
+    rows[76].created_at = "2026-11-27T09:59:59.999999Z";
+    realtime.messages = [rows[0]];
+    renderChat();
+    await screen.findByText("Replay row 0");
+    realtime.messages = rows;
+    act(() => {
+      realtime.message?.({ eventType: "INSERT", new: rows[123] });
+      realtime.status?.("SUBSCRIBED");
+      realtime.system?.({ extension: "postgres_changes", status: "ok" });
+    });
+    await waitFor(() => expect(screen.getAllByText(/^Replay row /)).toHaveLength(124));
+    expect(screen.getAllByText(/^Replay row /).map((node) => node.textContent)).toEqual(
+      [rows[76], ...rows.filter((_, index) => index !== 76)].map((row) => row.content),
+    );
+  });
+
+  it("executes an incoming INSERT read receipt without sending another on the echoed UPDATE", async () => {
+    renderChat();
+    await waitFor(() => expect(io.executedRead).toHaveBeenCalledTimes(1));
+    const row = {
+      id: "receipt",
+      conversation_id: "conversation-a",
+      sender_type: "operator",
+      content: "Unread text",
+      created_at: "2026-11-27T10:00:00.000Z",
+      is_read: false,
+    };
+    act(() => realtime.message?.({ eventType: "INSERT", new: row }));
+    await waitFor(() => expect(io.executedRead).toHaveBeenCalledTimes(2));
+    act(() => realtime.message?.({ eventType: "UPDATE", new: { ...row, is_read: true } }));
+    expect(await screen.findByText("Unread text")).toBeInTheDocument();
+    expect(io.executedRead).toHaveBeenCalledTimes(2);
   });
 
   it("keeps every icon-only chat action named after hydration", async () => {

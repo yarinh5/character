@@ -13,6 +13,21 @@ export type ReadSummary = {
   operator_has_seen_latest_client_message: boolean;
 };
 
+export async function markConversationRead(
+  conversationId: string,
+  role: "client" | "operator" | "admin",
+) {
+  try {
+    const { error } = await supabase.rpc("mark_conversation_read", {
+      _conversation_id: conversationId,
+      _as: role,
+    });
+    if (error) logSupabaseError("mark_conversation_read", error);
+  } catch (error) {
+    logSupabaseError("mark_conversation_read", error);
+  }
+}
+
 export async function fetchUnreadCounts(conversationIds: string[]) {
   if (conversationIds.length === 0) return new Map<string, UnreadCountRow>();
 

@@ -3,6 +3,11 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 type ConversationRow = {
+  directoryCursor?: {
+    conversation_id: string;
+    last_message_at: string | null;
+    has_unread: boolean;
+  };
   id: string;
   status: string;
   last_message_at: string | null;
@@ -60,7 +65,38 @@ vi.mock("@tanstack/react-router", () => ({
 }));
 
 vi.mock("@tanstack/react-query", () => ({
-  useQuery: () => query,
+  useQuery: ({ queryKey }: { queryKey: unknown[] }) => {
+    if (queryKey[2] === "characters") {
+      return {
+        data: [
+          ...new Map((query.data ?? []).map((row) => [row.characters.id, row.characters])).values(),
+        ],
+      };
+    }
+    if (!query.data) return query;
+    const [, , , , , status, character, search, before] = queryKey;
+    const matches = query.data.filter(
+      (row) =>
+        (status === "all" || row.status === status) &&
+        (character === "all" || row.characters.id === character) &&
+        (!search ||
+          row.profiles.display_name.includes(String(search)) ||
+          row.client_context?.client_city?.includes(String(search)) ||
+          String(row.client_context?.client_age ?? "") === search),
+    );
+    const start = before
+      ? matches.findIndex(
+          (row) => row.id === (before as { conversation_id: string }).conversation_id,
+        ) + 1
+      : 0;
+    return {
+      ...query,
+      data: {
+        rows: matches.slice(start, start + 50),
+        next: matches.length > start + 50 ? matches[start + 49].directoryCursor : undefined,
+      },
+    };
+  },
   useQueryClient: () => queryClient,
 }));
 
@@ -211,7 +247,7 @@ describe("ONLINE conversation list", () => {
     expect(screen.queryByText(/מחובר|online now/i)).not.toBeInTheDocument();
   });
 
-  it("keeps local search and status and character filters", () => {
+  it("keeps search and status and character filters", () => {
     renderPage();
 
     fireEvent.change(screen.getByPlaceholderText("שם, עיר או גיל"), {
@@ -232,6 +268,27 @@ describe("ONLINE conversation list", () => {
     fireEvent.click(screen.getByRole("button", { name: "מאיה" }));
     expect(screen.getByText("בר")).toBeInTheDocument();
     expect(screen.queryByText("אייל")).not.toBeInTheDocument();
+  });
+
+  it("pages the bounded result and starts a new server search from the first match", () => {
+    query.data = Array.from({ length: 304 }, (_, index) => ({
+      ...rows[0],
+      id: String(index),
+      profiles: { ...rows[0].profiles, display_name: `Directory client ${index}` },
+      directoryCursor: {
+        conversation_id: String(index),
+        last_message_at: rows[0].last_message_at,
+        has_unread: true,
+      },
+    }));
+    renderPage();
+    expect(screen.getAllByRole("link")).toHaveLength(50);
+    fireEvent.click(screen.getByRole("button", { name: "הבא" }));
+    expect(screen.getByText("Directory client 50")).toBeInTheDocument();
+    expect(screen.queryByText("Directory client 0")).not.toBeInTheDocument();
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "Directory client 303" } });
+    expect(screen.getAllByRole("link")).toHaveLength(1);
+    expect(screen.getByText("Directory client 303")).toBeInTheDocument();
   });
 
   it("shows only an accessible skeleton state during initial loading", () => {

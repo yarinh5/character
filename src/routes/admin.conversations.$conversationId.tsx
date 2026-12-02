@@ -19,6 +19,7 @@ import { toast } from "sonner";
 import { ArrowRight, FileText, ImagePlus, Info, Send, Smile } from "lucide-react";
 import { useAuth } from "@/lib/auth";
 import { useActiveConversation } from "@/lib/activeConversation";
+import { markConversationRead } from "@/lib/readStates";
 import { ChatAvatar } from "@/components/common/ChatAvatar";
 import { MessageAttachment, type ChatMessageAttachment } from "@/components/chat/MessageAttachment";
 import {
@@ -35,7 +36,7 @@ import {
   isNearScrollBottom,
   mergeMessagesById,
   MESSAGE_PAGE_SIZE,
-  type MessageCursor,
+  latestHandlingSequence,
   sortMessagesAsc,
 } from "@/lib/messagePagination";
 
@@ -65,6 +66,7 @@ function isActiveConversationLock(lock: ConversationLockState | null | undefined
 }
 
 type AdminMessage = {
+  handling_sequence?: number | null;
   id: string;
   content: string;
   sender_type: string;
@@ -78,7 +80,7 @@ type AdminMessage = {
 };
 
 const adminMessageColumns =
-  "id, content, sender_type, sender_id, operator_id, created_at, is_read, operators(full_name, user_id), message_attachments(id, message_id, kind, position, caption, metadata, created_at), message_stickers(id, message_id, sticker_id, sticker_name_snapshot, collection_name_snapshot, created_at)";
+  "id, content, sender_type, sender_id, operator_id, created_at, handling_sequence, is_read, operators(full_name, user_id), message_attachments(id, message_id, kind, position, caption, metadata, created_at), message_stickers(id, message_id, sticker_id, sticker_name_snapshot, collection_name_snapshot, created_at)";
 
 function conversationMessages(conversationId: string) {
   return supabase
@@ -409,10 +411,7 @@ function AdminConversation({ conversationId }: { conversationId: string }) {
 
   useEffect(() => {
     if (!user?.id) return;
-    supabase.rpc("mark_conversation_read", {
-      _conversation_id: conversationId,
-      _as: "admin",
-    });
+    void markConversationRead(conversationId, "admin");
   }, [conversationId, user?.id]);
 
   useEffect(() => {
@@ -421,7 +420,8 @@ function AdminConversation({ conversationId }: { conversationId: string }) {
     let initialized = false;
     let syncing = false;
     let requested = false;
-    let checkpoint: MessageCursor | null = null;
+    let checkpoint = 0;
+    let joined = false;
 
     const mergePage = (page: AdminMessage[]) => {
       setMessages((current) => mergeMessagesById(page, current));
@@ -459,28 +459,24 @@ function AdminConversation({ conversationId }: { conversationId: string }) {
             if (error) throw error;
             const page = (data ?? []) as AdminMessage[];
             mergePage(page);
-            checkpoint = page[0] ?? null;
+            checkpoint = latestHandlingSequence(page);
             setHasOlderMessages(page.length === MESSAGE_PAGE_SIZE);
             initialized = true;
           } else {
             let more = true;
             while (more && !disposed) {
-              let query = conversationMessages(conversationId);
-              if (checkpoint) {
-                query = query.or(
-                  `created_at.gt.${checkpoint.created_at},and(created_at.eq.${checkpoint.created_at},id.gt.${checkpoint.id})`,
-                );
-              }
-              const { data, error } = await query
-                .order("created_at", { ascending: true })
-                .order("id", { ascending: true })
+              const { data, error } = await conversationMessages(conversationId)
+                .gt("handling_sequence", checkpoint)
+                .order("handling_sequence", { ascending: true })
                 .limit(MESSAGE_PAGE_SIZE);
               if (disposed) return;
               if (error) throw error;
               const page = (data ?? []) as AdminMessage[];
               if (page.length) {
                 mergePage(page);
-                checkpoint = page[page.length - 1];
+                if (page.some((row) => row.sender_type === "client"))
+                  void markConversationRead(conversationId, "admin");
+                checkpoint = latestHandlingSequence(page);
               }
               more = page.length === MESSAGE_PAGE_SIZE;
             }
@@ -519,10 +515,7 @@ function AdminConversation({ conversationId }: { conversationId: string }) {
             return;
           }
           if (payload.eventType === "INSERT" && nextMessage.sender_type === "client") {
-            supabase.rpc("mark_conversation_read", {
-              _conversation_id: conversationId,
-              _as: "admin",
-            });
+            void markConversationRead(conversationId, "admin");
           }
           if (nextMessage.operator_id) {
             supabase
@@ -569,8 +562,13 @@ function AdminConversation({ conversationId }: { conversationId: string }) {
           }
         },
       )
+      .on("system", {}, (event: { extension?: string; status?: string }) => {
+        if (!disposed && joined && event.extension === "postgres_changes" && event.status === "ok")
+          void synchronize();
+      })
       .subscribe((status) => {
-        if (!disposed && status === "SUBSCRIBED") void synchronize();
+        joined = status === "SUBSCRIBED";
+        if (!disposed && joined) void synchronize();
       });
     return () => {
       disposed = true;

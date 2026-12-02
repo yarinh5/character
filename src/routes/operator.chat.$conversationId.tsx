@@ -3,8 +3,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/lib/auth";
 import { useActiveConversation } from "@/lib/activeConversation";
+import { markConversationRead } from "@/lib/readStates";
 import { useConversationPresence } from "@/lib/conversationPresence";
 import {
+  createChatReplay,
   getOldestMessageCursor,
   isNearScrollBottom,
   mergeMessagesById,
@@ -67,6 +69,7 @@ export const Route = createFileRoute("/operator/chat/$conversationId")({
 });
 
 type Msg = {
+  handling_sequence?: number | null;
   id: string;
   conversation_id: string;
   sender_type: "client" | "operator" | "admin" | "system";
@@ -150,6 +153,7 @@ export function OperatorChatPage() {
   const operatorId = operator?.id;
   const navigate = useNavigate();
   const readAccess = useConversationReadAccess(conversationId);
+  const replay = useMemo(createChatReplay, [conversationId, user?.id]);
   const readAllowed = readAccess.state === "allowed";
   const suspendReadAccess = readAccess.suspend;
   const draftScopeRef = useRef({ conversationId, userId: user?.id });
@@ -464,7 +468,7 @@ export function OperatorChatPage() {
       await refreshResponsibility();
       await refreshClientBlockStatus(c.client_id);
 
-      await supabase.rpc("cleanup_expired_conversation_locks");
+      await supabase.rpc("expire_conversation_lock", { _conversation_id: conversationId });
 
       const [
         { data: m, error: me },
@@ -533,14 +537,14 @@ export function OperatorChatPage() {
         : { data: [] as { user_id: string }[] };
       if (isStale()) return;
       setAdminOperatorUserIds((adminRoles ?? []).map((role) => role.user_id));
-      setMessages((prev) =>
-        me
-          ? []
-          : mergeMessagesById(
-              prev.filter((message) => message.conversation_id === conversationId),
-              loadedMessages,
-            ),
-      );
+      if (!me)
+        setMessages((prev) =>
+          mergeMessagesById(
+            loadedMessages,
+            prev.filter((message) => message.conversation_id === conversationId),
+          ),
+        );
+      replay.seed(loadedMessages);
       setHasOlderMessages(loadedMessages.length === MESSAGE_PAGE_SIZE);
       setNotes((n ?? []) as unknown as Note[]);
       setCustomerInfoEntries((info ?? []) as unknown as CustomerInfoEntry[]);
@@ -562,10 +566,7 @@ export function OperatorChatPage() {
       });
       setLoading(false);
 
-      await supabase.rpc("mark_conversation_read", {
-        _conversation_id: conversationId,
-        _as: "operator",
-      });
+      await markConversationRead(conversationId, "operator");
     })();
     return () => {
       cancelled = true;
@@ -577,6 +578,7 @@ export function OperatorChatPage() {
     readAccess.generation,
     readAllowed,
     refreshClientBlockStatus,
+    replay,
     refreshResponsibility,
   ]);
 
@@ -587,24 +589,33 @@ export function OperatorChatPage() {
     let joined = false;
     const accessScope = readScopeRef.current;
     const isStale = () => disposed || readScopeRef.current !== accessScope || !accessScope.allowed;
-    const reconcileMessages = async () => {
-      const { data, error } = await supabase
-        .from("messages")
-        .select(
-          "*, operators(full_name, user_id), message_attachments(id, message_id, kind, position, caption, metadata, created_at), message_stickers(id, message_id, sticker_id, sticker_name_snapshot, created_at)",
-        )
-        .eq("conversation_id", conversationId)
-        .order("created_at", { ascending: false })
-        .order("id", { ascending: false })
-        .limit(MESSAGE_PAGE_SIZE);
-      if (isStale() || error) return;
-      setMessages((prev) =>
-        mergeMessagesById(
-          prev.filter((message) => message.conversation_id === conversationId),
-          (data ?? []) as Msg[],
-        ),
-      );
-    };
+    const reconcileMessages = replay.connect<Msg>(
+      async (after) => {
+        const { data, error } = await supabase
+          .from("messages")
+          .select(
+            "*, operators(full_name, user_id), message_attachments(id, message_id, kind, position, caption, metadata, created_at), message_stickers(id, message_id, sticker_id, sticker_name_snapshot, created_at)",
+          )
+          .eq("conversation_id", conversationId)
+          .gt("handling_sequence", after)
+          .order("handling_sequence", { ascending: true })
+          .limit(MESSAGE_PAGE_SIZE);
+        if (error) throw error;
+        return (data ?? []) as Msg[];
+      },
+      (rows) => {
+        setMessages((prev) =>
+          mergeMessagesById(
+            prev.filter((message) => message.conversation_id === conversationId),
+            rows,
+          ),
+        );
+        if (rows.some((row) => row.sender_type === "client"))
+          void markConversationRead(conversationId, "operator");
+      },
+      isStale,
+      () => toast.error("טעינת הודעות נכשלה"),
+    );
     const ch = supabase
       .channel(`op-chat-${conversationId}`)
       .on(
@@ -616,7 +627,7 @@ export function OperatorChatPage() {
           filter: `conversation_id=eq.${conversationId}`,
         },
         (payload) => {
-          if (isStale()) return;
+          if (isStale() || payload.eventType === "DELETE") return;
           const newMsg = payload.new as Msg;
           shouldStickToBottomRef.current = isNearScrollBottom(scrollRef.current);
           if (payload.eventType === "UPDATE") {
@@ -663,10 +674,7 @@ export function OperatorChatPage() {
             });
           }
           if (newMsg.sender_type === "client") {
-            supabase.rpc("mark_conversation_read", {
-              _conversation_id: conversationId,
-              _as: "operator",
-            });
+            void markConversationRead(conversationId, "operator");
           }
         },
       )
@@ -771,6 +779,7 @@ export function OperatorChatPage() {
     readAccess.generation,
     readAllowed,
     refreshResponsibility,
+    replay,
     suspendReadAccess,
   ]);
 
@@ -787,13 +796,13 @@ export function OperatorChatPage() {
   }, [messages.length]);
 
   useEffect(() => {
-    if (concurrencyMode === "open") return;
+    if (!readAllowed || concurrencyMode === "open") return;
     const timer = window.setInterval(() => {
       setLockClock((tick) => tick + 1);
-      void supabase.rpc("cleanup_expired_conversation_locks");
+      void supabase.rpc("expire_conversation_lock", { _conversation_id: conversationId });
     }, 30000);
     return () => window.clearInterval(timer);
-  }, [concurrencyMode]);
+  }, [concurrencyMode, conversationId, readAllowed]);
 
   const acquireLock = async () => {
     if (concurrencyMode === "open" || !operator || lockBusy) return false;

@@ -3413,9 +3413,6 @@ export type Database = {
         Args: never;
         Returns: {
           blocked: boolean;
-          event_id: string | null;
-          event_version: number | null;
-          status: string | null;
         }[];
       };
       get_admin_restore_recovery_state: {
@@ -3549,6 +3546,17 @@ export type Database = {
       admin_set_user_role: {
         Args: { _user_id: string; _new_role: Database["public"]["Enums"]["app_role"] };
         Returns: boolean;
+      };
+      admin_save_operator_configuration: {
+        Args: {
+          _user_id: string;
+          _operation: string;
+          _full_name: string;
+          _is_active: boolean;
+          _availability_status: Database["public"]["Enums"]["availability_status"];
+          _character_ids?: string[] | null;
+        };
+        Returns: string;
       };
       admin_soft_delete_user: {
         Args: { _user_id: string };
@@ -3782,6 +3790,7 @@ export type Database = {
       };
       get_media_cleanup_backlog_for_server: { Args: never; Returns: Json };
       cleanup_expired_conversation_locks: { Args: never; Returns: number };
+      expire_conversation_lock: { Args: { _conversation_id: string }; Returns: boolean };
       complete_client_onboarding: { Args: { _payload: Json }; Returns: Json };
       create_credit_request: {
         Args: { _idempotency_key: string; _package_id: string };
@@ -4383,6 +4392,22 @@ export type Database = {
           cycle_id: string;
           state: string;
         }[];
+      };
+      get_staff_conversation_directory_page: {
+        Args: {
+          _operator_view: boolean;
+          _search?: string;
+          _status?: string;
+          _character_id?: string;
+          _before_unread?: boolean;
+          _before_activity?: string;
+          _before_id?: string;
+        };
+        Returns: { conversation_id: string; last_message_at: string | null; has_unread: boolean }[];
+      };
+      get_operator_performance_months: {
+        Args: { _operator_id: string; _from_month: string };
+        Returns: { month: string; points: number; scored_messages: number }[];
       };
       get_operator_online_context: {
         Args: { _conversation_ids: string[] };

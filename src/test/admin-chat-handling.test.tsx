@@ -20,6 +20,7 @@ type Row = ReturnType<typeof message>;
 function message(n: number, created_at: string, overrides = {}) {
   return {
     id: `00000000-0000-4000-8000-${String(9000 - n).padStart(12, "0")}`,
+    handling_sequence: n + 1,
     content: `chat row ${n}`,
     created_at,
     sender_type: "client",
@@ -141,6 +142,7 @@ beforeEach(() => {
   io.from.mockImplementation((table: string) => {
     let ascending = false;
     let filter: string | null = null;
+    let afterSequence: number | undefined;
     const query = {
       select: () => query,
       eq: () => query,
@@ -149,24 +151,21 @@ beforeEach(() => {
         ascending = opts.ascending;
         return query;
       },
-      or(condition: string) {
-        filter = condition;
+      gt(column: string, value: number) {
+        if (column !== "handling_sequence") throw new Error("unexpected replay cursor " + column);
+        filter = `${column}.gt.${value}`;
+        afterSequence = value;
         return query;
       },
       limit(size: number) {
         requests.push({ ascending, filter });
-        const ordered = [...rows].sort(
-          (a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id),
+        const ordered = [...rows].sort((a, b) =>
+          afterSequence === undefined
+            ? a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id)
+            : a.handling_sequence - b.handling_sequence,
         );
-        const cursor = filter?.match(
-          /^created_at\.gt\.([^,]+),and\(created_at\.eq\.[^,]+,id\.gt\.([^)]+)\)$/,
-        );
-        if (filter && !cursor) throw new Error("unexpected cursor " + filter);
         const page = ordered.filter(
-          (row) =>
-            !cursor ||
-            row.created_at > cursor[1] ||
-            (row.created_at === cursor[1] && row.id > cursor[2]),
+          (row) => afterSequence === undefined || row.handling_sequence > afterSequence,
         );
         return Promise.resolve({
           data: (ascending ? page : page.reverse()).slice(0, size),
@@ -216,16 +215,17 @@ it("fills the complete reconnect gap across pages, deduplicates a live insert an
     status?.("CHANNEL_ERROR");
   });
   for (let n = 1; n <= 53; n++) rows.push(message(n, timestamp(n)));
+  rows[2].created_at = "2026-11-20T11:59:59.999999Z";
   await act(async () => {
     live?.({ eventType: "INSERT", new: rows[53] });
     status?.("SUBSCRIBED");
   });
   await waitFor(() => expect(screen.getAllByText(/^chat row \d+$/)).toHaveLength(54));
   expect(screen.getAllByText(/^chat row \d+$/).map((el) => el.textContent)).toEqual(
-    rows.map((m) => m.content),
+    [rows[2], ...rows.filter((_, n) => n !== 2)].map((m) => m.content),
   );
   expect(requests.filter((r) => r.ascending).at(-1)?.filter).toContain(
-    `created_at.gt.${timestamp(50)}`,
+    `handling_sequence.gt.${rows[50].handling_sequence}`,
   );
   const reverse = sortMessagesAsc([rows[51], rows[50]]);
   expect(getOldestMessageCursor(reverse)).toEqual({

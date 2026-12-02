@@ -7,6 +7,62 @@ export type PaginatedMessageBase = {
 
 export type MessageCursor = Pick<PaginatedMessageBase, "created_at" | "id">;
 
+type SequencedMessage = { handling_sequence?: number | null };
+
+export function latestHandlingSequence(messages: readonly SequencedMessage[]) {
+  return messages.reduce((latest, row) => Math.max(latest, row.handling_sequence ?? 0), 0);
+}
+
+// A delivered Realtime INSERT can be ahead of undelivered rows. Only advance
+// after an ordered database page. The INSERT trigger serializes this sequence
+// even when wall time moves backwards. Legacy history retains its timestamp cursor.
+export function createChatReplay() {
+  let cursor: number | undefined;
+  let resume: (() => void) | undefined;
+  return {
+    seed(snapshot: readonly SequencedMessage[]) {
+      if (cursor === undefined) cursor = latestHandlingSequence(snapshot);
+      resume?.();
+    },
+    connect<T extends SequencedMessage>(
+      read: (after: number) => Promise<T[]>,
+      merge: (rows: T[]) => void,
+      isStale: () => boolean,
+      onError: () => void,
+    ) {
+      let requested = false;
+      let running = false;
+      async function synchronize() {
+        if (running || !requested || cursor === undefined || isStale()) return;
+        running = true;
+        try {
+          while (requested && !isStale()) {
+            requested = false;
+            const page = await read(cursor);
+            if (isStale()) return;
+            if (page.length) {
+              const next = latestHandlingSequence(page);
+              if (next <= cursor) throw new Error("missing_message_sequence");
+              merge(page);
+              cursor = next;
+            }
+            if (page.length === MESSAGE_PAGE_SIZE) requested = true;
+          }
+        } catch {
+          if (!isStale()) onError();
+        } finally {
+          running = false;
+        }
+      }
+      resume = () => void synchronize();
+      return () => {
+        requested = true;
+        void synchronize();
+      };
+    },
+  };
+}
+
 function subMillisecondTime(timestamp: string) {
   const fraction = /\.(\d+)/.exec(timestamp)?.[1] ?? "";
   return Number(fraction.slice(3, 6).padEnd(3, "0"));

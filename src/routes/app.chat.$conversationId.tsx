@@ -5,10 +5,11 @@ import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/lib/auth";
 import { useActiveConversation } from "@/lib/activeConversation";
 import { useConversationPresence } from "@/lib/conversationPresence";
-import { fetchReadSummary, type ReadSummary } from "@/lib/readStates";
+import { fetchReadSummary, markConversationRead, type ReadSummary } from "@/lib/readStates";
 import { trackAnalyticsEvent } from "@/lib/analyticsEvents";
 import { fetchCharacterLiveAvailability } from "@/lib/characterAvailability";
 import {
+  createChatReplay,
   getOldestMessageCursor,
   isNearScrollBottom,
   mergeMessagesById,
@@ -47,6 +48,7 @@ export const Route = createFileRoute("/app/chat/$conversationId")({
 });
 
 type Msg = {
+  handling_sequence?: number | null;
   id: string;
   conversation_id: string;
   sender_type: "client" | "operator" | "admin" | "system";
@@ -121,6 +123,7 @@ function ClientChat({
   const loadingOlderRef = useRef(false);
   const sendingRef = useRef(false);
   const pendingText = useRef<{ content: string; key: string } | null>(null);
+  const replay = useMemo(createChatReplay, [conversationId, user?.id]);
   const mounted = useRef(false);
   useEffect(() => {
     mounted.current = true;
@@ -265,24 +268,15 @@ function ClientChat({
       if (me) toast.error("שגיאה בטעינת הודעות");
       setConv(c as unknown as Conv);
       const latestMessages = sortMessagesAsc((m ?? []) as Msg[]);
-      setMessages((prev) =>
-        me
-          ? []
-          : mergeMessagesById(
-              prev.filter((message) => message.conversation_id === conversationId),
-              latestMessages,
-            ),
-      );
+      if (!me) setMessages((prev) => mergeMessagesById(latestMessages, prev));
+      replay.seed(latestMessages);
       setHasOlderMessages(latestMessages.length === MESSAGE_PAGE_SIZE);
       setCreditBalance(wallet?.balance ?? null);
       setClientAvatarUrl(profile?.avatar_url ?? null);
       setClientDisplayName(profile?.display_name ?? user?.email ?? null);
       setLoading(false);
       // mark read
-      await supabase.rpc("mark_conversation_read", {
-        _conversation_id: conversationId,
-        _as: "client",
-      });
+      await markConversationRead(conversationId, "client");
       fetchReadSummary(conversationId)
         .then(setReadSummary)
         .catch(() => undefined);
@@ -290,29 +284,40 @@ function ClientChat({
     return () => {
       cancelled = true;
     };
-  }, [conversationId, navigate, user?.email, user?.id]);
+  }, [conversationId, navigate, replay, user?.email, user?.id]);
 
   // Realtime
   useEffect(() => {
     let disposed = false;
     let joined = false;
-    const reconcileMessages = async () => {
-      const { data, error } = await supabase
-        .from("messages")
-        .select(
-          "*, message_attachments(id, message_id, kind, position, caption, metadata, created_at), message_stickers(id, message_id, sticker_id, sticker_name_snapshot, collection_name_snapshot, created_at)",
-        )
-        .eq("conversation_id", conversationId)
-        .order("created_at", { ascending: false })
-        .order("id", { ascending: false })
-        .limit(MESSAGE_PAGE_SIZE);
-      if (disposed || error) return;
-      setMessages((prev) =>
-        mergeMessagesById(
-          prev.filter((message) => message.conversation_id === conversationId),
-          (data ?? []) as Msg[],
-        ),
-      );
+    const reconcileMessages = replay.connect<Msg>(
+      async (after) => {
+        const { data, error } = await supabase
+          .from("messages")
+          .select(
+            "*, message_attachments(id, message_id, kind, position, caption, metadata, created_at), message_stickers(id, message_id, sticker_id, sticker_name_snapshot, collection_name_snapshot, created_at)",
+          )
+          .eq("conversation_id", conversationId)
+          .gt("handling_sequence", after)
+          .order("handling_sequence", { ascending: true })
+          .limit(MESSAGE_PAGE_SIZE);
+        if (error) throw error;
+        return (data ?? []) as Msg[];
+      },
+      (rows) => {
+        setMessages((prev) => mergeMessagesById(prev, rows));
+        if (rows.some((row) => row.sender_type !== "client"))
+          void markRead().catch(() => undefined);
+      },
+      () => disposed,
+      () => toast.error("שגיאה בטעינת הודעות"),
+    );
+    const markRead = async () => {
+      await markConversationRead(conversationId, "client");
+      if (!disposed) {
+        const summary = await fetchReadSummary(conversationId);
+        if (!disposed) setReadSummary(summary);
+      }
     };
     const channel = supabase
       .channel(`chat-${conversationId}`)
@@ -325,6 +330,7 @@ function ClientChat({
           filter: `conversation_id=eq.${conversationId}`,
         },
         (payload) => {
+          if (disposed || payload.eventType === "DELETE") return;
           const newMsg = payload.new as Msg;
           shouldStickToBottomRef.current = isNearScrollBottom(scrollRef.current);
           setMessages((prev) => {
@@ -338,15 +344,15 @@ function ClientChat({
               setMessages((prev) => mergeMessagesById(prev, [hydrated]));
             });
           }
-          if (newMsg.sender_type !== "client") {
-            supabase.rpc("mark_conversation_read", {
-              _conversation_id: conversationId,
-              _as: "client",
-            });
+          if (payload.eventType === "INSERT" && newMsg.sender_type !== "client") {
+            void markRead().catch(() => undefined);
+          } else {
+            fetchReadSummary(conversationId)
+              .then((summary) => {
+                if (!disposed) setReadSummary(summary);
+              })
+              .catch(() => undefined);
           }
-          fetchReadSummary(conversationId)
-            .then(setReadSummary)
-            .catch(() => undefined);
         },
       )
       .on("system", {}, (payload: { extension?: string; status?: string }) => {
@@ -361,7 +367,7 @@ function ClientChat({
       disposed = true;
       supabase.removeChannel(channel);
     };
-  }, [conversationId]);
+  }, [conversationId, replay]);
 
   // Auto-scroll only on initial load or when the user is already at the bottom.
   useEffect(() => {

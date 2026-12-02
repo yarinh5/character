@@ -133,19 +133,32 @@ beforeEach(() => {
   state.systemCallback = null;
   state.contextAllowed = true;
   state.contextFieldsAvailable = true;
-  state.contextCall.mockReset().mockImplementation(async () => ({
-    data: state.contextAllowed
-      ? [
-          {
-            conversation_id: "conversation-a",
-            client_age: state.contextFieldsAvailable ? 29 : null,
-            client_city: state.contextFieldsAvailable ? "Sensitive City" : null,
-            under_other_operator: false,
-          },
-        ]
-      : [],
-    error: null,
-  }));
+  state.contextCall.mockReset().mockImplementation(async (name: string) =>
+    name === "get_staff_conversation_directory_page"
+      ? {
+          data: [
+            {
+              conversation_id: "conversation-a",
+              last_message_at: "2026-10-19T00:00:00Z",
+              has_unread: false,
+            },
+          ],
+          error: null,
+        }
+      : {
+          data: state.contextAllowed
+            ? [
+                {
+                  conversation_id: "conversation-a",
+                  client_age: state.contextFieldsAvailable ? 29 : null,
+                  client_city: state.contextFieldsAvailable ? "Sensitive City" : null,
+                  under_other_operator: false,
+                },
+              ]
+            : [],
+          error: null,
+        },
+  );
   channel.on.mockClear();
   channel.subscribe.mockClear();
 });

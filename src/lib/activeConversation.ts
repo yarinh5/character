@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth, type AppRole } from "@/lib/auth";
 
@@ -11,26 +11,37 @@ export function useActiveConversation(
   const { user, role } = useAuth();
   const userId = user?.id;
   const activeRole = roleOverride ?? role;
+  const writes = useRef(Promise.resolve());
 
   useEffect(() => {
     if (!enabled || !userId || !conversationId || !activeRole) return;
     if (activeRole !== "client" && activeRole !== "operator" && activeRole !== "admin") return;
 
+    let active = true;
     const touch = () => {
-      void supabase.rpc("touch_active_conversation", {
-        _conversation_id: conversationId,
-        _role: activeRole,
-      });
+      writes.current = writes.current
+        .then(async () => {
+          if (active) {
+            await supabase.rpc("touch_active_conversation", {
+              _conversation_id: conversationId,
+              _role: activeRole,
+            });
+          }
+        })
+        .catch(() => undefined);
     };
 
     touch();
     const timer = window.setInterval(touch, 25000);
 
     return () => {
+      active = false;
       window.clearInterval(timer);
-      void supabase.rpc("leave_active_conversation", {
-        _conversation_id: conversationId,
-      });
+      writes.current = writes.current
+        .then(async () => {
+          await supabase.rpc("leave_active_conversation", { _conversation_id: conversationId });
+        })
+        .catch(() => undefined);
     };
   }, [accessGeneration, activeRole, conversationId, enabled, userId]);
 }

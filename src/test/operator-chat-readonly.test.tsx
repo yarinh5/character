@@ -184,6 +184,7 @@ function deferred<T>(): Deferred<T> {
 let conversationMaybeSinglePromise: Promise<QueryResult> | null = null;
 let messageRows: unknown[] = [];
 type Query = {
+  gt: (...args: unknown[]) => Query;
   eq: (...args: unknown[]) => Query;
   in: (...args: unknown[]) => Query;
   limit: (...args: unknown[]) => Query;
@@ -267,6 +268,7 @@ function queryFor(table: string): Query {
   const query = {} as Query;
   Object.assign(query, {
     eq: () => query,
+    gt: () => query,
     in: () => query,
     limit: () => query,
     maybeSingle: () =>
@@ -392,6 +394,7 @@ describe("operator chat read-only responsibility", () => {
     messageRows = [
       {
         id: "message-catch-up",
+        handling_sequence: 1,
         conversation_id: conversationId,
         sender_type: "client",
         sender_id: "00000000-0000-4000-8000-000000000031",
