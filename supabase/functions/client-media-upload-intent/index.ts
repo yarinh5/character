@@ -1,22 +1,12 @@
+import { browserPostHeaders } from "../_shared/browser-post.ts";
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const ALLOWED_CONTENT_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
 
-function headers(origin: string | null) {
-  return {
-    "Access-Control-Allow-Origin": origin ?? "null",
-    "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
-    "Access-Control-Allow-Methods": "POST, OPTIONS",
-    "Cache-Control": "private, no-store, max-age=0",
-    Vary: "Authorization, Origin",
-    "Content-Type": "application/json",
-  };
-}
-
-function errorResponse(status: number, code: string, origin: string | null) {
-  return new Response(JSON.stringify({ code }), { status, headers: headers(origin) });
+function errorResponse(status: number, code: string, headers: Headers) {
+  return new Response(JSON.stringify({ code }), { status, headers });
 }
 
 function normalizeSignedUploadUrl(supabaseUrl: string, signedUrl: string) {
@@ -28,19 +18,22 @@ function normalizeSignedUploadUrl(supabaseUrl: string, signedUrl: string) {
 }
 
 Deno.serve(async (request) => {
-  const origin = request.headers.get("Origin");
-  if (request.method === "OPTIONS")
-    return new Response(null, { status: 204, headers: headers(origin) });
-  if (request.method !== "POST") return errorResponse(404, "upload_intent_not_available", origin);
+  const headers = browserPostHeaders(
+    request,
+    Deno.env.get("AUTH_REDIRECT_ALLOWED_ORIGINS"),
+    "Authorization, Origin",
+  );
+  if (headers instanceof Response) return headers;
+  if (request.method !== "POST") return errorResponse(404, "upload_intent_not_available", headers);
 
   const authorization = request.headers.get("Authorization");
-  if (!authorization) return errorResponse(401, "unauthorized", origin);
+  if (!authorization) return errorResponse(401, "unauthorized", headers);
 
   let body: Record<string, unknown>;
   try {
     body = await request.json();
   } catch {
-    return errorResponse(400, "invalid_request", origin);
+    return errorResponse(400, "invalid_request", headers);
   }
   if (
     typeof body.conversation_id !== "string" ||
@@ -48,7 +41,7 @@ Deno.serve(async (request) => {
     typeof body.content_type !== "string" ||
     !ALLOWED_CONTENT_TYPES.has(body.content_type)
   ) {
-    return errorResponse(400, "invalid_request", origin);
+    return errorResponse(400, "invalid_request", headers);
   }
 
   const supabaseUrl = Deno.env.get("SUPABASE_URL");
@@ -58,7 +51,7 @@ Deno.serve(async (request) => {
     Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? Deno.env.get("SUPABASE_SECRET_KEY");
   if (!supabaseUrl || !publishableKey || !serviceRoleKey) {
     console.error("client_media_upload_intent_configuration_missing");
-    return errorResponse(404, "upload_intent_not_available", origin);
+    return errorResponse(404, "upload_intent_not_available", headers);
   }
 
   const caller = createClient(supabaseUrl, publishableKey, {
@@ -66,7 +59,7 @@ Deno.serve(async (request) => {
     auth: { persistSession: false, autoRefreshToken: false },
   });
   const { data: userData, error: userError } = await caller.auth.getUser();
-  if (userError || !userData.user) return errorResponse(401, "unauthorized", origin);
+  if (userError || !userData.user) return errorResponse(401, "unauthorized", headers);
 
   const { data: rows, error: createError } = await caller.rpc("create_client_media_upload_intent", {
     _conversation_id: body.conversation_id,
@@ -80,7 +73,7 @@ Deno.serve(async (request) => {
     typeof intent.source_path !== "string" ||
     typeof intent.upload_expires_at !== "string"
   ) {
-    return errorResponse(404, "upload_intent_not_available", origin);
+    return errorResponse(404, "upload_intent_not_available", headers);
   }
 
   const trusted = createClient(supabaseUrl, serviceRoleKey, {
@@ -91,7 +84,7 @@ Deno.serve(async (request) => {
     .createSignedUploadUrl(intent.source_path);
   if (signError || !signedUpload?.signedUrl) {
     console.error("client_media_upload_intent_sign_failed");
-    return errorResponse(404, "upload_intent_not_available", origin);
+    return errorResponse(404, "upload_intent_not_available", headers);
   }
 
   return new Response(
@@ -100,6 +93,6 @@ Deno.serve(async (request) => {
       upload_url: normalizeSignedUploadUrl(supabaseUrl, signedUpload.signedUrl),
       expires_at: intent.upload_expires_at,
     }),
-    { status: 200, headers: headers(origin) },
+    { status: 200, headers },
   );
 });

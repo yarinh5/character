@@ -1008,10 +1008,9 @@ Run the five concurrency commands serially and never overlap them with DB or HTT
 
 #### Edge serving and readiness
 
-Supabase's official CLI reference defines `supabase functions serve` with no function name as “Serve
-all Functions locally.” The config reference defines missing `functions.<name>.enabled` and
-`verify_jwt` values as `true`. Therefore the three unlisted Product directories are not disabled by
-their missing sections. No code/config change and no `--no-verify-jwt` flag is required.
+Serve all functions with the checked-in gateway settings. Browser functions use gateway JWT
+verification. The three maintenance workers authenticate their own dedicated bearers, and recovery
+also verifies its external authority signature.
 
 After `service.start` and `service.reset` pass, serve all functions from the repository root as one
 run-owned foreground process redirected to private evidence. The HTTP acceptance includes expired
@@ -1021,8 +1020,10 @@ or a shared stack.
 
 ```bash
 cd "$INTEGRATION_RUN_ROOT"
-edge_acceptance_env="$RUN_EVIDENCE/edge-local-acceptance.env"
-(umask 077; set -o noclobber; printf '%s\n' 'CLIENT_MEDIA_CLEANUP_ENABLED=true' >"$edge_acceptance_env") || exit 1
+CLIENT_MEDIA_CLEANUP_WORKER_TOKEN="$(node -e 'process.stdout.write(require("node:crypto").randomBytes(32).toString("hex"))')" || exit 1
+export CLIENT_MEDIA_CLEANUP_WORKER_TOKEN
+edge_acceptance_env="$(mktemp)" || exit 1
+printf '%s\n' 'CLIENT_MEDIA_CLEANUP_ENABLED=true' "CLIENT_MEDIA_CLEANUP_WORKER_TOKEN=$CLIENT_MEDIA_CLEANUP_WORKER_TOKEN" >"$edge_acceptance_env" || exit 1
 supabase functions serve --env-file "$edge_acceptance_env" \
   >"$RUN_EVIDENCE/edge-serve.stdout" \
   2>"$RUN_EVIDENCE/edge-serve.stderr" &
@@ -1049,14 +1050,14 @@ done
 test "$edge_ready" = '1'
 ```
 
-The 60 samples are one bounded readiness gate, not test retries. A `401` proves the route is served
-and JWT enforcement rejects an unauthenticated POST; it does not prove authorized behavior. The
-subsequent HTTP tests must prove authorized user/service-role paths. The local stack injects
-`SUPABASE_URL`, publishable/anon and service-role/secret variables; the acceptance env file contains
-only the non-secret cleanup opt-in. Raw status/secrets remain private. A missing function,
+The readiness gate takes up to 60 samples. A `401` establishes that the served route rejects the
+unauthenticated POST. The subsequent HTTP tests exercise authorized user and dedicated cleanup
+worker paths. The local stack injects `SUPABASE_URL`, publishable/anon and service-role/secret
+variables. The run's private temporary Edge environment file holds its disposable cleanup token.
+Keep shell tracing disabled while preparing or using it. A missing function,
 bucket (`client-media`/`character-media`), injected variable, permission or decoder stops
-HTTP/Storage-dependent work. Finalization sends `INT` to the saved Edge PID and records `wait` as a
-secondary failure if needed.
+HTTP/Storage-dependent work. Finalization sends `INT` to the saved Edge PID, waits for exit, removes
+the temporary Edge env file, and unsets `CLIENT_MEDIA_CLEANUP_WORKER_TOKEN` in the calling shell.
 
 PASS requires: DB inventory passed twice; five concurrency suites passed with barriers and zero
 owned residue; all seventeen Edge routes passed the unauthenticated 401 readiness check; the complete
@@ -1079,8 +1080,8 @@ Manual `workflow_dispatch` is separate and requires `execute_cleanup=true`.
 Activation order:
 
 1. deliver the reviewed workflow/helper and deploy the accepted migrations and Edge functions;
-2. configure `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` as repository secrets, leaving the
-   schedule variable absent/false;
+2. configure `SUPABASE_URL` and `CLIENT_MEDIA_CLEANUP_WORKER_TOKEN` as repository secrets and
+   provision the matching cleanup token in the Edge runtime, leaving the schedule variable absent/false;
 3. dispatch once with `execute_cleanup=true` and accept only a 2xx response whose body contains
    non-negative safe-integer `claimed`, `deleted`, `failed`, satisfies
    `claimed = deleted + failed`, and has `failed = 0`;

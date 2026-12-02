@@ -39,6 +39,7 @@ describe("product configuration connections", () => {
   it("requires every recovery authority binding without exposing the HMAC key", () => {
     const config = readRecoveryConnectionConfig({
       RESTORE_RECOVERY_AUTHORITY_HMAC_KEY: "secret-value",
+      RESTORE_RECOVERY_WORKER_TOKEN: "dedicated-worker-token",
       RESTORE_RECOVERY_EXPECTED_LOCK_ID: "lock-91",
       RESTORE_RECOVERY_EXPECTED_AUTHORITY_ID: "authority-91",
       RESTORE_RECOVERY_CONTRACT_VERSION: "p06-recovery-v1",
@@ -57,10 +58,13 @@ describe("product configuration connections", () => {
       authorityKeyConfigured: true as const,
     });
     expect(JSON.stringify(config)).not.toContain("secret-value");
+    expect(JSON.stringify(config)).not.toContain("dedicated-worker-token");
     expect(
       readRecoveryConnectionConfig({
         RESTORE_RECOVERY_AUTHORITY_HMAC_KEY: "secret-value",
         RESTORE_RECOVERY_EXPECTED_LOCK_ID: "lock-91",
+        RESTORE_RECOVERY_EXPECTED_AUTHORITY_ID: "authority-91",
+        RESTORE_RECOVERY_CONTRACT_VERSION: "p06-recovery-v1",
       }),
     ).toBeNull();
   });
@@ -117,6 +121,7 @@ describe("product configuration connections", () => {
       ACCOUNT_DELETION_CONFIRM_REDIRECT_URL: "https://product.example/verify-deletion",
       ACCOUNT_DELETION_CANCEL_REDIRECT_URL: "https://product.example/cancel-deletion",
       RESTORE_RECOVERY_AUTHORITY_HMAC_KEY: "must-not-leak",
+      RESTORE_RECOVERY_WORKER_TOKEN: "dedicated-worker-token",
       RESTORE_RECOVERY_EXPECTED_LOCK_ID: "lock-91",
       RESTORE_RECOVERY_EXPECTED_AUTHORITY_ID: "authority-91",
       RESTORE_RECOVERY_CONTRACT_VERSION: "p06-recovery-v1",

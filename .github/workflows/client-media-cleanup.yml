@@ -27,7 +27,7 @@ jobs:
     timeout-minutes: 4
     env:
       SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+      CLIENT_MEDIA_CLEANUP_WORKER_TOKEN: ${{ secrets.CLIENT_MEDIA_CLEANUP_WORKER_TOKEN }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -38,7 +38,7 @@ jobs:
         run: |
           set -euo pipefail
           test -n "$SUPABASE_URL"
-          test -n "$SUPABASE_SERVICE_ROLE_KEY"
+          test -n "$CLIENT_MEDIA_CLEANUP_WORKER_TOKEN"
           response_file="$(mktemp)"
           trap 'rm -f "$response_file"' EXIT
 
@@ -47,7 +47,7 @@ jobs:
             --output "$response_file" \
             --write-out "%{http_code}" \
             --request POST \
-            --header "Authorization: Bearer $SUPABASE_SERVICE_ROLE_KEY" \
+            --header "Authorization: Bearer $CLIENT_MEDIA_CLEANUP_WORKER_TOKEN" \
             --header "Content-Type: application/json" \
             --data '{"limit":25}' \
             "${SUPABASE_URL%/}/functions/v1/cleanup-client-media")"

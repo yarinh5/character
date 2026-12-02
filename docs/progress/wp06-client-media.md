@@ -101,8 +101,9 @@ LOCKED` with a due-work index.
 - The service-role-only backlog RPC reports due/exhausted/blocked counts and the oldest due time.
   Error codes are bounded and responses contain counts rather than paths, URLs, signed links or
   personal content.
-- Deployment remains deliberately disabled: the Edge endpoint requires the existing service-role
-  boundary and `CLIENT_MEDIA_CLEANUP_ENABLED=true`. A future scheduler may invoke the deployed
+- The Edge endpoint requires `CLIENT_MEDIA_CLEANUP_WORKER_TOKEN` and
+  `CLIENT_MEDIA_CLEANUP_ENABLED=true`. Its internal database client uses the service role.
+  A scheduler may invoke the deployed
   function only after the migration and live DB/Storage suites pass. No migration creates a cron
   job and opening a product screen is not an execution path.
 

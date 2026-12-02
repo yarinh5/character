@@ -1,3 +1,4 @@
+import { browserPostHeaders } from "../_shared/browser-post.ts";
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { signTimedMedia } from "../_shared/timed-media-signing.ts";
@@ -33,23 +34,12 @@ type Target =
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
-function responseHeaders(origin: string | null) {
-  return {
-    "Access-Control-Allow-Origin": origin ?? "null",
-    "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
-    "Access-Control-Allow-Methods": "POST, OPTIONS",
-    "Cache-Control": "private, no-store, max-age=0",
-    Vary: "Authorization, Origin",
-    "Content-Type": "application/json",
-  };
-}
-
 function errorResponse(
   status: number,
   code: "unauthorized" | "invalid_request" | "media_not_available",
-  origin: string | null,
+  headers: Headers,
 ) {
-  return new Response(JSON.stringify({ code }), { status, headers: responseHeaders(origin) });
+  return new Response(JSON.stringify({ code }), { status, headers });
 }
 
 function parseTarget(body: unknown): Target | null {
@@ -139,30 +129,31 @@ function parseTarget(body: unknown): Target | null {
 }
 
 Deno.serve(async (request) => {
-  const origin = request.headers.get("Origin");
-  if (request.method === "OPTIONS") {
-    return new Response(null, { status: 204, headers: responseHeaders(origin) });
-  }
-
+  const headers = browserPostHeaders(
+    request,
+    Deno.env.get("AUTH_REDIRECT_ALLOWED_ORIGINS"),
+    "Authorization, Origin",
+  );
+  if (headers instanceof Response) return headers;
   if (request.method !== "POST") {
-    return errorResponse(404, "media_not_available", origin);
+    return errorResponse(404, "media_not_available", headers);
   }
 
   const authorization = request.headers.get("Authorization");
   if (!authorization) {
-    return errorResponse(401, "unauthorized", origin);
+    return errorResponse(401, "unauthorized", headers);
   }
 
   let body: unknown;
   try {
     body = await request.json();
   } catch {
-    return errorResponse(400, "invalid_request", origin);
+    return errorResponse(400, "invalid_request", headers);
   }
 
   const target = parseTarget(body);
   if (!target) {
-    return errorResponse(400, "invalid_request", origin);
+    return errorResponse(400, "invalid_request", headers);
   }
 
   const supabaseUrl = Deno.env.get("SUPABASE_URL");
@@ -172,7 +163,7 @@ Deno.serve(async (request) => {
     Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? Deno.env.get("SUPABASE_SECRET_KEY");
   if (!supabaseUrl || !publishableKey || !serviceRoleKey) {
     console.error("media_view_url_configuration_missing");
-    return errorResponse(404, "media_not_available", origin);
+    return errorResponse(404, "media_not_available", headers);
   }
 
   const caller = createClient(supabaseUrl, publishableKey, {
@@ -181,7 +172,7 @@ Deno.serve(async (request) => {
   });
   const { data: userData, error: userError } = await caller.auth.getUser();
   if (userError || !userData.user) {
-    return errorResponse(401, "unauthorized", origin);
+    return errorResponse(401, "unauthorized", headers);
   }
 
   const trusted = createClient(supabaseUrl, serviceRoleKey, {
@@ -205,7 +196,7 @@ Deno.serve(async (request) => {
       typeof resolved.ttl_seconds !== "number" ||
       resolved.ttl_seconds < 1
     ) {
-      return errorResponse(404, "media_not_available", origin);
+      return errorResponse(404, "media_not_available", headers);
     }
 
     const { access_expires_at: accessExpiry, bucket, path, ttl_seconds: ttl } = resolved;
@@ -219,22 +210,22 @@ Deno.serve(async (request) => {
     };
     if (accessExpiry !== undefined) {
       if (typeof accessExpiry !== "string")
-        return errorResponse(404, "media_not_available", origin);
+        return errorResponse(404, "media_not_available", headers);
       const signed = await signTimedMedia(Date.parse(accessExpiry), ttl, sign);
-      if (!signed) return errorResponse(404, "media_not_available", origin);
+      if (!signed) return errorResponse(404, "media_not_available", headers);
       return new Response(JSON.stringify(signed), {
         status: 200,
-        headers: responseHeaders(origin),
+        headers,
       });
     }
 
     const url = await sign(ttl);
-    if (!url) return errorResponse(404, "media_not_available", origin);
+    if (!url) return errorResponse(404, "media_not_available", headers);
     return new Response(
       JSON.stringify({ url, expires_at: new Date(Date.now() + ttl * 1000).toISOString() }),
       {
         status: 200,
-        headers: responseHeaders(origin),
+        headers,
       },
     );
   }
@@ -263,7 +254,7 @@ Deno.serve(async (request) => {
             });
 
   if (resolveError || typeof previewPath !== "string" || !previewPath) {
-    return errorResponse(404, "media_not_available", origin);
+    return errorResponse(404, "media_not_available", headers);
   }
 
   const bucket =
@@ -277,7 +268,7 @@ Deno.serve(async (request) => {
     .createSignedUrl(previewPath, target.ttlSeconds);
   if (signError || !signedUrl?.signedUrl) {
     console.error("media_view_url_sign_failed");
-    return errorResponse(404, "media_not_available", origin);
+    return errorResponse(404, "media_not_available", headers);
   }
 
   return new Response(
@@ -285,6 +276,6 @@ Deno.serve(async (request) => {
       url: signedUrl.signedUrl,
       expires_at: new Date(Date.now() + target.ttlSeconds * 1000).toISOString(),
     }),
-    { status: 200, headers: responseHeaders(origin) },
+    { status: 200, headers },
   );
 });

@@ -1,5 +1,6 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
+import { hasWorkerBearer } from "../_shared/worker-auth.ts";
 import { runDeletionWorkflowStep, type DeletionKind } from "./orchestration.ts";
 import { createDeletionWorkflowIo } from "./worker-io.ts";
 
@@ -13,7 +14,11 @@ Deno.serve(async (request) => {
   if (request.method !== "POST") return json(404, { code: "not_found" });
   const url = Deno.env.get("SUPABASE_URL");
   const service = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? Deno.env.get("SUPABASE_SECRET_KEY");
-  if (!url || !service || request.headers.get("Authorization") !== `Bearer ${service}`) {
+  if (
+    !url ||
+    !service ||
+    !hasWorkerBearer(request.headers.get("Authorization"), Deno.env.get("DELETION_WORKER_TOKEN"))
+  ) {
     return json(401, { code: "unauthorized" });
   }
   if (Deno.env.get("DELETION_WORKFLOW_ENABLED") !== "true") {

@@ -33,7 +33,8 @@ describe("client media cleanup schedule contract", () => {
     const workflow = readFileSync(workflowPath, "utf8");
 
     expect(workflow).toContain("secrets.SUPABASE_URL");
-    expect(workflow).toContain("secrets.SUPABASE_SERVICE_ROLE_KEY");
+    expect(workflow).toContain("secrets.CLIENT_MEDIA_CLEANUP_WORKER_TOKEN");
+    expect(workflow).not.toContain("SUPABASE_SERVICE_ROLE_KEY");
     expect(workflow).toContain("/functions/v1/cleanup-client-media");
     expect(workflow).toContain('"limit":25');
     expect(workflow).toContain("validate-client-media-cleanup-result.mjs");

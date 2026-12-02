@@ -1,5 +1,6 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
+import { hasWorkerBearer } from "../_shared/worker-auth.ts";
 import {
   runClientMediaCleanup,
   type ClientMediaCleanupClaim,
@@ -24,7 +25,10 @@ Deno.serve(async (request) => {
   if (
     !serviceRoleKey ||
     !supabaseUrl ||
-    request.headers.get("Authorization") !== `Bearer ${serviceRoleKey}`
+    !hasWorkerBearer(
+      request.headers.get("Authorization"),
+      Deno.env.get("CLIENT_MEDIA_CLEANUP_WORKER_TOKEN"),
+    )
   ) {
     return jsonResponse(401, { code: "unauthorized" });
   }

@@ -1,7 +1,7 @@
 BEGIN;
 CREATE EXTENSION IF NOT EXISTS pgtap WITH SCHEMA extensions;
 SET LOCAL search_path = extensions, public, pg_catalog;
-SELECT plan(27);
+SELECT plan(30);
 
 INSERT INTO auth.users (id, aud, role, email, email_confirmed_at)
 VALUES
@@ -186,6 +186,20 @@ SELECT throws_ok(
        '00000000-0000-4000-8000-0000000d0615', 3, 'release-fixture-lock', repeat('a', 64)) $$,
   'P0001', 'restore_recovery_release_not_authorized', 'stale release cannot open the gate'
 );
+SELECT throws_ok(
+  $$ SELECT public.complete_restore_recovery_release_for_server(
+       '00000000-0000-4000-8000-0000000d0615', 4, 'release-fixture-lock', NULL) $$,
+  'P0001', 'restore_recovery_release_not_authorized', 'release requires an explicit evidence digest'
+);
+SELECT throws_ok(
+  $$ SELECT public.complete_restore_recovery_release_for_server(
+       '00000000-0000-4000-8000-0000000d0615', 4, 'release-fixture-lock', repeat('z', 64)) $$,
+  'P0001', 'restore_recovery_release_not_authorized', 'malformed evidence cannot authorize release'
+);
+RESET ROLE;
+SELECT is((SELECT access_state FROM private.restore_recovery_control WHERE singleton), 'blocked',
+          'rejected evidence leaves recovery blocked');
+SET LOCAL ROLE service_role;
 SELECT is(public.complete_restore_recovery_release_for_server(
   '00000000-0000-4000-8000-0000000d0615', 4, 'release-fixture-lock', repeat('a', 64)),
   'reopened', 'only the current approved release can reopen the gate');

@@ -1,5 +1,11 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
+import { hasWorkerBearer } from "../_shared/worker-auth.ts";
+import {
+  recoveryReleaseArguments,
+  validRecoveryEvent,
+  validRecoveryEvidenceHash,
+} from "./validation.ts";
 import { runRestoreRecoveryImport, type RestoreRecoveryImport } from "./orchestration.ts";
 import { runRestoreDeletionReplay, type ReplayClaim } from "./replay.ts";
 import { runDeletionWorkflowStep } from "../process-deletion-workflows/orchestration.ts";
@@ -37,11 +43,16 @@ async function validSignature(raw: string, signature: string, secret: string) {
 
 Deno.serve(async (request) => {
   if (request.method !== "POST") return json(404, { code: "not_found" });
+  const workerToken = Deno.env.get("RESTORE_RECOVERY_WORKER_TOKEN");
+  if (!hasWorkerBearer(request.headers.get("Authorization"), workerToken)) {
+    return json(401, { code: "unauthorized" });
+  }
   const url = Deno.env.get("SUPABASE_URL");
   const service = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? Deno.env.get("SUPABASE_SECRET_KEY");
   const hmacKey = Deno.env.get("RESTORE_RECOVERY_AUTHORITY_HMAC_KEY");
   const recoveryConfig = readRecoveryConnectionConfig({
     RESTORE_RECOVERY_AUTHORITY_HMAC_KEY: hmacKey,
+    RESTORE_RECOVERY_WORKER_TOKEN: workerToken,
     RESTORE_RECOVERY_EXPECTED_LOCK_ID: Deno.env.get("RESTORE_RECOVERY_EXPECTED_LOCK_ID"),
     RESTORE_RECOVERY_EXPECTED_AUTHORITY_ID: Deno.env.get("RESTORE_RECOVERY_EXPECTED_AUTHORITY_ID"),
     RESTORE_RECOVERY_CONTRACT_VERSION: Deno.env.get("RESTORE_RECOVERY_CONTRACT_VERSION"),
@@ -51,9 +62,6 @@ Deno.serve(async (request) => {
   });
   if (!url || !service || !hmacKey || !recoveryConfig) {
     return json(503, { code: "recovery_authority_not_configured" });
-  }
-  if (request.headers.get("Authorization") !== `Bearer ${service}`) {
-    return json(401, { code: "unauthorized" });
   }
   const raw = await request.text();
   const signature = request.headers.get("x-recovery-signature") ?? "";
@@ -122,19 +130,13 @@ Deno.serve(async (request) => {
       eventVersion: number;
       authorizationEvidenceHash?: string;
     };
-    if (
-      typeof replay.eventId !== "string" ||
-      !idPattern.test(replay.eventId) ||
-      !Number.isSafeInteger(replay.eventVersion) ||
-      replay.eventVersion < 1 ||
-      replay.eventVersion > 2_147_483_647
-    )
+    if (!validRecoveryEvent(replay.eventId, replay.eventVersion))
       return json(400, { code: "invalid_recovery_replay_event" });
     const event = { _event_id: replay.eventId, _event_version: replay.eventVersion };
     try {
       if (body.action === "authorize_replay") {
         const hash = replay.authorizationEvidenceHash;
-        if (typeof hash !== "string" || !/^[a-f0-9]{64}$/.test(hash)) {
+        if (!validRecoveryEvidenceHash(hash)) {
           return json(400, { code: "recovery_replay_authorization_invalid" });
         }
         await rpc("authorize_restore_deletion_replay_for_server", {
@@ -202,21 +204,10 @@ Deno.serve(async (request) => {
     if (!recoveryConfig.releaseEnabled) {
       return json(503, { code: "recovery_release_disabled" });
     }
-    const release = body.payload as {
-      eventId: string;
-      eventVersion: number;
-      externalLockId: string;
-      releaseEvidenceHash: string;
-      externalAuthorityId: string;
-      contractVersion: string;
-    };
+    const release = recoveryReleaseArguments(body.payload);
+    if (!release) return json(400, { code: "invalid_recovery_release" });
     try {
-      const status = await rpc("complete_restore_recovery_release_for_server", {
-        _event_id: release.eventId,
-        _event_version: release.eventVersion,
-        _external_lock_id: release.externalLockId,
-        _release_evidence_hash: release.releaseEvidenceHash,
-      });
+      const status = await rpc("complete_restore_recovery_release_for_server", release);
       return json(200, { status });
     } catch (error) {
       return json(409, {

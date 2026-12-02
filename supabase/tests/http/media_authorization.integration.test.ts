@@ -1179,6 +1179,29 @@ DELETE FROM private.gift_reward_events WHERE purchase_id IN (
     assertSafeBusinessError(adminCatalog.error, "operator_record_required");
   });
 
+  it("rejects browser media requests from an unlisted origin before processing the body", async () => {
+    const endpoints = [
+      "media-view-url",
+      "admin-media-upload-intent",
+      "admin-sticker-upload-intent",
+      "client-media-upload-intent",
+      "client-media-finalize",
+      "delete-character-media",
+      "delete-sticker-media",
+      "process-character-media",
+      "process-sticker-media",
+    ];
+    for (const name of endpoints) {
+      const { error } = await owner.functions.invoke(name, {
+        headers: { Origin: "https://unlisted-origin.example.invalid" },
+        body: {},
+      });
+      const response = error?.context as Response | undefined;
+      expect(response?.status, name).toBe(403);
+      expect(await response?.json(), name).toEqual({ code: "origin_not_allowed" });
+    }
+  });
+
   it("allows only assigned Operators to catalog and reserve media", async () => {
     const catalog = await assigned.rpc("get_operator_media_catalog", {
       _conversation_id: ids.conversation,
@@ -1635,7 +1658,10 @@ DELETE FROM private.gift_reward_events WHERE purchase_id IN (
       .eq("id", uploadId);
     expect(expired.error).toBeNull();
 
-    const cleanup = await service.functions.invoke("cleanup-client-media", {
+    const workerToken = process.env.CLIENT_MEDIA_CLEANUP_WORKER_TOKEN;
+    if (!workerToken) throw new Error("Local cleanup worker token is missing");
+    const cleanup = await createAnonymousClient().functions.invoke("cleanup-client-media", {
+      headers: { Authorization: `Bearer ${workerToken}` },
       body: { limit: 25 },
     });
     expect(cleanup.error).toBeNull();

@@ -1,7 +1,7 @@
 BEGIN;
 CREATE EXTENSION IF NOT EXISTS pgtap WITH SCHEMA extensions;
 SET LOCAL search_path = extensions, public, pg_catalog;
-SELECT plan(54);
+SELECT plan(56);
 
 SELECT has_table('private', 'restore_recovery_events', 'restore recovery event ledger exists');
 SELECT has_table('private', 'restore_recovery_requirements', 'recovery requirements exist');
@@ -88,13 +88,17 @@ RESET ROLE;
 SET LOCAL ROLE anon;
 SET LOCAL request.jwt.claims = '{"role":"anon"}';
 SELECT results_eq(
-  $$ SELECT blocked FROM public.get_restore_recovery_access_state() $$,
-  ARRAY[TRUE], 'the public recovery endpoint reports access blocked'
+  $$ SELECT to_jsonb(state) FROM (SELECT * FROM public.get_restore_recovery_access_state()) state $$,
+  $$ VALUES ('{"blocked":true}'::jsonb) $$, 'the public gate exposes only the blocked flag'
 );
 RESET ROLE;
 
 SET LOCAL ROLE authenticated;
 SET LOCAL request.jwt.claims = '{"role":"authenticated","sub":"00000000-0000-4000-8000-0000000d0602"}';
+SELECT throws_ok(
+  $$ SELECT * FROM public.get_admin_restore_recovery_state() $$,
+  '42501', 'admin_required', 'ordinary authenticated users cannot fetch the recovery event details'
+);
 SELECT is_empty(
   $$ SELECT id FROM public.conversations WHERE id = '00000000-0000-4000-8000-0000000d0604' $$,
   'the same authenticated client cannot read the conversation during recovery'
@@ -107,6 +111,9 @@ RESET ROLE;
 
 SET LOCAL ROLE authenticated;
 SET LOCAL request.jwt.claims = '{"role":"authenticated","sub":"00000000-0000-4000-8000-0000000d0601"}';
+SELECT ok(EXISTS(SELECT 1 FROM public.get_admin_restore_recovery_state()
+                 WHERE event_id = '00000000-0000-4000-8000-0000000d0605' AND event_version = 1),
+          'an authenticated admin retains access to the detailed recovery status');
 SELECT throws_ok(
   $$ SELECT public.admin_approve_restore_recovery('00000000-0000-4000-8000-0000000d0605', 1, 'fixture approval') $$,
   'P0001', 'restore_recovery_requirements_incomplete',

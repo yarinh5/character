@@ -57,3 +57,13 @@ entrypoint = "./functions/process-character-media/index.ts"
 enabled = true
 verify_jwt = true
 entrypoint = "./functions/delete-character-media/index.ts"
+
+# These workers authenticate their own server-only bearer. Recovery also verifies its authority HMAC.
+[functions.cleanup-client-media]
+verify_jwt = false
+
+[functions.process-deletion-workflows]
+verify_jwt = false
+
+[functions.process-restore-recovery]
+verify_jwt = false

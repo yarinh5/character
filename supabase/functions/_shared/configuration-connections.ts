@@ -99,7 +99,14 @@ export function readRecoveryConnectionConfig(
   const expectedAuthorityId = environment.RESTORE_RECOVERY_EXPECTED_AUTHORITY_ID?.trim();
   const contractVersion = environment.RESTORE_RECOVERY_CONTRACT_VERSION?.trim();
   const authorityKey = environment.RESTORE_RECOVERY_AUTHORITY_HMAC_KEY;
-  if (!expectedLockId || !expectedAuthorityId || !contractVersion || !authorityKey) return null;
+  if (
+    !expectedLockId ||
+    !expectedAuthorityId ||
+    !contractVersion ||
+    !authorityKey ||
+    !environment.RESTORE_RECOVERY_WORKER_TOKEN
+  )
+    return null;
   return {
     expectedLockId,
     expectedAuthorityId,
