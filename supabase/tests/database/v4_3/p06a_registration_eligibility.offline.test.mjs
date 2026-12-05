@@ -11,6 +11,11 @@ const migrationPath = path.join(
 const migration = await readFile(migrationPath, "utf8");
 const config = await readFile(path.join(root, "supabase/config.toml"), "utf8");
 const route = await readFile(path.join(root, "src/routes/register.tsx"), "utf8");
+const entry = await readFile(path.join(root, "src/components/closer/CloserEntry.tsx"), "utf8");
+const form = await readFile(
+  path.join(root, "src/components/closer/CloserRegistration.tsx"),
+  "utf8",
+);
 const adminSettings = await readFile(path.join(root, "src/routes/admin.settings.tsx"), "utf8");
 
 assert.match(migration, /CREATE OR REPLACE FUNCTION public\.before_user_created_hook\s*\(/i);
@@ -28,8 +33,12 @@ assert.doesNotMatch(migration, /UPDATE\s+auth\.users[\s\S]*email_confirmed_at/i)
 
 assert.match(config, /\[auth\.hook\.before_user_created\]/);
 assert.match(config, /pg-functions:\/\/postgres\/public\/before_user_created_hook/);
-assert.doesNotMatch(route, /supabase\.auth\.signUp/);
-assert.match(route, /registerClient/);
+for (const source of [route, entry, form]) assert.doesNotMatch(source, /supabase\.auth\.signUp/);
+assert.match(route, /<CloserEntry\s+mode="register"/);
+assert.match(entry, /mode\s*===\s*"register"\s*&&\s*\(\s*<CloserRegistration\b/);
+assert.match(form, /import\s*\{\s*registerClient\s*\}\s*from\s*"@\/lib\/registration\.functions"/);
+assert.match(form, /const\s+register\s*=\s*useServerFn\(registerClient\)/);
+assert.match(form, /await\s+register\(\s*\{\s*data:/);
 assert.match(adminSettings, /admin_set_registration_state/);
 assert.match(adminSettings, /registrationChangeReason/);
 
