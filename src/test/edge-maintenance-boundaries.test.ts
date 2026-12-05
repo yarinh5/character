@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { browserPostHeaders } from "../../supabase/functions/_shared/browser-post";
+import { clientMediaBrowserHeaders } from "../../supabase/functions/_shared/client-media-browser";
 import { hasWorkerBearer } from "../../supabase/functions/_shared/worker-auth";
 import { recoveryReleaseArguments } from "../../supabase/functions/process-restore-recovery/validation";
 
@@ -47,6 +48,43 @@ describe("browser media origins", () => {
     expect(headers).toBeInstanceOf(Headers);
     expect((headers as Headers).has("Access-Control-Allow-Origin")).toBe(false);
     expect((check(undefined, "OPTIONS", origins) as Response).status).toBe(403);
+  });
+});
+
+describe("client image upload origins", () => {
+  const loopback = "http://127.0.0.1:5173";
+  const configured = "https://app.example.test";
+  function check(origin: string, origins?: string) {
+    return clientMediaBrowserHeaders(
+      new Request("https://edge.example.test", {
+        method: "OPTIONS",
+        headers: { Origin: origin },
+      }),
+      origins,
+    );
+  }
+
+  it.each([loopback, configured])("allows the exact local or configured origin: %s", (origin) => {
+    const result = check(origin, origin === configured ? configured : undefined) as Response;
+    expect(result.status).toBe(204);
+    expect(result.headers.get("Access-Control-Allow-Origin")).toBe(origin);
+  });
+
+  it.each(["http://127.0.0.1:5174", "http://localhost:5173", "https://untrusted.example", "null"])(
+    "rejects all other origins, including when the configured list has a wildcard: %s",
+    (origin) => {
+      const result = check(origin, "*") as Response;
+      expect(result.status).toBe(403);
+      expect(result.headers.has("Access-Control-Allow-Origin")).toBe(false);
+    },
+  );
+
+  it("does not add the local exception to any other function", () => {
+    const request = new Request("https://edge.example.test", {
+      method: "OPTIONS",
+      headers: { Origin: loopback },
+    });
+    expect((browserPostHeaders(request, undefined) as Response).status).toBe(403);
   });
 });
 

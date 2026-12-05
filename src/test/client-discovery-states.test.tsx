@@ -12,6 +12,7 @@ const state = vi.hoisted(() => ({
   isLoading: false,
   isRefreshing: false,
   isError: false,
+  error: null as { code: string; message: string } | null,
   isEmpty: true,
   isSwipePending: false,
   isFavoritePending: false,
@@ -29,7 +30,14 @@ vi.mock("@tanstack/react-router", () => ({
   useNavigate: () => state.navigate,
   Outlet: () => null,
 }));
-vi.mock("@/lib/auth", () => ({ useAuth: () => ({ user: { id: "client-a" } }) }));
+vi.mock("@/lib/auth", () => ({
+  useAuth: () => ({
+    user: { id: "client-a", email_confirmed_at: "2026-12-01T10:00:00Z" },
+    session: { user: { id: "client-a" } },
+    loading: false,
+    role: "client",
+  }),
+}));
 vi.mock("@/lib/analyticsEvents", () => ({ trackAnalyticsEvent: vi.fn() }));
 vi.mock("@/integrations/supabase/client", () => ({ supabase: { rpc: state.rpc } }));
 vi.mock("@/hooks/useDiscovery", async (importOriginal) => {
@@ -111,6 +119,7 @@ beforeEach(() => {
   state.isLoading = false;
   state.isRefreshing = false;
   state.isError = false;
+  state.error = null;
   state.isEmpty = true;
   state.isFavorite = false;
   state.isSwipePending = false;
@@ -123,6 +132,27 @@ beforeEach(() => {
 });
 
 describe("client discovery states", () => {
+  it("sends a confirmed client directly to onboarding on the registration eligibility denial", () => {
+    state.error = { code: "42501", message: "client_registration_not_eligible" };
+    state.isError = true;
+    render(<Page />);
+    expect(state.navigate).toHaveBeenCalledWith({ to: "/app/onboarding", replace: true });
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "גלו דמויות" })).not.toBeInTheDocument();
+  });
+
+  it.each([
+    { code: "42501", message: "permission denied" },
+    { code: "42501", message: "client_registration_not_eligible: other failure" },
+    { code: "XX000", message: "client_registration_not_eligible" },
+  ])("keeps unrelated discovery denials blocked: %j", (error) => {
+    state.error = error;
+    state.isError = true;
+    render(<Page />);
+    expect(state.navigate).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert")).toHaveTextContent("טעינת הדמויות נכשלה");
+  });
+
   it("uses a neutral empty message without filters and does not invent the reason", () => {
     render(<Page />);
     expect(screen.getByText("אין דמויות להצגה כרגע")).toBeInTheDocument();

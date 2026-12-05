@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useEffect, useId, useMemo, useRef, useState, type ReactElement } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/lib/auth";
+import { createChatUuid } from "@/lib/chatUuid";
 import { useActiveConversation } from "@/lib/activeConversation";
 import { useConversationPresence } from "@/lib/conversationPresence";
 import { fetchReadSummary, markConversationRead, type ReadSummary } from "@/lib/readStates";
@@ -241,6 +242,9 @@ function ClientChat({
     olderPageCursorRef.current = null;
     shouldStickToBottomRef.current = true;
     (async () => {
+      // Don't send the four initial reads for an effect already cleaned up in this turn.
+      await Promise.resolve();
+      if (cancelled) return;
       setLoading(true);
       const [{ data: c, error: ce }, { data: m, error: me }, { data: wallet }, { data: profile }] =
         await Promise.all([
@@ -427,7 +431,7 @@ function ClientChat({
     const unconfirmed = "לא התקבל אישור לשליחה. אפשר לנסות שוב בלי לערוך את הטיוטה.";
     try {
       const key =
-        pendingText.current?.content === content ? pendingText.current.key : crypto.randomUUID();
+        pendingText.current?.content === content ? pendingText.current.key : createChatUuid();
       pendingText.current = { content, key };
       const { data, error } = await supabase.rpc("send_client_message", {
         _conversation_id: conversationId,
@@ -862,7 +866,7 @@ function ReportDialog({
     const request =
       pending.current?.reason === brief && pending.current.details === note
         ? pending.current
-        : { id: crypto.randomUUID(), reason: brief, details: note };
+        : { id: createChatUuid(), reason: brief, details: note };
     pending.current = request;
     inFlight.current = true;
     setSubmitting(true);

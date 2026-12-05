@@ -94,11 +94,11 @@ SELECT is(
 );
 RESET ROLE;
 
-SELECT is((SELECT balance FROM public.credit_wallets WHERE user_id = '00000000-0000-4000-8000-000000060001'), 10, 'Finalize charges exactly ten credits once');
+SELECT is((SELECT balance FROM public.credit_wallets WHERE user_id = '00000000-0000-4000-8000-000000060001'), 19, 'Finalize charges exactly one credit once');
 SELECT results_eq(
   $$SELECT amount, reason, message_id, message_attachment_id
     FROM public.credit_transactions WHERE user_id = '00000000-0000-4000-8000-000000060001'$$,
-  $$SELECT -10, 'Client image spend'::text,
+  $$SELECT -1, 'Client image spend'::text,
       (current_setting('wp06.finalize')::jsonb->'message'->>'id')::uuid,
       (current_setting('wp06.finalize')::jsonb->'attachment'->>'id')::uuid$$,
   'Finalize creates exactly one linked credit transaction for the client'

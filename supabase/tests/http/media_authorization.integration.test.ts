@@ -1630,7 +1630,7 @@ DELETE FROM private.gift_reward_events WHERE purchase_id IN (
       .eq("user_id", userId(emails.owner))
       .single();
     expect(walletBefore.error).toBeNull();
-    expect(walletBefore.data?.balance).toBeGreaterThanOrEqual(10);
+    expect(walletBefore.data?.balance).toBeGreaterThanOrEqual(1);
     const intent = await owner.functions.invoke("client-media-upload-intent", {
       body: { conversation_id: ids.conversation, content_type: "image/png" },
     });
@@ -1698,8 +1698,8 @@ DELETE FROM private.gift_reward_events WHERE purchase_id IN (
       };
     };
     const expectedFinancialState = {
-      balance: walletBefore.data!.balance - 10,
-      transactions: [{ amount: -10, message_id: first.message.id }],
+      balance: walletBefore.data!.balance - 1,
+      transactions: [{ amount: -1, message_id: first.message.id }],
       transactionCount: 1,
       messageCount: 1,
     };

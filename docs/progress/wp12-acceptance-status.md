@@ -1,5 +1,17 @@
 # WP12 acceptance status (2026-11-26)
 
+## Chat opening performance
+
+Owner disposition, 2026-12-04: the local performance target is met for the chat-opening change. The [handoff](../engineering-handoff-m208.md#client-profile-and-conversations-navigation-2026-12-04) separates development timings for existing chats against hosted Supabase, actual new chats against local Supabase, and local artificial latency.
+
+Still open for the combined WP12 gate, not a new optimization cycle:
+
+- Measure the built application, not Vite development mode; identify the exact source and build.
+- Measure a genuinely new conversation against an isolated hosted Supabase target with synthetic data, from Start to a writable composer. Do not substitute a revisit or simulated latency.
+- Measure multi-user performance under the existing WP12 load profile and acceptance criteria. Single-client medians do not establish a load result.
+
+## Prior acceptance records
+
 - P06-A local Auth admission continuation (2026-11-27): on the task-only project and pinned dedicated Engine, a direct synthetic signup without a nonce was rejected by the live Auth hook, while a nonce issued through the service-role RPC admitted one synthetic account and created exactly one eligibility, client-role and client-profile record with no premature bonus. Exact-ID cleanup and independent readback returned Auth users, admissions, rate-limit rows, analytics events and credit transactions to zero. The disposable WSL holder ended. Local security advisors found zero ERROR issues and one classified search-path warning on a pure private CASE function without unqualified object lookups or client EXECUTE rights. This is focused Auth/hook evidence; email verification, onboarding, bot-provider protection and the full registration UI remain open. Script and checks: `F:/project love/character/.codex-task/product-local-integrated-20261127-01/REPORT.md`.
 
 - Current isolated local continuation (2026-11-27): after remeasurement, C: and F: free space were 62.72/138.44 GiB before runtime and 62.77/138.45 GiB afterward, above the approved 48/64 GiB thresholds. The F: task copy of the current product source used a unique Supabase project and the dedicated Engine, with WSL NAT and Windows loopback-only port publishing. On the lock updated in local commit `acc4770298ddd6b4f161556740a4c0609b48dd90`, typecheck, client/SSR build and full Vitest 851/851 passed. Two DB passes passed 1415/1415 each across 42 files; all five concurrency suites passed; two eight-file HTTP passes passed 53/53 each with event and fixture baselines restored; all 17 Edge routes returned 401 unauthenticated. The task-owned Edge serve process ended, while the task Supabase stack remains for follow-on work. This is scoped local acceptance, not a signed integrated Product run or Product PASS. The old 573/135 binding does not identify this current source. Details and resource ownership: `F:/project love/character/.codex-task/product-local-integrated-20261127-01/REPORT.md`.

@@ -5,6 +5,9 @@ const io = vi.hoisted(() => ({
   rpc: vi.fn(),
   serviceRpc: vi.fn(),
   createUser: vi.fn(),
+  updateUserById: vi.fn(),
+  callerRole: vi.fn(),
+  resetProfiles: vi.fn(),
   audit: vi.fn(),
   intent: vi.fn(),
   operatorInsert: vi.fn(),
@@ -28,7 +31,7 @@ vi.mock("@tanstack/react-start", () => ({
         return this;
       },
       handler(run: (input: { data: unknown; context: unknown }) => Promise<unknown>) {
-        return (input: { data: unknown; context: unknown }) =>
+        return async (input: { data: unknown; context: unknown }) =>
           run({ data: validator(input.data), context: input.context });
       },
     };
@@ -39,7 +42,7 @@ vi.mock("@/integrations/supabase/client.server", () => ({
   supabaseAdmin: {
     from: io.from,
     rpc: io.serviceRpc,
-    auth: { admin: { createUser: io.createUser } },
+    auth: { admin: { createUser: io.createUser, updateUserById: io.updateUserById } },
   },
 }));
 vi.mock("@/lib/audit.server", () => ({ beginAdminAudit: io.intent }));
@@ -48,6 +51,7 @@ import {
   adminConvertOperatorToClient,
   adminCreateOperatorUser,
   adminPromoteClientToOperator,
+  adminSetOperatorPassword,
   adminUpdateOperator,
 } from "@/lib/admin-operators.functions";
 
@@ -59,6 +63,7 @@ const create = adminCreateOperatorUser as unknown as (input: unknown) => Promise
 const promote = adminPromoteClientToOperator as unknown as (input: unknown) => Promise<unknown>;
 const convert = adminConvertOperatorToClient as unknown as (input: unknown) => Promise<unknown>;
 const update = adminUpdateOperator as unknown as (input: unknown) => Promise<unknown>;
+const setPassword = adminSetOperatorPassword as unknown as (input: unknown) => Promise<unknown>;
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -79,7 +84,18 @@ beforeEach(() => {
     error: null,
   }));
   io.intent.mockResolvedValue(io.audit);
+  io.audit.mockResolvedValue(undefined);
   io.createUser.mockResolvedValue({ data: { user: { id: userId } }, error: null });
+  io.updateUserById.mockResolvedValue({ data: { user: { id: userId } }, error: null });
+  io.callerRole.mockReturnValue({ role: "admin" });
+  io.resetProfiles.mockReturnValue(
+    [adminId, userId].map((id) => ({
+      user_id: id,
+      status: "active",
+      deleted_at: null,
+      pii_archived_at: null,
+    })),
+  );
   io.operatorInsert.mockReturnValue({
     select: () => ({ single: async () => ({ data: { id: operatorId }, error: null }) }),
   });
@@ -102,7 +118,7 @@ beforeEach(() => {
       return {
         select: () => ({
           eq: () => ({
-            eq: () => ({ maybeSingle: async () => ({ data: { role: "admin" }, error: null }) }),
+            eq: () => ({ maybeSingle: async () => ({ data: io.callerRole(), error: null }) }),
             data: io.targetRoles(),
             error: null,
           }),
@@ -114,6 +130,7 @@ beforeEach(() => {
       return {
         select: () => ({
           eq: () => ({ maybeSingle: async () => ({ data: { user_id: userId }, error: null }) }),
+          in: async () => ({ data: io.resetProfiles(), error: null }),
         }),
         update: () => ({ eq: async () => ({ error: null }) }),
       };
@@ -139,6 +156,91 @@ beforeEach(() => {
     if (table === "client_profiles")
       return { select: io.clientProfileRead, insert: vi.fn().mockResolvedValue({ error: null }) };
     throw new Error(`Unexpected table: ${table}`);
+  });
+});
+
+describe("admin sets an operator's password", () => {
+  const password = "  chosen-password-42  ";
+  const request = { data: { operator_id: operatorId, password }, context };
+
+  it("writes an audit intent before changing the exact chosen password and never logs it", async () => {
+    io.targetRoles.mockReturnValue([{ role: "operator" }]);
+    await expect(setPassword(request)).resolves.toEqual({ ok: true });
+    expect(io.updateUserById).toHaveBeenCalledExactlyOnceWith(userId, { password });
+    expect(io.intent).toHaveBeenCalledExactlyOnceWith(
+      adminId,
+      "operator.password_set",
+      "operator",
+      operatorId,
+      { user_id: userId },
+    );
+    expect(io.audit).toHaveBeenCalledExactlyOnceWith();
+    expect(io.intent.mock.invocationCallOrder[0]).toBeLessThan(
+      io.updateUserById.mock.invocationCallOrder[0],
+    );
+    expect(io.audit.mock.invocationCallOrder[0]).toBeGreaterThan(
+      io.updateUserById.mock.invocationCallOrder[0],
+    );
+  });
+
+  it.each(["", "short", "a".repeat(129)])(
+    "rejects passwords outside the existing policy",
+    async (invalid) => {
+      await expect(
+        setPassword({ ...request, data: { ...request.data, password: invalid } }),
+      ).rejects.toThrow();
+      expect(io.updateUserById).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ["no caller role", () => io.callerRole.mockReturnValue(null)],
+    [
+      "inactive caller",
+      () => io.resetProfiles.mockReturnValue([{ user_id: userId, status: "active" }]),
+    ],
+    [
+      "archived operator",
+      () =>
+        io.operatorRecord.mockReturnValue({
+          id: operatorId,
+          user_id: userId,
+          deleted_at: "archived",
+        }),
+    ],
+    [
+      "admin target",
+      () => io.targetRoles.mockReturnValue([{ role: "operator" }, { role: "admin" }]),
+    ],
+    ["client target", () => io.targetRoles.mockReturnValue([{ role: "client" }])],
+    [
+      "archived profile",
+      () =>
+        io.resetProfiles.mockReturnValue([
+          { user_id: adminId, status: "active", deleted_at: null, pii_archived_at: null },
+          { user_id: userId, status: "active", deleted_at: null, pii_archived_at: "archived" },
+        ]),
+    ],
+  ])("does not reset for %s", async (_name, configure) => {
+    io.targetRoles.mockReturnValue([{ role: "operator" }]);
+    configure();
+    await expect(setPassword(request)).rejects.toThrow();
+    expect(io.intent).not.toHaveBeenCalled();
+    expect(io.updateUserById).not.toHaveBeenCalled();
+  });
+
+  it("does not reset if audit intent fails", async () => {
+    io.targetRoles.mockReturnValue([{ role: "operator" }]);
+    io.intent.mockRejectedValueOnce(new Error("audit_write_failed"));
+    await expect(setPassword(request)).rejects.toThrow("audit_write_failed");
+    expect(io.updateUserById).not.toHaveBeenCalled();
+  });
+
+  it("does not confirm or expose provider details when the password change fails", async () => {
+    io.targetRoles.mockReturnValue([{ role: "operator" }]);
+    io.updateUserById.mockResolvedValueOnce({ data: { user: null }, error: { message: password } });
+    await expect(setPassword(request)).rejects.toThrow("לא ניתן לעדכן את סיסמת העובד");
+    expect(io.audit).not.toHaveBeenCalled();
   });
 });
 

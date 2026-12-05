@@ -1,6 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { RegistrationFailure, registerClientWithDependencies } from "@/lib/registration.functions";
+import {
+  RegistrationFailure,
+  registerClientWithDependencies,
+  requireSignupEmailConfirmation,
+} from "@/lib/registration.functions";
 
 const request = {
   displayName: "לקוחה חדשה",
@@ -54,7 +58,7 @@ describe("registerClientWithDependencies", () => {
 
     await expect(
       registerClientWithDependencies(request, { issueAdmission, signUp }, null),
-    ).rejects.toMatchObject({ code: "registration_unavailable" });
+    ).rejects.toMatchObject({ code: "registration_email_not_configured" });
     expect(issueAdmission).not.toHaveBeenCalled();
     expect(signUp).not.toHaveBeenCalled();
   });
@@ -129,5 +133,53 @@ describe("registerClientWithDependencies", () => {
     ).rejects.toMatchObject({ code: "eligibility_declaration_required" });
     expect(issueAdmission).not.toHaveBeenCalled();
     expect(signUp).not.toHaveBeenCalled();
+  });
+});
+
+describe("signup email policy", () => {
+  const trusted = {
+    SUPABASE_URL: "https://project.example.test",
+    SUPABASE_PUBLISHABLE_KEY: "public",
+  };
+
+  it("accepts an Auth service that requires email confirmation", async () => {
+    const response = Response.json({
+      mailer_autoconfirm: false,
+      external: { email: true },
+      disable_signup: false,
+    });
+    const get = vi.fn().mockResolvedValue(response);
+    await expect(requireSignupEmailConfirmation(trusted, get)).resolves.toBeUndefined();
+    expect(get).toHaveBeenCalledWith(
+      "https://project.example.test/auth/v1/settings",
+      expect.objectContaining({
+        headers: { apikey: "public" },
+        redirect: "error",
+      }),
+    );
+  });
+
+  it.each([true, undefined])(
+    "blocks when confirmation is automatic or unknown (%s)",
+    async (mode) => {
+      const response = Response.json({
+        mailer_autoconfirm: mode,
+        external: { email: true },
+        disable_signup: false,
+      });
+      const get = vi.fn().mockResolvedValue(response);
+      await expect(requireSignupEmailConfirmation(trusted, get)).rejects.toMatchObject({
+        code: "registration_email_not_configured",
+      });
+    },
+  );
+
+  it("keeps an upstream outage distinct from an email policy mismatch", async () => {
+    await expect(
+      requireSignupEmailConfirmation(
+        trusted,
+        vi.fn().mockResolvedValue(new Response(null, { status: 503 })),
+      ),
+    ).rejects.toMatchObject({ code: "registration_unavailable" });
   });
 });

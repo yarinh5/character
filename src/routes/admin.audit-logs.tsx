@@ -30,6 +30,8 @@ const ACTION_LABEL: Record<string, string> = {
   "user.status_changed": "שינוי סטטוס משתמש",
   "user.password_reset": "איפוס סיסמה",
   "user.password_reset_sent": "שליחת איפוס סיסמה",
+  "operator.password_set.requested": "בקשה לקביעת סיסמת עובד",
+  "operator.password_set": "קביעת סיסמת עובד",
   "user.impersonated": "התחזות למשתמש",
   "invite.created": "יצירת הזמנה",
   "invite.revoked": "ביטול הזמנה",

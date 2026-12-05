@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
+import { createChatUuid } from "@/lib/chatUuid";
 
 export type StickerMessage = {
   id: string;
@@ -371,10 +372,6 @@ export function useOperatorSendOwnership(
 type StickerSendRole = "client" | "operator" | "admin";
 const SERVER_COOLDOWN_MS = 2000;
 
-function createIdempotencyKey() {
-  return crypto.randomUUID();
-}
-
 function rpcErrorCode(error: unknown) {
   if (!error || typeof error !== "object") return "sticker_send_failed";
   const candidate = error as {
@@ -447,8 +444,7 @@ export function useStickerSend(
       } catch {
         return { result: null, errorCode: "sticker_send_failed" };
       }
-      const idempotencyKey =
-        attemptKeysRef.current.get(attemptKey) ?? savedKey ?? createIdempotencyKey();
+      const idempotencyKey = attemptKeysRef.current.get(attemptKey) ?? savedKey ?? createChatUuid();
       attemptKeysRef.current.set(attemptKey, idempotencyKey);
       try {
         if (storageKey) sessionStorage.setItem(storageKey, idempotencyKey);

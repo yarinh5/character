@@ -53,6 +53,17 @@ function isBusinessError(error: unknown, code: string) {
   );
 }
 
+export function isRegistrationEligibilityDenial(error: unknown) {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    error.code === "42501" &&
+    "message" in error &&
+    error.message === "client_registration_not_eligible"
+  );
+}
+
 function serializeDiscoveryFilters(filters: DiscoveryFilters): DiscoveryRpcFilters {
   const payload: DiscoveryRpcFilters = {
     favorites_only: filters.favorites_only,
@@ -103,6 +114,7 @@ export function useDiscovery(userId?: string, filters: DiscoveryFilters = EMPTY_
     queryKey,
     enabled: Boolean(userId),
     queryFn: () => fetchDiscoveryCharacter(filtersSnapshot),
+    retry: (attempt, error) => !isRegistrationEligibilityDenial(error) && attempt < 3,
   });
 
   const fetchedCharacter = discoveryQuery.data ?? null;

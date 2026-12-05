@@ -191,13 +191,30 @@ it("keeps all real visible chats, their ordering and unread; only unmatched mark
   await screen.findByRole("link", { name: /Lia/ });
   expect(hrefs()).toEqual(["/app/chat/c2", "/app/chat/c1", "/app/chat/c3", "/app/characters/Lia"]);
   expect(screen.getByText("existing message c1")).toBeVisible();
-  expect(screen.getAllByText("3")).toHaveLength(3);
+  expect(await screen.findAllByText("3")).toHaveLength(3);
   expect(io.rpc.mock.calls).toEqual([
     ["get_my_conversation_unread_counts", { _conversation_ids: ["c2", "c1", "c3"] }],
   ]);
   expect(requests.find((u) => u.pathname.endsWith(chats))!.searchParams.get("order")).toContain(
     "last_message_at.desc",
   );
+});
+
+it("shows known conversations while the unread count request is still pending", async () => {
+  conversations = [chat("c1", "Dana")];
+  let finishUnread!: (result: unknown) => void;
+  io.rpc.mockReturnValueOnce(
+    new Promise((resolve) => {
+      finishUnread = resolve;
+    }),
+  );
+  show();
+  expect(await screen.findByText("existing message c1")).toBeVisible();
+  expect(screen.queryByText("3")).not.toBeInTheDocument();
+  await act(async () =>
+    finishUnread({ data: [{ conversation_id: "c1", unread_count: 3 }], error: null }),
+  );
+  expect(await screen.findByText("3")).toBeVisible();
 });
 
 it("shows the existing empty state only after both reads return empty", async () => {

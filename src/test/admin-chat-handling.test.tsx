@@ -38,10 +38,14 @@ const routeData = () => ({
     assigned_operator_id: null as string | null,
     characters: { name: "דמות" },
     operators: null,
-    inactivity_expires_at: new Date(Date.now() + 180_000).toISOString(),
+    inactivity_expires_at: new Date(Date.now() + 180_000).toISOString() as string | null,
     late_claim_expires_at: null,
   },
-  currentOperator: { id: op, full_name: "Admin", is_active: true },
+  currentOperator: { id: op, full_name: "Admin", is_active: true } as {
+    id: string;
+    full_name: string;
+    is_active: boolean;
+  } | null,
   currentOperatorAssigned: true,
   ownedCycleId: null as string | null,
   client: null,
@@ -49,7 +53,7 @@ const routeData = () => ({
   notes: [],
   reports: [],
   customerInfo: [],
-  availableOps: [],
+  availableOps: [] as { id: string; full_name: string; availability_status: string }[],
   concurrencyMode: "open",
   lock: null,
 });
@@ -234,10 +238,26 @@ it("fills the complete reconnect gap across pages, deduplicates a live insert an
   });
 });
 
-it("requires a documented takeover and binds text, sticker and media to its receipt", async () => {
+it("lets an admin without a worker profile take over from another worker and binds sends to the receipt", async () => {
+  details = {
+    ...details,
+    currentOperator: null,
+    currentOperatorAssigned: false,
+    conv: { ...details.conv, assigned_operator_id: "previous-worker", inactivity_expires_at: null },
+  };
   io.rpc.mockImplementation(async (name: string) => {
-    if (name === "admin_reassign_conversation")
-      return { data: { conversation_id: cid, operator_id: op, cycle_id: cycle }, error: null };
+    if (name === "admin_take_conversation")
+      return {
+        data: {
+          conversation_id: cid,
+          operator_id: op,
+          operator_name: "Admin",
+          cycle_id: cycle,
+          inactivity_expires_at: null,
+          late_claim_expires_at: new Date(Date.now() + 180_000).toISOString(),
+        },
+        error: null,
+      };
     if (name === "send_operator_message")
       return {
         data: {
@@ -254,15 +274,13 @@ it("requires a documented takeover and binds text, sticker and media to its rece
   });
   render(<Page />);
   expect(screen.getByRole("button", { name: "שליחת הודעה" })).toBeDisabled();
-  fireEvent.change(screen.getByPlaceholderText("לדוגמה: העברה לפי החלטת מנהל"), {
-    target: { value: "טיפול מתועד" },
-  });
-  fireEvent.click(screen.getByRole("button", { name: "לקיחת טיפול" }));
+  expect(screen.getByPlaceholderText("לדוגמה: העברה לפי החלטת מנהל")).toHaveValue("");
+  const takeover = screen.getByRole("button", { name: "לקיחת טיפול" });
+  expect(takeover).toBeEnabled();
+  fireEvent.click(takeover);
   await waitFor(() =>
-    expect(io.rpc).toHaveBeenCalledWith("admin_reassign_conversation", {
+    expect(io.rpc).toHaveBeenCalledWith("admin_take_conversation", {
       _conversation_id: cid,
-      _operator_id: op,
-      _reason: "טיפול מתועד",
     }),
   );
   fireEvent.change(screen.getByPlaceholderText("כתוב בשם דמות..."), { target: { value: "שלום" } });
@@ -275,14 +293,48 @@ it("requires a documented takeover and binds text, sticker and media to its rece
       _idempotency_key: expect.any(String),
     }),
   );
-  fireEvent.click(screen.getByRole("button", { name: "בחירת מדיה" }));
-  fireEvent.click(screen.getByRole("button", { name: "בחירת סטיקר" }));
-  expect(screen.getByText(`media cycle ${cycle}`)).toBeVisible();
-  expect(screen.getByText(`sticker cycle ${cycle}`)).toBeVisible();
+  expect(screen.getByRole("button", { name: "בחירת מדיה" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "בחירת סטיקר" })).toBeDisabled();
   await act(async () => {
     details = { ...details, ownedCycleId: null };
     subscribeDetails?.();
   });
   expect(screen.getByRole("button", { name: "שליחת הודעה" })).toBeDisabled();
   expect(screen.queryByText(`sticker cycle ${cycle}`)).toBeNull();
+});
+
+it("keeps sending disabled if the server refuses takeover by an unassigned admin", async () => {
+  details = { ...details, currentOperatorAssigned: false };
+  io.rpc.mockImplementation(async (name: string) => ({
+    data: null,
+    error: name === "admin_take_conversation" ? { message: "admin_required" } : null,
+  }));
+  render(<Page />);
+  fireEvent.click(screen.getByRole("button", { name: "לקיחת טיפול" }));
+  await waitFor(() =>
+    expect(io.error).toHaveBeenCalledWith(expect.stringContaining("admin_required")),
+  );
+  expect(screen.getByRole("button", { name: "שליחת הודעה" })).toBeDisabled();
+  expect(io.setQueryData).not.toHaveBeenCalled();
+});
+
+it("does not take a closed conversation", () => {
+  details = { ...details, conv: { ...details.conv, status: "closed" } };
+  render(<Page />);
+  expect(screen.getByRole("button", { name: "לקיחת טיפול" })).toBeDisabled();
+  expect(io.rpc.mock.calls.some(([name]) => name === "admin_take_conversation")).toBe(false);
+});
+
+it("keeps the existing media controls for a currently assigned admin", () => {
+  details = {
+    ...details,
+    conv: { ...details.conv, assigned_operator_id: op },
+    ownedCycleId: cycle,
+    availableOps: [{ id: op, full_name: "Admin", availability_status: "available" }],
+  };
+  render(<Page />);
+  fireEvent.click(screen.getByRole("button", { name: "בחירת מדיה" }));
+  fireEvent.click(screen.getByRole("button", { name: "בחירת סטיקר" }));
+  expect(screen.getByText(`media cycle ${cycle}`)).toBeVisible();
+  expect(screen.getByText(`sticker cycle ${cycle}`)).toBeVisible();
 });

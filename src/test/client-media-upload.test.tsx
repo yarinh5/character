@@ -84,6 +84,12 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllEnvs());
 
 describe("client media upload", () => {
+  it("shows the one-credit price before the client chooses an image", () => {
+    renderUpload();
+
+    expect(screen.getByRole("button", { name: "שליחת תמונה (קרדיט אחד)" })).toBeEnabled();
+  });
+
   it("uploads and finalizes once before publishing the returned message", async () => {
     io.invoke.mockImplementation(async (name) =>
       name === "client-media-upload-intent"

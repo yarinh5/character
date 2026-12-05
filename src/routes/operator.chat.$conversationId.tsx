@@ -2,6 +2,7 @@ import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/lib/auth";
+import { createChatUuid } from "@/lib/chatUuid";
 import { useActiveConversation } from "@/lib/activeConversation";
 import { markConversationRead } from "@/lib/readStates";
 import { useConversationPresence } from "@/lib/conversationPresence";
@@ -936,7 +937,7 @@ export function OperatorChatPage() {
       const request =
         pendingReport.current?.scope === reportScope && pendingReport.current.payload === payload
           ? pendingReport.current
-          : { scope: reportScope, payload, id: crypto.randomUUID() };
+          : { scope: reportScope, payload, id: createChatUuid() };
       pendingReport.current = request;
       reportInFlight.current = request;
       const stillCurrent = () =>
@@ -1038,7 +1039,7 @@ export function OperatorChatPage() {
     const pending =
       pendingText.current?.content === content
         ? pendingText.current
-        : { content, key: crypto.randomUUID() };
+        : { content, key: createChatUuid() };
     pendingText.current = pending;
     const unconfirmed = "לא התקבל אישור לשליחה. אפשר לנסות שוב בלי לערוך את הטיוטה.";
     const request = sendScope.beginRequest();

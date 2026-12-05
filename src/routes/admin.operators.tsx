@@ -26,6 +26,7 @@ import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
@@ -72,6 +73,7 @@ import {
   adminListOperators,
   adminPromoteClientToOperator,
   adminRestoreOperator,
+  adminSetOperatorPassword,
   adminUpdateOperator,
 } from "@/lib/admin-operators.functions";
 
@@ -637,8 +639,8 @@ function OperatorWorkspace({ adminId }: { adminId: string }) {
                             size="icon"
                             variant="ghost"
                             onClick={() => setResetOp(operator)}
-                            title="שליחת איפוס סיסמה"
-                            aria-label={`שליחת איפוס סיסמה עבור ${operator.full_name}`}
+                            title="איפוס סיסמה"
+                            aria-label={`איפוס סיסמה עבור ${operator.full_name}`}
                           >
                             <RotateCcw className="h-4 w-4" />
                           </Button>
@@ -2007,36 +2009,119 @@ function AssignCharactersDialog({
 
 function ResetPasswordDialog({ operator, onClose }: { operator: Operator; onClose: () => void }) {
   const send = useServerFn(adminSendPasswordReset);
-  const [busy, setBusy] = useState(false);
+  const setOperatorPassword = useServerFn(adminSetOperatorPassword);
+  const [password, setPassword] = useState("");
+  const [confirmation, setConfirmation] = useState("");
+  const [busy, setBusy] = useState<"set" | "email" | null>(null);
 
-  const submit = async () => {
-    setBusy(true);
+  const submit = async (mode: "set" | "email") => {
+    if (busy) return;
+    if (mode === "set") {
+      if (password.length < 8 || password.length > 128) {
+        return toast.error("הסיסמה חייבת להכיל בין 8 ל־128 תווים");
+      }
+      if (password !== confirmation) return toast.error("הסיסמאות אינן זהות");
+    }
+    setBusy(mode);
     try {
-      await send({ data: { user_id: operator.user_id } });
-      toast.success("נשלח אימייל איפוס סיסמה");
+      if (mode === "set") {
+        await setOperatorPassword({ data: { operator_id: operator.id, password } });
+        toast.success("הסיסמה החדשה נשמרה");
+      } else {
+        await send({ data: { user_id: operator.user_id } });
+        toast.success("נשלח אימייל איפוס סיסמה");
+      }
       onClose();
     } catch (error) {
       toast.error((error as Error).message);
     } finally {
-      setBusy(false);
+      setBusy(null);
     }
   };
 
   return (
-    <Dialog open onOpenChange={(open) => !open && onClose()}>
+    <Dialog open onOpenChange={(open) => !open && !busy && onClose()}>
       <DialogContent dir="rtl">
         <DialogHeader>
           <DialogTitle>איפוס סיסמה</DialogTitle>
-          <DialogDescription>קישור האיפוס יישלח לכתובת האימייל של בעל החשבון.</DialogDescription>
+          <DialogDescription>איפוס סיסמה לחשבון של {operator.full_name}.</DialogDescription>
         </DialogHeader>
-        <DialogFooter>
-          <Button onClick={submit} disabled={busy}>
-            {busy ? "שולח..." : "שלח איפוס"}
-          </Button>
-          <Button variant="outline" onClick={onClose}>
-            ביטול
-          </Button>
-        </DialogFooter>
+        <Tabs
+          dir="rtl"
+          defaultValue="email"
+          onValueChange={() => {
+            setPassword("");
+            setConfirmation("");
+          }}
+        >
+          <TabsList aria-label="שיטת איפוס סיסמה" className="grid w-full grid-cols-2">
+            <TabsTrigger value="email" disabled={!!busy}>
+              איפוס במייל
+            </TabsTrigger>
+            <TabsTrigger value="set" disabled={!!busy}>
+              קבע סיסמה
+            </TabsTrigger>
+          </TabsList>
+          <TabsContent value="email" className="space-y-4 pt-2">
+            <p className="text-sm text-muted-foreground">
+              העובד יקבל קישור במייל ויבחר בעצמו סיסמה חדשה.
+            </p>
+            <DialogFooter>
+              <Button type="button" onClick={() => void submit("email")} disabled={!!busy}>
+                {busy === "email" ? "שולח..." : "שלח קישור איפוס במייל"}
+              </Button>
+              <Button type="button" variant="ghost" onClick={onClose} disabled={!!busy}>
+                ביטול
+              </Button>
+            </DialogFooter>
+          </TabsContent>
+          <TabsContent value="set" className="pt-2">
+            <form
+              className="space-y-4"
+              onSubmit={(event) => {
+                event.preventDefault();
+                void submit("set");
+              }}
+            >
+              <div className="space-y-2">
+                <Label htmlFor="operator-reset-password">סיסמה חדשה</Label>
+                <Input
+                  id="operator-reset-password"
+                  type="password"
+                  autoComplete="new-password"
+                  value={password}
+                  onChange={(event) => setPassword(event.target.value)}
+                  minLength={8}
+                  maxLength={128}
+                  required
+                  disabled={!!busy}
+                />
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="operator-reset-confirmation">אימות סיסמה</Label>
+                <Input
+                  id="operator-reset-confirmation"
+                  type="password"
+                  autoComplete="new-password"
+                  value={confirmation}
+                  onChange={(event) => setConfirmation(event.target.value)}
+                  minLength={8}
+                  maxLength={128}
+                  required
+                  disabled={!!busy}
+                />
+              </div>
+              <DialogFooter>
+                <Button type="submit" disabled={!!busy}>
+                  {busy === "set" ? "שומר..." : "קבע סיסמה"}
+                </Button>
+                <Button type="button" variant="ghost" onClick={onClose} disabled={!!busy}>
+                  ביטול
+                </Button>
+              </DialogFooter>
+            </form>
+          </TabsContent>
+        </Tabs>
       </DialogContent>
     </Dialog>
   );

@@ -37,13 +37,13 @@ VALUES
   ('00000000-0000-4000-8000-0000000a9813', '00000000-0000-4000-8000-0000000a9802', '00000000-0000-4000-8000-0000000a9804', 'open');
 INSERT INTO public.credit_wallets (user_id, balance, lifetime_earned, lifetime_spent)
 VALUES
-  ('00000000-0000-4000-8000-0000000a9801', 30, 30, 0),
-  ('00000000-0000-4000-8000-0000000a9802', 30, 30, 0)
-ON CONFLICT (user_id) DO UPDATE SET balance = 30, lifetime_earned = 30, lifetime_spent = 0;
+  ('00000000-0000-4000-8000-0000000a9801', 3, 3, 0),
+  ('00000000-0000-4000-8000-0000000a9802', 3, 3, 0)
+ON CONFLICT (user_id) DO UPDATE SET balance = 3, lifetime_earned = 3, lifetime_spent = 0;
 
 SELECT is(
-  jsonb_build_array(private.setting_bool('credits_enabled', true), private.setting_int('client_text_credit_price', 10)),
-  '[true, 10]'::jsonb, 'the paid fixture starts with default credit pricing'
+  jsonb_build_array(private.setting_bool('credits_enabled', true), private.setting_int('client_text_credit_price', 1)),
+  '[true, 1]'::jsonb, 'the paid fixture starts with one-credit pricing'
 );
 SELECT lives_ok(
   $$ SELECT private.ensure_active_client('00000000-0000-4000-8000-0000000a9802') $$,
@@ -61,7 +61,7 @@ INSERT INTO text_send_responses VALUES ('first', public.send_client_message(
 SELECT is(
   (SELECT jsonb_build_array(response#>'{message,content}', response->'balance', response->'credits_enabled', response->'price_credits')
    FROM text_send_responses WHERE attempt = 'first'),
-  '["Synthetic retry message", 20, true, 10]'::jsonb, 'the first send trims text and charges the default price'
+  '["Synthetic retry message", 2, true, 1]'::jsonb, 'the first send trims text and charges one credit'
 );
 RESET ROLE;
 
@@ -93,7 +93,7 @@ RESET ROLE;
 SELECT results_eq(
   $$ SELECT balance, lifetime_earned, lifetime_spent FROM public.credit_wallets
      WHERE user_id = '00000000-0000-4000-8000-0000000a9801' $$,
-  $$ VALUES (20, 30, 10) $$, 'replay took no second debit'
+  $$ VALUES (2, 3, 1) $$, 'replay took no second debit'
 );
 SELECT results_eq(
   $$ SELECT id FROM public.messages WHERE conversation_id = '00000000-0000-4000-8000-0000000a9811' $$,
@@ -103,7 +103,7 @@ SELECT results_eq(
 SELECT results_eq(
   $$ SELECT message_id, amount, balance_after FROM public.credit_transactions
      WHERE user_id = '00000000-0000-4000-8000-0000000a9801' AND type = 'message_spend' $$,
-  $$ SELECT (response#>>'{message,id}')::uuid, -10, 20 FROM text_send_responses WHERE attempt = 'first' $$,
+  $$ SELECT (response#>>'{message,id}')::uuid, -1, 2 FROM text_send_responses WHERE attempt = 'first' $$,
   'only the original message produced a ledger debit'
 );
 SELECT results_eq(
@@ -153,16 +153,17 @@ INSERT INTO text_send_responses VALUES ('second', public.send_client_message(
   '00000000-0000-4000-8000-0000000a9811', 'Synthetic retry message', '00000000-0000-4000-8000-0000000a9822'
 ));
 SELECT ok(
-  (SELECT (b.response#>>'{message,id}') <> (a.response#>>'{message,id}') AND b.response->'balance' = '10'::jsonb
+  (SELECT (b.response#>>'{message,id}') <> (a.response#>>'{message,id}') AND b.response->'balance' = '1'::jsonb
    FROM text_send_responses a, text_send_responses b WHERE a.attempt = 'first' AND b.attempt = 'second'),
   'a new request key sends identical text as a separate paid message'
 );
 INSERT INTO text_send_responses VALUES ('legacy', public.send_client_message(
-  '00000000-0000-4000-8000-0000000a9811', 'Synthetic retry message'
+  '00000000-0000-4000-8000-0000000a9811', U&'\+01F642'
 ));
 SELECT is(
-  (SELECT response->'balance' FROM text_send_responses WHERE attempt = 'legacy'), '0'::jsonb,
-  'the legacy overload still sends and charges without a key'
+  (SELECT jsonb_build_array(response#>>'{message,content}', response->'balance', response->'price_credits')
+   FROM text_send_responses WHERE attempt = 'legacy'),
+  jsonb_build_array(U&'\+01F642', 0, 1), 'the legacy overload stores an emoji-only message and charges one credit'
 );
 SELECT throws_ok(
   $$ SELECT public.send_client_message('00000000-0000-4000-8000-0000000a9811', 'Synthetic retry message', '00000000-0000-4000-8000-0000000a9823') $$,
@@ -196,7 +197,7 @@ SELECT results_eq(
   $$ SELECT receipt#>>'{message,id}', receipt->>'balance', receipt->>'credits_enabled', receipt->>'price_credits'
      FROM public.send_client_message('00000000-0000-4000-8000-0000000a9811', 'Synthetic retry message',
                                     '00000000-0000-4000-8000-0000000a9821') AS replay(receipt) $$,
-  $$ SELECT response#>>'{message,id}', '0'::text, 'true'::text, '10'::text
+  $$ SELECT response#>>'{message,id}', '0'::text, 'true'::text, '1'::text
      FROM text_send_responses WHERE attempt = 'first' $$,
   'replay reports historical credits-enabled and price even after both settings change'
 );
@@ -245,7 +246,7 @@ SELECT results_eq(
   $$ SELECT message_id, amount, balance_after FROM public.credit_transactions
      WHERE user_id IN ('00000000-0000-4000-8000-0000000a9801', '00000000-0000-4000-8000-0000000a9802')
        AND type = 'message_spend' ORDER BY balance_after DESC, message_id $$,
-  $$ SELECT (response#>>'{message,id}')::uuid, -10, CASE attempt WHEN 'first' THEN 20 WHEN 'second' THEN 10 ELSE 0 END
+  $$ SELECT (response#>>'{message,id}')::uuid, -1, CASE attempt WHEN 'first' THEN 2 WHEN 'second' THEN 1 ELSE 0 END
      FROM text_send_responses WHERE attempt IN ('first', 'second', 'legacy') ORDER BY 3 DESC $$,
   'only the two paid keys and the legacy send wrote ledger debits'
 );
@@ -253,7 +254,7 @@ SELECT results_eq(
   $$ SELECT balance, lifetime_earned, lifetime_spent FROM public.credit_wallets
      WHERE user_id IN ('00000000-0000-4000-8000-0000000a9801', '00000000-0000-4000-8000-0000000a9802')
      ORDER BY user_id $$,
-  $$ VALUES (0, 30, 30), (30, 30, 0) $$, 'neither replay nor rejected calls altered either wallet'
+  $$ VALUES (0, 3, 3), (3, 3, 0) $$, 'neither replay nor rejected calls altered either wallet'
 );
 SELECT results_eq(
   $$ SELECT message_id, source_kind FROM private.client_level_message_events

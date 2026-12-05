@@ -2,6 +2,20 @@
 
 This is the handoff for the M208 delivery candidate. It is not a deployment instruction, a launch approval, or a contractual sign-off.
 
+## December product updates
+
+- Client text, emoji-only text and image messages cost one credit each when charging is enabled. Operator points for qualifying incoming messages are separate from reply and gift points. Retries must not double-charge or double-award.
+- An authenticated Admin can explicitly take a conversation without pre-existing Operator capacity or character assignment. The previous handler cannot use the old cycle to send. Operator password management supports both an emailed reset link and a direct Admin-set password.
+- The supplied public landing, login and registration UI is connected to the existing admission and Supabase Auth flows. Isolated tests exercised signup, receipt of the confirmation email, first login, profile completion and subsequent login. Missing email verification configuration is not reported as a successful signup.
+- A confirmed Client whose registration still needs a profile is directed to onboarding on the specific registration denial. Other access denials remain errors. The database eligibility guard is unchanged.
+- Opening a chat on a phone-sized browser over LAN HTTP no longer assumes the secure-context-only UUID method exists. A synthetic browser journey covered navigation from the conversation list and one mocked send with a valid retry key. It did not exercise a physical handset or hosted message delivery.
+
+### Client profile and conversations navigation (2026-12-04)
+
+Profile reads can start on navigation intent. The conversation list need not wait for unread badges, and opening a chat avoids duplicate initial reads while retaining authorization checks. Development measurements used hosted Supabase for existing synthetic conversations and local Supabase for genuinely new conversations. In five new local conversations the median from click to writable composer was 358 ms (302-519 ms); artificial latency was tested separately. Production builds, new hosted conversations and multi-user load remain part of [WP12](progress/wp12-acceptance-status.md#chat-opening-performance).
+
+These results concern the individual changes above; they do not constitute full Product acceptance or launch approval.
+
 **Targeted M218 follow-up (2026-12-02):** The [closure record below](#targeted-m218-follow-up-2026-12-02) supersedes the earlier no-open-P1 claim for the affected paths. Its source is the M218 review baseline `109dc8079641a7f6495d10f11814fc616e991354` plus the new forward migration `20261202200000`. Earlier evidence remains historical.
 
 ## Source revisions and scope

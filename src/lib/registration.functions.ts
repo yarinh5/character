@@ -8,6 +8,7 @@ export type RegistrationFailureCode =
   | "registration_paused"
   | "registration_rate_limited"
   | "registration_unavailable"
+  | "registration_email_not_configured"
   | "already_registered"
   | "auth_failed";
 
@@ -63,7 +64,7 @@ export async function registerClientWithDependencies(
     throw new RegistrationFailure("eligibility_declaration_required");
   }
   if (!configuration) {
-    throw new RegistrationFailure("registration_unavailable");
+    throw new RegistrationFailure("registration_email_not_configured");
   }
 
   const request = parsed.data;
@@ -120,6 +121,34 @@ function getPublicAuthClient() {
   });
 }
 
+export async function requireSignupEmailConfirmation(
+  environment: Record<string, string | undefined>,
+  get: typeof fetch = fetch,
+): Promise<void> {
+  const url = environment.SUPABASE_URL;
+  const key = environment.SUPABASE_PUBLISHABLE_KEY;
+  if (!url || !key) throw new RegistrationFailure("registration_unavailable");
+  let settings;
+  try {
+    const response = await get(new URL("/auth/v1/settings", url).href, {
+      headers: { apikey: key },
+      redirect: "error",
+      cache: "no-store",
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!response.ok) throw new Error();
+    settings = await response.json();
+  } catch {
+    throw new RegistrationFailure("registration_unavailable");
+  }
+  if (settings?.disable_signup === true || settings?.external?.email === false) {
+    throw new RegistrationFailure("registration_paused");
+  }
+  if (settings?.mailer_autoconfirm !== false) {
+    throw new RegistrationFailure("registration_email_not_configured");
+  }
+}
+
 export const registerClient = createServerFn({ method: "POST" })
   .inputValidator((input) => registrationSchema.parse(input))
   .handler(async ({ data }) =>
@@ -127,6 +156,8 @@ export const registerClient = createServerFn({ method: "POST" })
       data,
       {
         async issueAdmission(input) {
+          // Check before minting an admission or creating a user on an auto-confirming provider.
+          await requireSignupEmailConfirmation(process.env);
           const { data: result, error } = await supabaseAdmin.rpc(
             "create_registration_admission_for_server",
             {
@@ -169,6 +200,9 @@ export const registerClient = createServerFn({ method: "POST" })
               throw new RegistrationFailure("already_registered");
             }
             throw new RegistrationFailure("auth_failed");
+          }
+          if (result.session || result.user?.email_confirmed_at) {
+            throw new RegistrationFailure("registration_email_not_configured");
           }
           return { userId: result.user?.id ?? null };
         },

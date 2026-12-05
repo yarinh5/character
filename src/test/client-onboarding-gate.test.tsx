@@ -213,6 +213,34 @@ describe("client onboarding navigation gate", () => {
     );
   });
 
+  it("keeps the navigation frame mounted but withholds the next page until rechecked", async () => {
+    const Frame: NonNullable<Parameters<typeof RequireClient>[0]["layout"]> = ({ children }) => (
+      <div>
+        <nav aria-label="Client navigation" />
+        {children}
+      </div>
+    );
+    const tree = (label: string) => (
+      <RequireClient layout={Frame}>
+        <p>{label}</p>
+      </RequireClient>
+    );
+    const view = render(tree("Previous page"));
+    await screen.findByText("Previous page");
+    const nav = screen.getByRole("navigation", { name: "Client navigation" });
+    let finish!: (value: { data: unknown; error: null }) => void;
+    io.pendingClientRead = new Promise((resolve) => {
+      finish = resolve;
+    });
+    io.pathname = "/app/profile";
+    view.rerender(tree("Next page"));
+    expect(screen.getByRole("navigation", { name: "Client navigation" })).toBe(nav);
+    expect(screen.queryByText("Next page")).not.toBeInTheDocument();
+    await act(async () => finish({ data: completeProfile, error: null }));
+    expect(await screen.findByText("Next page")).toBeInTheDocument();
+    expect(screen.getByRole("navigation", { name: "Client navigation" })).toBe(nav);
+  });
+
   it("does not reuse the previous client's admission after a session change", async () => {
     const view = mount();
     expect(await screen.findByText("Protected content")).toBeInTheDocument();

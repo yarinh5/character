@@ -5,10 +5,8 @@ import { RecoveryAccessGate } from "@/components/recovery/RecoveryAccessGate";
 export const Route = createFileRoute("/app")({
   component: () => (
     <RecoveryAccessGate>
-      <RequireClient>
-        <ClientLayout>
-          <Outlet />
-        </ClientLayout>
+      <RequireClient layout={ClientLayout}>
+        <Outlet />
       </RequireClient>
     </RecoveryAccessGate>
   ),

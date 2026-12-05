@@ -1,0 +1,278 @@
+<div class="site-shell">
+  <form id="closer-register-route" action="/register" method="get" hidden></form>
+  <form id="closer-login-route" action="/login" method="get" hidden></form>
+  <header class="topbar">
+    <a class="brand" href="#main-content" aria-label="Closer home">
+      <span class="brand-mark">C</span>
+      <span>Closer</span>
+    </a>
+    <nav class="nav-links" aria-label="ניווט ראשי">
+      <a href="#how">איך זה עובד</a>
+      <a href="#faq">שאלות נפוצות</a>
+    </nav>
+    <div class="nav-actions">
+      <button class="button button-ghost" form="closer-login-route" data-login>התחברות</button>
+      <button class="button button-primary" form="closer-register-route" data-start>מתחילים</button>
+    </div>
+  </header>
+
+  <main id="main-content" tabindex="-1">
+    <section class="hero section-pad">
+      <div class="hero-copy">
+        <div class="eyebrow"><span class="pulse-dot"></span> שיחות חדשות. בלי כל הרעש.</div>
+        <h1>שיחות חדשות<br /><span>מתחילות כאן.</span></h1>
+        <p class="hero-subtitle">
+          מגלים דמויות שמעניינות אתכם, פותחים שיחה וממשיכים בקצב שלכם — בחוויה פשוטה, פרטית ונוחה.
+        </p>
+        <div class="hero-actions">
+          <button
+            class="button button-primary button-large"
+            form="closer-register-route"
+            data-start
+          >
+            מתחילים להכיר <span aria-hidden="true">←</span>
+          </button>
+          <button class="button button-link" form="closer-login-route" data-login>
+            כבר יש לי חשבון
+          </button>
+        </div>
+        <div class="trust-row">
+          <span>18+</span>
+          <span>הרשמה מהירה</span>
+          <span>קרדיטים לפי שימוש</span>
+        </div>
+        <p class="disclosure-inline">
+          חלק מהפרופילים בשירות עשויים להיות דמויות המופעלות במסגרת הפלטפורמה. הדבר יוצג באופן ברור
+          בתוך המוצר.
+        </p>
+      </div>
+
+      <div class="hero-visual" aria-label="תצוגה מקדימה של חוויית המוצר">
+        <div class="glow glow-one"></div>
+        <div class="glow glow-two"></div>
+        <div class="phone-frame">
+          <div class="phone-top"><span>9:41</span><span>● ● ●</span></div>
+          <div class="phone-title">מי מעניין אותך היום?</div>
+          <div class="mini-stories">
+            <div class="story">
+              <div class="avatar av1">נ</div>
+              <span>נועה</span>
+            </div>
+            <div class="story">
+              <div class="avatar av2">מ</div>
+              <span>מאיה</span>
+            </div>
+            <div class="story">
+              <div class="avatar av3">א</div>
+              <span>אלה</span>
+            </div>
+            <div class="story">
+              <div class="avatar av4">ר</div>
+              <span>רוני</span>
+            </div>
+          </div>
+          <article class="profile-card profile-main">
+            <div class="profile-image gradient-a">
+              <div class="profile-badge">דמות בפלטפורמה</div>
+              <div class="profile-footer">
+                <div><strong>מאיה, 26</strong><span>שיחות קלילות, מוזיקה וים</span></div>
+                <button
+                  form="closer-register-route"
+                  data-start
+                  class="round-icon"
+                  aria-label="פתח שיחה"
+                >
+                  💬
+                </button>
+              </div>
+            </div>
+          </article>
+          <div class="message-pill incoming">היי 👋 איך עבר היום שלך?</div>
+        </div>
+        <div class="floating-card float-one">
+          <div class="avatar av2">מ</div>
+          <div><strong>מאיה</strong><span>התחילה שיחה חדשה</span></div>
+        </div>
+        <div class="floating-card float-two">
+          <span class="coin">✦</span>
+          <div><strong>קרדיטים זמינים</strong><span>מתחילים לדבר מיד</span></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="logo-strip" aria-label="ערכי השירות">
+      <span>RTL מלא</span><span>Mobile First</span><span>פרטיות</span><span>הרשמה קצרה</span
+      ><span>שיחות בזמן אמת</span>
+    </section>
+
+    <section id="how" class="steps section-pad narrow-section">
+      <div class="section-heading">
+        <span class="eyebrow static">איך זה עובד</span>
+        <h2>שלושה צעדים. ומשם — פשוט מדברים.</h2>
+        <p>החוויה בנויה כך שהמשתמש יבין מה עושים, יפתח חשבון מהר ויגיע ישר לערך של המוצר.</p>
+      </div>
+      <div class="step-grid">
+        <article class="step-card">
+          <span class="step-number">01</span>
+          <div class="icon-bubble">◎</div>
+          <h3>מגלים</h3>
+          <p>מוצאים דמויות שמתאימות למה שמעניין אותך.</p>
+        </article>
+        <article class="step-card">
+          <span class="step-number">02</span>
+          <div class="icon-bubble">✦</div>
+          <h3>מתחילים לדבר</h3>
+          <p>פותחים שיחה בכמה שניות, בלי להסתבך עם מסכים מיותרים.</p>
+        </article>
+        <article class="step-card">
+          <span class="step-number">03</span>
+          <div class="icon-bubble">↗</div>
+          <h3>ממשיכים בקצב שלך</h3>
+          <p>חוזרים לשיחות, מגלים עוד דמויות וממשיכים בדיוק מהמקום שבו עצרת.</p>
+        </article>
+      </div>
+    </section>
+
+    <section class="preview-section section-pad">
+      <div class="section-heading leftish">
+        <span class="eyebrow static">תצוגה מקדימה</span>
+        <h2>מי יכול לעניין אותך?</h2>
+        <p>כרטיסים נקיים, מידע קצר וברור, וכניסה ישירה לשיחה.</p>
+      </div>
+      <div class="character-grid" id="charactersPreview">
+        <article class="character-card">
+          <div class="profile-image gradient-a">
+            <div class="profile-badge">דמות בפלטפורמה</div>
+            <div class="profile-footer">
+              <div><strong>מאיה, 26</strong><span>מוזיקה, ים ושיחות עד מאוחר</span></div>
+            </div>
+          </div>
+          <div class="character-info">
+            <h3>מאיה</h3>
+            <p>מוזיקה, ים ושיחות עד מאוחר</p>
+            <button class="button button-primary" form="closer-register-route" data-start>
+              לפתיחת שיחה
+            </button>
+          </div>
+        </article>
+        <article class="character-card">
+          <div class="profile-image gradient-b">
+            <div class="profile-badge">דמות בפלטפורמה</div>
+            <div class="profile-footer">
+              <div><strong>נועה, 24</strong><span>קפה, טיולים והומור יבש</span></div>
+            </div>
+          </div>
+          <div class="character-info">
+            <h3>נועה</h3>
+            <p>קפה, טיולים והומור יבש</p>
+            <button class="button button-primary" form="closer-register-route" data-start>
+              לפתיחת שיחה
+            </button>
+          </div>
+        </article>
+        <article class="character-card">
+          <div class="profile-image gradient-c">
+            <div class="profile-badge">דמות בפלטפורמה</div>
+            <div class="profile-footer">
+              <div><strong>אלה, 28</strong><span>סרטים, אוכל ושיחות עמוקות</span></div>
+            </div>
+          </div>
+          <div class="character-info">
+            <h3>אלה</h3>
+            <p>סרטים, אוכל ושיחות עמוקות</p>
+            <button class="button button-primary" form="closer-register-route" data-start>
+              לפתיחת שיחה
+            </button>
+          </div>
+        </article>
+        <article class="character-card">
+          <div class="profile-image gradient-d">
+            <div class="profile-badge">דמות בפלטפורמה</div>
+            <div class="profile-footer">
+              <div><strong>רוני, 25</strong><span>ספונטנית, סקרנית ותמיד עם פלייליסט</span></div>
+            </div>
+          </div>
+          <div class="character-info">
+            <h3>רוני</h3>
+            <p>ספונטנית, סקרנית ותמיד עם פלייליסט</p>
+            <button class="button button-primary" form="closer-register-route" data-start>
+              לפתיחת שיחה
+            </button>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <section class="transparency section-pad narrow-section">
+      <div class="transparency-card">
+        <div class="transparency-icon">i</div>
+        <div>
+          <span class="eyebrow static">לפני שמתחילים</span>
+          <h2>שקיפות היא חלק מהמוצר.</h2>
+          <p>
+            הפלטפורמה יכולה לכלול Characters שנועדו לשיחה ובידור. כאשר פרופיל הוא דמות המופעלת
+            במסגרת השירות, הדבר יוצג באופן ברור. הודעות מסוימות עשויות להשתמש בקרדיטים בהתאם לכללי
+            השירות.
+          </p>
+          <div class="inline-links">
+            <a href="/service">הצהרת שירות</a><a href="/terms">תנאי שימוש</a
+            ><a href="/privacy">מדיניות פרטיות</a>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="faq" class="faq section-pad narrow-section">
+      <div class="section-heading">
+        <span class="eyebrow static">שאלות נפוצות</span>
+        <h2>כל מה שצריך לדעת לפני השיחה הראשונה.</h2>
+      </div>
+      <div class="faq-list">
+        <details>
+          <summary>האם ההרשמה עולה כסף?</summary>
+          <p>
+            יצירת החשבון אינה מחייבת רכישה. שימוש בהודעות עשוי לצרוך קרדיטים בהתאם לכללי החשבון.
+          </p>
+        </details>
+        <details>
+          <summary>איך עובדים הקרדיטים?</summary>
+          <p>
+            הקרדיטים משמשים לפעולות מסוימות במוצר. היתרה והעלות מוצגות למשתמש באופן ברור לפני פעולות
+            רלוונטיות.
+          </p>
+        </details>
+        <details>
+          <summary>מי מופיע בפלטפורמה?</summary>
+          <p>
+            המוצר יכול לכלול Characters. כאשר פרופיל הוא דמות המופעלת מטעם השירות, הדבר יסומן בתוך
+            המוצר.
+          </p>
+        </details>
+        <details>
+          <summary>אפשר למחוק את החשבון?</summary>
+          <p>כן. אפשר לנהל ולמחוק את החשבון בהתאם למדיניות ולכלים הזמינים באזור החשבון.</p>
+        </details>
+      </div>
+    </section>
+
+    <section class="final-cta section-pad">
+      <div class="final-cta-card">
+        <span class="eyebrow static light">מוכנים?</span>
+        <h2>השיחה הבאה שלכם יכולה להתחיל עכשיו.</h2>
+        <p>כמה שאלות קצרות, חשבון חדש — ומשם ישר למה שמעניין אתכם.</p>
+        <button class="button button-light button-large" form="closer-register-route" data-start>
+          יצירת חשבון <span aria-hidden="true">←</span>
+        </button>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <a class="brand" href="#main-content"><span class="brand-mark">C</span><span>Closer</span></a>
+    <div class="footer-links">
+      <a href="/terms">תנאי שימוש</a><a href="/privacy">פרטיות</a><a href="/app/support">תמיכה</a
+      ><a href="/app/profile">מחיקת חשבון</a>
+    </div>
+    <span>18+ · © 2026</span>
+  </footer>
+</div>

@@ -1,4 +1,5 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
+import { createChatUuid } from "@/lib/chatUuid";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth, type AppRole } from "@/lib/auth";
 
@@ -12,13 +13,12 @@ export function useActiveConversation(
   const userId = user?.id;
   const activeRole = roleOverride ?? role;
   const writes = useRef(Promise.resolve());
-  const viewId = useRef(crypto.randomUUID());
+  const [viewToken] = useState(createChatUuid);
 
   useEffect(() => {
     if (!enabled || !userId || !conversationId || !activeRole) return;
     if (activeRole !== "client" && activeRole !== "operator" && activeRole !== "admin") return;
 
-    const viewToken = viewId.current;
     let active = true;
     const touch = () => {
       writes.current = writes.current
@@ -49,5 +49,5 @@ export function useActiveConversation(
         })
         .catch(() => undefined);
     };
-  }, [accessGeneration, activeRole, conversationId, enabled, userId]);
+  }, [accessGeneration, activeRole, conversationId, enabled, userId, viewToken]);
 }

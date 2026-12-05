@@ -15,8 +15,8 @@ SELECT is(
 );
 SELECT is(
   (SELECT value #>> '{}' FROM public.system_settings WHERE key = 'client_text_credit_price'),
-  '10',
-  'The client text credit price keeps its approved value'
+  '1',
+  'A new client text message costs one credit'
 );
 SELECT is(
   (SELECT jsonb_typeof(value) FROM public.system_settings WHERE key = 'client_text_credit_price'),

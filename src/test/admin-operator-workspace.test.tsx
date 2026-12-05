@@ -50,6 +50,7 @@ const io = vi.hoisted(() => ({
   convertOperator: vi.fn(),
   createInvite: vi.fn(),
   resetPassword: vi.fn(),
+  setOperatorPassword: vi.fn(),
   adjustPoints: vi.fn(),
   presence: vi.fn(),
   queue: vi.fn(),
@@ -86,6 +87,7 @@ vi.mock("@/lib/admin-operators.functions", () => ({
   adminRestoreOperator: io.restoreOperator,
   adminPromoteClientToOperator: io.promoteOperator,
   adminConvertOperatorToClient: io.convertOperator,
+  adminSetOperatorPassword: io.setOperatorPassword,
 }));
 
 vi.mock("@/lib/invites.functions", () => ({ adminCreateInvite: io.createInvite }));
@@ -297,6 +299,7 @@ beforeEach(() => {
   io.convertOperator.mockReset().mockResolvedValue({});
   io.createInvite.mockReset().mockResolvedValue({ token: "token" });
   io.resetPassword.mockReset().mockResolvedValue({});
+  io.setOperatorPassword.mockReset().mockResolvedValue({});
   io.presence.mockReset().mockResolvedValue({ data: [presenceA], error: null });
   io.queue.mockReset().mockResolvedValue({ data: queueRows, error: null });
   io.sla.mockReset().mockResolvedValue({ data: slaRows, error: null });
@@ -820,7 +823,7 @@ describe("admin operator workspace", () => {
       `ניהול נקודות עבור ${operatorA.full_name}`,
       `שיוך דמויות עבור ${operatorA.full_name}`,
       `עריכת ${operatorA.full_name}`,
-      `שליחת איפוס סיסמה עבור ${operatorA.full_name}`,
+      `איפוס סיסמה עבור ${operatorA.full_name}`,
       `השבתת ${operatorA.full_name}`,
       `הפיכת ${operatorA.full_name} ללקוח`,
     ]) {
@@ -832,5 +835,54 @@ describe("admin operator workspace", () => {
     }).parentElement;
     expect(actions).toHaveClass("min-w-0", "max-w-full");
     expect(actions).not.toHaveClass("shrink-0", "whitespace-nowrap");
+  });
+
+  it("lets an admin set a matching password without sending a recovery email", async () => {
+    io.setOperatorPassword.mockResolvedValue({ ok: true });
+    renderPage();
+    await screen.findByText(operatorA.full_name);
+    fireEvent.click(
+      screen.getByRole("button", { name: `איפוס סיסמה עבור ${operatorA.full_name}` }),
+    );
+    const dialog = within(screen.getByRole("dialog"));
+    expect(dialog.getByRole("tab", { name: "איפוס במייל" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    expect(dialog.queryByLabelText("סיסמה חדשה", { exact: true })).not.toBeInTheDocument();
+    fireEvent.mouseDown(dialog.getByRole("tab", { name: "קבע סיסמה" }), { button: 0 });
+    const first = dialog.getByLabelText("סיסמה חדשה", { exact: true });
+    const confirmation = dialog.getByLabelText("אימות סיסמה");
+    expect(first).toHaveAttribute("type", "password");
+    fireEvent.change(first, { target: { value: "chosen-password-42" } });
+    fireEvent.change(confirmation, { target: { value: "different-password" } });
+    fireEvent.click(dialog.getByRole("button", { name: "קבע סיסמה" }));
+    expect(io.setOperatorPassword).not.toHaveBeenCalled();
+    fireEvent.change(confirmation, { target: { value: "chosen-password-42" } });
+    fireEvent.click(dialog.getByRole("button", { name: "קבע סיסמה" }));
+    await waitFor(() =>
+      expect(io.setOperatorPassword).toHaveBeenCalledExactlyOnceWith({
+        data: { operator_id: operatorA.id, password: "chosen-password-42" },
+      }),
+    );
+    expect(io.resetPassword).not.toHaveBeenCalled();
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  });
+
+  it("sends only the recovery email and does not require a password", async () => {
+    io.resetPassword.mockResolvedValue({ ok: true });
+    renderPage();
+    await screen.findByText(operatorA.full_name);
+    fireEvent.click(
+      screen.getByRole("button", { name: `איפוס סיסמה עבור ${operatorA.full_name}` }),
+    );
+    const dialog = within(screen.getByRole("dialog"));
+    expect(dialog.queryByLabelText("סיסמה חדשה", { exact: true })).not.toBeInTheDocument();
+    fireEvent.click(dialog.getByRole("button", { name: "שלח קישור איפוס במייל" }));
+    expect(io.resetPassword).toHaveBeenCalledExactlyOnceWith({
+      data: { user_id: operatorA.user_id },
+    });
+    expect(io.setOperatorPassword).not.toHaveBeenCalled();
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
   });
 });

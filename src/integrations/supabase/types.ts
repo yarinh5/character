@@ -2461,6 +2461,7 @@ export type Database = {
           metadata: Json;
           operator_id: string;
           reason: string;
+          source_client_message_id: string | null;
           source_score_event_id: string | null;
         };
         Insert: {
@@ -2473,6 +2474,7 @@ export type Database = {
           metadata?: Json;
           operator_id: string;
           reason: string;
+          source_client_message_id?: string | null;
           source_score_event_id?: string | null;
         };
         Update: {
@@ -2485,6 +2487,7 @@ export type Database = {
           metadata?: Json;
           operator_id?: string;
           reason?: string;
+          source_client_message_id?: string | null;
           source_score_event_id?: string | null;
         };
         Relationships: [
@@ -3627,6 +3630,10 @@ export type Database = {
       };
       admin_reassign_conversation: {
         Args: { _conversation_id: string; _operator_id: string; _reason: string };
+        Returns: Json;
+      };
+      admin_take_conversation: {
+        Args: { _conversation_id: string };
         Returns: Json;
       };
       admin_set_conversation_status: {

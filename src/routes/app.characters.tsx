@@ -8,6 +8,7 @@ import { trackAnalyticsEvent } from "@/lib/analyticsEvents";
 import { logSupabaseError } from "@/lib/readStates";
 import {
   EMPTY_DISCOVERY_FILTERS,
+  isRegistrationEligibilityDenial,
   type DiscoveryFilters as DiscoveryFiltersState,
   useDiscovery,
 } from "@/hooks/useDiscovery";
@@ -36,6 +37,18 @@ function CharactersPage() {
   const [startingId, setStartingId] = useState<string | null>(null);
   const character = discovery.activeCharacter;
   const viewedId = character?.id;
+  const needsOnboarding = Boolean(
+    clientId &&
+    user?.email_confirmed_at &&
+    discovery.isError &&
+    isRegistrationEligibilityDenial(discovery.error),
+  );
+
+  useEffect(() => {
+    if (needsOnboarding && !discovery.isRefreshing) {
+      void navigate({ to: "/app/onboarding", replace: true });
+    }
+  }, [needsOnboarding, discovery.isRefreshing, navigate]);
 
   useEffect(() => {
     if (!viewedId) return;
@@ -100,6 +113,8 @@ function CharactersPage() {
   const showError = !discovery.isLoading && discovery.isError;
   const showLoading = discovery.isLoading || (!showError && !character && discovery.isRefreshing);
   const showCharacter = Boolean(character) && !showLoading && !showError;
+
+  if (needsOnboarding) return null;
 
   return (
     <TooltipProvider>

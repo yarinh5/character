@@ -1,6 +1,7 @@
 import { ReactNode, useEffect, useState } from "react";
 import { ImpersonationBanner } from "@/components/common/ImpersonationBanner";
 import { Link, useRouterState, useNavigate } from "@tanstack/react-router";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   Users,
   MessageCircle,
@@ -13,6 +14,7 @@ import {
 } from "lucide-react";
 import { useAuth } from "@/lib/auth";
 import { parseConsentRequirements } from "@/lib/clientConsent";
+import { clientProfileNavigation } from "@/lib/clientProfileNavigation";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { supabase } from "@/integrations/supabase/client";
@@ -74,9 +76,16 @@ function hasRequiredOnboardingFields(
   );
 }
 
-export function ClientLayout({ children }: { children: ReactNode }) {
+export function ClientLayout({
+  children,
+  pending = false,
+}: {
+  children: ReactNode;
+  pending?: boolean;
+}) {
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const { loading, role, session, signOut, user } = useAuth();
+  const queryClient = useQueryClient();
   const navigate = useNavigate();
   const activeClientId =
     !loading && role === "client" && session?.user.id === user?.id ? user?.id : undefined;
@@ -108,6 +117,11 @@ export function ClientLayout({ children }: { children: ReactNode }) {
   };
 
   const isActive = (to: string) => pathname.startsWith(to);
+  const prepareDestination = (to: string) => {
+    if (!pending && activeClientId && to === "/app/profile" && pathname !== to) {
+      void queryClient.prefetchQuery(clientProfileNavigation(activeClientId));
+    }
+  };
 
   return (
     <div className="min-h-screen bg-background flex" dir="rtl">
@@ -124,6 +138,9 @@ export function ClientLayout({ children }: { children: ReactNode }) {
             <Link
               key={to}
               to={to}
+              onPointerEnter={() => prepareDestination(to)}
+              onPointerDown={() => prepareDestination(to)}
+              onFocus={() => prepareDestination(to)}
               className={cn(
                 "flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors",
                 isActive(to)
@@ -160,6 +177,9 @@ export function ClientLayout({ children }: { children: ReactNode }) {
             <Link
               key={to}
               to={to}
+              onPointerEnter={() => prepareDestination(to)}
+              onPointerDown={() => prepareDestination(to)}
+              onFocus={() => prepareDestination(to)}
               className={cn(
                 "flex min-h-14 min-w-0 flex-col items-center justify-center gap-1 text-xs",
                 isActive(to) ? "text-primary" : "text-muted-foreground",
@@ -205,7 +225,13 @@ export function ClientLayout({ children }: { children: ReactNode }) {
   );
 }
 
-export function RequireClient({ children }: { children: ReactNode }) {
+export function RequireClient({
+  children,
+  layout: Layout,
+}: {
+  children: ReactNode;
+  layout?: typeof ClientLayout;
+}) {
   const { loading, session, role, signOut } = useAuth();
   const sessionUserId = session?.user.id;
   const navigate = useNavigate();
@@ -220,6 +246,7 @@ export function RequireClient({ children }: { children: ReactNode }) {
   >("loading");
   const [checkedOnboardingKey, setCheckedOnboardingKey] = useState<string | null>(null);
   const [onboardingRefresh, setOnboardingRefresh] = useState(0);
+  const [admittedUserId, setAdmittedUserId] = useState<string | null>(null);
   const onboardingKey = `${sessionUserId ?? ""}:${pathname}`;
 
   useEffect(() => {
@@ -343,6 +370,7 @@ export function RequireClient({ children }: { children: ReactNode }) {
             if (isOnboardingRoute) {
               setOnboardingGate("allowed");
               setCheckedOnboardingKey(onboardingKey);
+              setAdmittedUserId(sessionUserId);
               return;
             }
             setOnboardingGate("redirecting");
@@ -360,6 +388,7 @@ export function RequireClient({ children }: { children: ReactNode }) {
 
           setOnboardingGate("allowed");
           setCheckedOnboardingKey(onboardingKey);
+          setAdmittedUserId(sessionUserId);
         },
       )
       .catch(() => {
@@ -382,11 +411,27 @@ export function RequireClient({ children }: { children: ReactNode }) {
     onboardingGate === "loading" ||
     onboardingGate === "redirecting"
   ) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-background">
+    const keepFrame =
+      Layout &&
+      !loading &&
+      sessionUserId &&
+      role === "client" &&
+      clientStatus === "active" &&
+      checkedStatusUserId === sessionUserId &&
+      admittedUserId === sessionUserId;
+    const progress = (
+      <div
+        role="status"
+        aria-label="טוען דף"
+        className={cn(
+          "flex items-center justify-center bg-background",
+          keepFrame ? "min-h-48" : "min-h-screen",
+        )}
+      >
         <div className="h-8 w-8 rounded-full border-2 border-primary border-t-transparent animate-spin" />
       </div>
     );
+    return keepFrame ? <Layout pending>{progress}</Layout> : progress;
   }
 
   if (session && role === "client" && (statusFailed || onboardingGate === "error")) {
@@ -410,5 +455,5 @@ export function RequireClient({ children }: { children: ReactNode }) {
 
   if (!session || (role && role !== "client") || clientStatus !== "active") return null;
 
-  return <>{children}</>;
+  return Layout ? <Layout>{children}</Layout> : <>{children}</>;
 }

@@ -1,4 +1,4 @@
-import { browserPostHeaders } from "../_shared/browser-post.ts";
+import { clientMediaBrowserHeaders } from "../_shared/client-media-browser.ts";
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
 
@@ -18,11 +18,7 @@ function normalizeSignedUploadUrl(supabaseUrl: string, signedUrl: string) {
 }
 
 Deno.serve(async (request) => {
-  const headers = browserPostHeaders(
-    request,
-    Deno.env.get("AUTH_REDIRECT_ALLOWED_ORIGINS"),
-    "Authorization, Origin",
-  );
+  const headers = clientMediaBrowserHeaders(request, Deno.env.get("AUTH_REDIRECT_ALLOWED_ORIGINS"));
   if (headers instanceof Response) return headers;
   if (request.method !== "POST") return errorResponse(404, "upload_intent_not_available", headers);
 

@@ -18,6 +18,7 @@ import {
 import { toast } from "sonner";
 import { ArrowRight, FileText, ImagePlus, Info, Send, Smile } from "lucide-react";
 import { useAuth } from "@/lib/auth";
+import { createChatUuid } from "@/lib/chatUuid";
 import { useActiveConversation } from "@/lib/activeConversation";
 import { markConversationRead } from "@/lib/readStates";
 import { ChatAvatar } from "@/components/common/ChatAvatar";
@@ -110,7 +111,7 @@ function ConversationDeletionRequest({ conversationId }: { conversationId: strin
 
   const submit = async () => {
     if (inFlight.current || reason.trim().length < 3) return;
-    const intent = pending ?? { key: crypto.randomUUID(), reason: reason.trim() };
+    const intent = pending ?? { key: createChatUuid(), reason: reason.trim() };
     const unconfirmed = "לא התקבל אישור לבקשת המחיקה. אפשר לנסות שוב עם אותה הסיבה.";
     inFlight.current = true;
     setRequesting(true);
@@ -212,6 +213,7 @@ function AdminConversation({ conversationId }: { conversationId: string }) {
   const [savingNote, setSavingNote] = useState(false);
   const [savingCustomerInfo, setSavingCustomerInfo] = useState(false);
   const [sendingMessage, setSendingMessage] = useState(false);
+  const [takingConversation, setTakingConversation] = useState(false);
   const pendingText = useRef<{ content: string; cycle: string; key: string } | null>(null);
   const [reassignReason, setReassignReason] = useState("");
   const [mediaPickerOpen, setMediaPickerOpen] = useState(false);
@@ -356,11 +358,7 @@ function AdminConversation({ conversationId }: { conversationId: string }) {
           .select("operator_id, operators(id, full_name, is_active, availability_status)")
           .eq("character_id", conv.character_id),
         user?.id
-          ? supabase
-              .from("operators")
-              .select("id, full_name, is_active")
-              .eq("user_id", user.id)
-              .maybeSingle()
+          ? supabase.from("operators").select("id, full_name").eq("user_id", user.id).maybeSingle()
           : Promise.resolve({ data: null }),
         supabase
           .from("system_settings")
@@ -379,7 +377,7 @@ function AdminConversation({ conversationId }: { conversationId: string }) {
       const mode = settingsMap.get("concurrency_mode");
       const timeout = settingsMap.get("lock_timeout_minutes");
       const responsibility =
-        currentOperator?.is_active && conv.assigned_operator_id === currentOperator.id
+        currentOperator && conv.assigned_operator_id === currentOperator.id
           ? await supabase.rpc("get_operator_conversation_responsibility", {
               _conversation_id: conversationId,
             })
@@ -395,13 +393,6 @@ function AdminConversation({ conversationId }: { conversationId: string }) {
         customerInfo: customerInfo ?? [],
         reports: reports ?? [],
         currentOperator,
-        currentOperatorAssigned: Boolean(
-          currentOperator?.id &&
-          assignments.some(
-            (assignment) =>
-              assignment.operator_id === currentOperator.id && assignment.operators?.is_active,
-          ),
-        ),
         concurrencyMode: mode === "warning" || mode === "lock" ? mode : "open",
         lockTimeoutMinutes: typeof timeout === "number" ? timeout : 10,
         lock: lock ?? null,
@@ -644,8 +635,8 @@ function AdminConversation({ conversationId }: { conversationId: string }) {
     }
   }, [messages.length]);
 
-  const reassign = async (opId: string) => {
-    const reason = reassignReason.trim();
+  const reassign = async (opId: string, enteredReason: string) => {
+    const reason = enteredReason.trim();
     if (reason.length < 3) {
       toast.error("יש להזין סיבה להעברת הטיפול.");
       return;
@@ -686,6 +677,65 @@ function AdminConversation({ conversationId }: { conversationId: string }) {
     qc.invalidateQueries({ queryKey: ["admin-conv", conversationId] });
   };
 
+  const takeConversation = async () => {
+    if (!user?.id || takingConversation || data?.conv.status === "closed") return;
+    setTakingConversation(true);
+    try {
+      const { data: receipt, error } = await supabase.rpc("admin_take_conversation", {
+        _conversation_id: conversationId,
+      });
+      if (error) {
+        toast.error("לא ניתן לקחת את הטיפול: " + error.message);
+        return;
+      }
+      const takeover = receipt as {
+        conversation_id?: string;
+        cycle_id?: string;
+        operator_id?: string;
+        operator_name?: string;
+        inactivity_expires_at?: string | null;
+        late_claim_expires_at?: string | null;
+      } | null;
+      if (
+        takeover?.conversation_id !== conversationId ||
+        !takeover.cycle_id ||
+        !takeover.operator_id ||
+        !takeover.operator_name ||
+        !Number.isFinite(
+          Date.parse(takeover.late_claim_expires_at ?? takeover.inactivity_expires_at ?? ""),
+        )
+      ) {
+        toast.error("לא התקבל אישור ללקיחת הטיפול");
+        return;
+      }
+      const { operator_id, operator_name, cycle_id, inactivity_expires_at, late_claim_expires_at } =
+        takeover;
+      setClock(Date.now());
+      qc.setQueryData<typeof data>(
+        ["admin-conv", conversationId, user.id],
+        (current) =>
+          current && {
+            ...current,
+            conv: {
+              ...current.conv,
+              status: "open",
+              assigned_operator_id: operator_id,
+              inactivity_expires_at: inactivity_expires_at ?? null,
+              late_claim_expires_at: late_claim_expires_at ?? null,
+              operators: { id: operator_id, full_name: operator_name },
+            },
+            currentOperator: { id: operator_id, full_name: operator_name },
+            ownedCycleId: cycle_id,
+            lock: null,
+          },
+      );
+      toast.success("הטיפול בשיחה הועבר אליך");
+      void qc.invalidateQueries({ queryKey: ["admin-conv", conversationId] });
+    } finally {
+      setTakingConversation(false);
+    }
+  };
+
   const setStatus = async (status: string) => {
     const { error } = await supabase.rpc("admin_set_conversation_status", {
       _conversation_id: conversationId,
@@ -709,7 +759,7 @@ function AdminConversation({ conversationId }: { conversationId: string }) {
 
     const cycle = data.ownedCycleId;
     if (pendingText.current?.content !== content || pendingText.current?.cycle !== cycle) {
-      pendingText.current = { content, cycle, key: crypto.randomUUID() };
+      pendingText.current = { content, cycle, key: createChatUuid() };
     }
     const version = messageRequestVersionRef.current;
     setSendingMessage(true);
@@ -724,7 +774,7 @@ function AdminConversation({ conversationId }: { conversationId: string }) {
 
       if (error) {
         if (error.message.includes("operator_record_required")) {
-          toast.error("כדי לענות צריך רשומת עובד פעילה לאדמין הזה");
+          toast.error("זהות הטיפול לא נמצאה. יש לקחת את השיחה מחדש.");
           return;
         }
         if (error.message.includes("operator_not_assigned_to_character")) {
@@ -853,20 +903,13 @@ function AdminConversation({ conversationId }: { conversationId: string }) {
     activeLock &&
     data.currentOperator?.id &&
     activeLock.locked_by_operator_id !== data.currentOperator.id;
-  const canReply = Boolean(
-    data.currentOperator?.id && data.currentOperator.is_active && data.currentOperatorAssigned,
-  );
   const ownedCycleId =
     data.ownedCycleId && deadline && Date.parse(deadline) > clock ? data.ownedCycleId : null;
   const composerDisabled =
     sendingMessage || !ownedCycleId || Boolean(lockHeldByOther) || data.conv.status === "closed";
-  const replyBlockedMessage = !data.currentOperator?.id
-    ? "כדי לענות בשם הדמות, צריך ליצור לאדמין רשומת עובד פעילה ולשייך אותה לדמות הזו."
-    : !data.currentOperator.is_active
-      ? "רשומת העובד של האדמין לא פעילה. יש להפעיל אותה במסך העובדים."
-      : !data.currentOperatorAssigned
-        ? "האדמין לא משויך לדמות של השיחה, ולכן לא ניתן לענות מכאן."
-        : "";
+  const canSendMedia =
+    Boolean(data.conv.inactivity_expires_at) &&
+    data.availableOps.some((operator) => operator.id === data.currentOperator?.id);
 
   return (
     <div className="max-w-6xl mx-auto p-4 md:p-6" dir="rtl">
@@ -1000,88 +1043,79 @@ function AdminConversation({ conversationId }: { conversationId: string }) {
               })}
             </div>
             <div className="border-t bg-card p-3">
-              {canReply ? (
-                data.conv.status === "closed" ? (
-                  <div className="rounded-md bg-muted px-3 py-2 text-sm text-muted-foreground">
-                    השיחה סגורה. פתח אותה מחדש כדי לענות בשם הדמות.
-                  </div>
-                ) : (
-                  <div className="space-y-2">
-                    {!ownedCycleId && (
-                      <p className="text-xs text-muted-foreground">
-                        כדי לענות בשם הדמות, יש לקחת את הטיפול עם סיבה.
-                      </p>
-                    )}
-                    {lockHeldByOther && (
-                      <div className="rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-xs text-warning">
-                        השיחה נעולה כרגע ל{activeLock?.operators?.full_name ?? "עובד אחר"}. Lock
-                        Mode נאכף גם על אדמין.
-                      </div>
-                    )}
-                    <div className="flex items-end gap-2">
-                      <Textarea
-                        value={messageInput}
-                        onChange={(event) => setMessageInput(event.target.value)}
-                        onKeyDown={(event) => {
-                          if (event.key === "Enter" && !event.shiftKey) {
-                            event.preventDefault();
-                            void sendMessage();
-                          }
-                        }}
-                        placeholder={`כתוב בשם ${data.conv.characters?.name ?? "הדמות"}...`}
-                        rows={1}
-                        maxLength={2000}
-                        className="min-h-10 max-h-32 min-w-0 flex-1 resize-none"
-                        disabled={composerDisabled}
-                      />
-                      <Button
-                        type="button"
-                        size="icon"
-                        variant="outline"
-                        className="h-10 w-10 shrink-0"
-                        onClick={() => setMediaPickerOpen(true)}
-                        disabled={composerDisabled}
-                        title="בחירת מדיה"
-                        ref={mediaPickerOpener}
-                        aria-label="בחירת מדיה"
-                      >
-                        <ImagePlus className="h-4 w-4" />
-                      </Button>
-                      <Button
-                        type="button"
-                        size="icon"
-                        variant="outline"
-                        className="h-10 w-10 shrink-0"
-                        onClick={() => setStickerPickerOpen(true)}
-                        disabled={composerDisabled}
-                        title="בחירת סטיקר"
-                        aria-label="בחירת סטיקר"
-                      >
-                        <Smile className="h-4 w-4" />
-                      </Button>
-                      <Button
-                        size="icon"
-                        className="h-10 w-10 shrink-0"
-                        onClick={sendMessage}
-                        disabled={composerDisabled || !messageInput.trim()}
-                        title="שליחת הודעה"
-                        aria-label="שליחת הודעה"
-                      >
-                        <Send className="h-4 w-4" />
-                      </Button>
-                    </div>
-                    <div className="flex items-center justify-between gap-2 text-[10px] text-muted-foreground">
-                      <span>ההודעה תישלח דרך מנגנון עובד ותישמר עם operator_id.</span>
-                      <span dir="ltr">{messageInput.length}/2000</span>
-                    </div>
-                  </div>
-                )
+              {data.conv.status === "closed" ? (
+                <div className="rounded-md bg-muted px-3 py-2 text-sm text-muted-foreground">
+                  השיחה סגורה. פתח אותה מחדש כדי לענות בשם הדמות.
+                </div>
               ) : (
-                <div className="rounded-md border bg-muted/40 p-3 text-sm text-muted-foreground">
-                  <p>{replyBlockedMessage}</p>
-                  <Button asChild variant="link" size="sm" className="mt-1 h-auto p-0">
-                    <Link to="/admin/operators">ניהול עובדים ושיוכים</Link>
-                  </Button>
+                <div className="space-y-2">
+                  {!ownedCycleId && (
+                    <p className="text-xs text-muted-foreground">
+                      כדי לענות בשם הדמות, יש לקחת את הטיפול.
+                    </p>
+                  )}
+                  {lockHeldByOther && (
+                    <div className="rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-xs text-warning">
+                      השיחה נעולה כרגע ל{activeLock?.operators?.full_name ?? "עובד אחר"}. Lock Mode
+                      נאכף גם על אדמין.
+                    </div>
+                  )}
+                  <div className="flex items-end gap-2">
+                    <Textarea
+                      value={messageInput}
+                      onChange={(event) => setMessageInput(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter" && !event.shiftKey) {
+                          event.preventDefault();
+                          void sendMessage();
+                        }
+                      }}
+                      placeholder={`כתוב בשם ${data.conv.characters?.name ?? "הדמות"}...`}
+                      rows={1}
+                      maxLength={2000}
+                      className="min-h-10 max-h-32 min-w-0 flex-1 resize-none"
+                      disabled={composerDisabled}
+                    />
+                    <Button
+                      type="button"
+                      size="icon"
+                      variant="outline"
+                      className="h-10 w-10 shrink-0"
+                      onClick={() => setMediaPickerOpen(true)}
+                      disabled={composerDisabled || !canSendMedia}
+                      title="בחירת מדיה"
+                      ref={mediaPickerOpener}
+                      aria-label="בחירת מדיה"
+                    >
+                      <ImagePlus className="h-4 w-4" />
+                    </Button>
+                    <Button
+                      type="button"
+                      size="icon"
+                      variant="outline"
+                      className="h-10 w-10 shrink-0"
+                      onClick={() => setStickerPickerOpen(true)}
+                      disabled={composerDisabled || !canSendMedia}
+                      title="בחירת סטיקר"
+                      aria-label="בחירת סטיקר"
+                    >
+                      <Smile className="h-4 w-4" />
+                    </Button>
+                    <Button
+                      size="icon"
+                      className="h-10 w-10 shrink-0"
+                      onClick={sendMessage}
+                      disabled={composerDisabled || !messageInput.trim()}
+                      title="שליחת הודעה"
+                      aria-label="שליחת הודעה"
+                    >
+                      <Send className="h-4 w-4" />
+                    </Button>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 text-[10px] text-muted-foreground">
+                    <span>ההודעה תישלח דרך מנגנון עובד ותישמר עם operator_id.</span>
+                    <span dir="ltr">{messageInput.length}/2000</span>
+                  </div>
                 </div>
               )}
             </div>
@@ -1097,27 +1131,29 @@ function AdminConversation({ conversationId }: { conversationId: string }) {
               <div className="rounded-lg border bg-muted/40 p-3 text-xs text-muted-foreground">
                 העברת הטיפול מעניקה לנבחר בלעדיות לשליחה בשם הדמות ומתועדת עם הסיבה.
               </div>
+              {user?.id && !ownedCycleId && (
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={data.conv.status === "closed" || takingConversation}
+                  onClick={() => void takeConversation()}
+                >
+                  {takingConversation ? "לוקח טיפול…" : "לקיחת טיפול"}
+                </Button>
+              )}
               <div>
-                <label className="text-xs text-muted-foreground">סיבת לקיחה או העברת טיפול</label>
+                <label htmlFor="admin-transfer-reason" className="text-xs text-muted-foreground">
+                  סיבת העברת טיפול לעובד אחר
+                </label>
                 <Input
+                  id="admin-transfer-reason"
                   className="mb-2 mt-1"
                   value={reassignReason}
                   onChange={(event) => setReassignReason(event.target.value)}
                   placeholder="לדוגמה: העברה לפי החלטת מנהל"
                   maxLength={500}
                 />
-                {canReply && !ownedCycleId && (
-                  <Button
-                    type="button"
-                    size="sm"
-                    className="mb-2"
-                    disabled={reassignReason.trim().length < 3 || data.conv.status === "closed"}
-                    onClick={() => data.currentOperator && void reassign(data.currentOperator.id)}
-                  >
-                    לקיחת טיפול
-                  </Button>
-                )}
-                <Select onValueChange={reassign}>
+                <Select onValueChange={(opId) => void reassign(opId, reassignReason)}>
                   <SelectTrigger>
                     <SelectValue placeholder="בחר עובד לקבלת הטיפול" />
                   </SelectTrigger>
@@ -1303,7 +1339,7 @@ function AdminConversation({ conversationId }: { conversationId: string }) {
           )}
         </div>
       </div>
-      {ownedCycleId && (
+      {ownedCycleId && canSendMedia && (
         <>
           <OperatorMediaPicker
             key={`media-${ownedCycleId}`}

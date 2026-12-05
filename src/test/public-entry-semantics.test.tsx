@@ -1,109 +1,62 @@
-import type { ComponentType, ReactNode } from "react";
+import type { ComponentType } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { render, screen } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { fireEvent, render, screen, within } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const io = vi.hoisted(() => ({
   navigate: vi.fn(),
   rpc: vi.fn().mockResolvedValue({ data: null, error: null }),
+  signIn: vi.fn(),
+  auth: { user: null as null | { id: string }, role: null as null | string, loading: false },
 }));
-
 vi.mock("@tanstack/react-router", () => ({
   createFileRoute: () => (options: unknown) => options,
-  Link: ({ children, to, className }: { children: ReactNode; to: string; className?: string }) => (
-    <a href={to} className={className}>
-      {children}
-    </a>
-  ),
   useNavigate: () => io.navigate,
 }));
-vi.mock("@/lib/auth", () => ({
-  useAuth: () => ({ user: null, role: null, loading: false }),
-  rolePath: () => "/",
+vi.mock("@/lib/auth", async (load) => ({
+  ...(await load<typeof import("@/lib/auth")>()),
+  useAuth: () => io.auth,
 }));
 vi.mock("@/integrations/supabase/client", () => ({
-  supabase: {
-    rpc: io.rpc,
-    auth: { signInWithPassword: vi.fn() },
-  },
+  supabase: { rpc: io.rpc, auth: { signInWithPassword: io.signIn } },
 }));
-vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
-
 import { Route as LandingRoute } from "@/routes/index";
 import { Route as LoginRoute } from "@/routes/login";
 
 const LandingPage = (LandingRoute as unknown as { component: ComponentType }).component;
 const LoginPage = (LoginRoute as unknown as { component: ComponentType }).component;
-
-function primaryGradientDeclarations() {
-  const css = readFileSync(resolve(process.cwd(), "src/styles.css"), "utf8");
-  const match = css.match(/\.bg-gradient-primary\s*\{([^}]*)\}/);
-  expect(match, "the shared primary-gradient utility must exist").not.toBeNull();
-
-  const style = document.createElement("div").style;
-  style.cssText = match?.[1] ?? "";
-  return style;
-}
+beforeEach(() => {
+  io.auth = { user: null, role: null, loading: false };
+});
 
 describe("public entry-page semantics", () => {
-  it("keeps the hero gradient compatible with clipped transparent text", () => {
+  it("serves the original RTL hero, gradient, cards and native FAQ; public CTAs use the real routes", () => {
     render(<LandingPage />);
-
-    const gradientText = screen.getByText("שמרגישות אמיתיות");
-    expect(gradientText).toHaveClass("bg-gradient-primary", "bg-clip-text", "text-transparent");
-
-    const gradient = primaryGradientDeclarations();
-    expect(gradient.getPropertyValue("background-image")).toContain("var(--gradient-primary)");
-    expect(gradient.getPropertyValue("background")).toBe("");
-  });
-
-  it("exposes a level-one login heading and stable autofill field identities", () => {
-    render(<LoginPage />);
-
-    expect(screen.getByRole("heading", { level: 1, name: "התחברות" })).toBeInTheDocument();
-    expect(screen.getByLabelText("אימייל")).toHaveAttribute("name", "email");
-    expect(screen.getByLabelText("אימייל")).toHaveAttribute("autocomplete", "email");
-    expect(screen.getByLabelText("סיסמה")).toHaveAttribute("name", "password");
-    expect(screen.getByLabelText("סיסמה")).toHaveAttribute("autocomplete", "current-password");
-  });
-
-  it("does not permit a native credential submission before hydration", () => {
-    const markup = renderToStaticMarkup(<LoginPage />);
-    const root = document.createElement("div");
-    root.innerHTML = markup;
-
-    expect(root.querySelector('input[name="email"]')).toBeDisabled();
-    expect(root.querySelector('input[name="password"]')).toBeDisabled();
-    expect(root.querySelector('button[type="submit"]')).toBeDisabled();
-  });
-
-  it("preserves mobile-sized entry controls on home and login", () => {
-    render(<LandingPage />);
-    for (const label of ["התחברות", "התחל עכשיו", "התחברות לחשבון קיים", "צור חשבון בחינם"]) {
-      for (const link of screen.getAllByRole("link", { name: label })) {
-        expect(link).toHaveClass("min-h-11");
-      }
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("מתחילות כאן.");
+    expect(document.querySelectorAll("#charactersPreview .character-card")).toHaveLength(4);
+    expect(document.querySelectorAll("#faq details")).toHaveLength(4);
+    for (const button of document.querySelectorAll<HTMLButtonElement>(
+      "[data-start],[data-login]",
+    )) {
+      expect(button.form?.getAttribute("action")).toBe(
+        button.hasAttribute("data-start") ? "/register" : "/login",
+      );
     }
-    for (const label of ["תנאי שימוש", "מדיניות פרטיות", "הצהרת שירות"]) {
-      expect(screen.getByRole("link", { name: label })).toHaveClass("min-h-11");
-    }
-
-    render(<LoginPage />);
-    expect(screen.getByLabelText("אימייל")).toHaveClass("min-h-11");
-    expect(screen.getByLabelText("סיסמה")).toHaveClass("min-h-11");
-    expect(screen.getByRole("button", { name: "התחבר" })).toHaveClass("min-h-11");
-    for (const label of ["שכחת סיסמה?", "הרשמה"]) {
-      expect(screen.getByRole("link", { name: label })).toHaveClass("min-h-11");
-    }
+    const css = readFileSync(resolve(process.cwd(), "public/closer/styles.css"), "utf8");
+    expect(css).toMatch(/\.hero h1 span\s*\{[^}]*background:\s*linear-gradient/);
+    expect(css).toMatch(/@keyframes float\s*\{/);
+    fireEvent.click(screen.getAllByRole("button", { name: "לפתיחת שיחה" })[1]);
+    expect(io.navigate).toHaveBeenLastCalledWith({ to: "/register", resetScroll: false });
+    fireEvent.click(screen.getByRole("button", { name: "כבר יש לי חשבון" }));
+    expect(io.navigate).toHaveBeenLastCalledWith({ to: "/login", resetScroll: false });
+    for (const path of ["/terms", "/privacy", "/service"])
+      expect(document.querySelector(`a[href="${path}"]`)).toBeTruthy();
   });
 
-  it.each([
-    ["home", LandingPage],
-    ["login", LoginPage],
-  ])("provides a keyboard skip target on the %s page", (_name, Page) => {
-    render(<Page />);
+  it("preserves the keyboard skip target and isolates the landing background when login opens", () => {
+    const home = render(<LandingPage />);
     expect(screen.getByRole("link", { name: "דלג לתוכן הראשי" })).toHaveAttribute(
       "href",
       "#main-content",
@@ -112,6 +65,76 @@ describe("public entry-page semantics", () => {
       tagName: "MAIN",
       tabIndex: -1,
     });
+    home.unmount();
+    render(<LoginPage />);
+    expect(document.querySelector("main")?.closest("[inert]")).not.toBeNull();
+    expect(screen.getByRole("dialog", { name: "התחברות לחשבון" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1, name: "התחברות לחשבון" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "שכחת סיסמה?" })).toHaveAttribute(
+      "href",
+      "/forgot-password",
+    );
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(io.navigate).toHaveBeenCalledWith({ to: "/", resetScroll: false });
+  });
+
+  it("does not permit a credential submission before hydration", () => {
+    const root = document.createElement("div");
+    root.innerHTML = renderToStaticMarkup(<LoginPage />);
+    for (const selector of [
+      'input[name="email"]',
+      'input[name="password"]',
+      'button[type="submit"]',
+    ]) {
+      expect(root.querySelector(selector)).toBeDisabled();
+    }
+    const password = root.querySelector<HTMLInputElement>('input[name="password"]');
+    expect(password?.form).toHaveAttribute("method", "post");
+    expect(root.querySelectorAll("form[method='get'] input")).toHaveLength(0);
+  });
+
+  it("submits exact credentials once, handles rejection and never sends the password as a URL", async () => {
+    let finish!: (result: { error: { message: string } }) => void;
+    io.signIn.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    render(<LoginPage />);
+    const dialog = within(screen.getByRole("dialog"));
+    const email = dialog.getByLabelText("אימייל"),
+      password = dialog.getByLabelText("סיסמה");
+    expect(email).toHaveAttribute("autocomplete", "email");
+    expect(password).toHaveAttribute("autocomplete", "current-password");
+    fireEvent.change(email, { target: { value: "test@example.test" } });
+    fireEvent.change(password, { target: { value: " example secret " } });
+    fireEvent.click(dialog.getByRole("button", { name: "הצגה" }));
+    expect(password).toHaveAttribute("type", "text");
+    const submit = dialog.getByRole("button", { name: "התחברות" });
+    fireEvent.click(submit);
+    fireEvent.click(submit);
+    expect(io.signIn).toHaveBeenCalledTimes(1);
+    expect(io.signIn).toHaveBeenCalledWith({
+      email: "test@example.test",
+      password: " example secret ",
+    });
+    finish({ error: { message: "Invalid login credentials" } });
+    expect(await screen.findByRole("alert")).toHaveTextContent("פרטי התחברות שגויים");
+    expect(io.navigate).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["client", "/app/characters"],
+    ["operator", "/operator"],
+    ["admin", "/admin"],
+  ])("waits for the authoritative %s role before redirecting", (role, to) => {
+    io.auth = { user: { id: "fixture-id" }, role: null, loading: true };
+    const view = render(<LoginPage />);
+    expect(io.navigate).not.toHaveBeenCalled();
+    io.auth = { ...io.auth, role, loading: false };
+    view.rerender(<LoginPage />);
+    expect(io.navigate).toHaveBeenCalledWith({ to, replace: true });
   });
 
   it("connects the shared skip link to each protected workspace landmark", () => {

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
+import { createChatUuid } from "@/lib/chatUuid";
 import type { AppRole } from "@/lib/auth";
 
 type PresenceRole = Extract<AppRole, "client" | "operator" | "admin">;
@@ -31,7 +32,7 @@ export function useConversationPresence({
   const [activeUsers, setActiveUsers] = useState<ConversationPresenceUser[]>([]);
   const [typingUsers, setTypingUsers] = useState<ConversationPresenceUser[]>([]);
   const typingTimerRef = useRef<number | null>(null);
-  const viewIdRef = useRef(crypto.randomUUID());
+  const [viewId] = useState(createChatUuid);
   const writes = useRef(Promise.resolve());
   const scopeRef = useRef({ conversationId, userId, accessGeneration });
   if (
@@ -54,12 +55,12 @@ export function useConversationPresence({
             _display_name: displayName,
             _active: active,
             _typing: typing,
-            _view_id: viewIdRef.current,
+            _view_id: viewId,
           });
         });
       await writes.current;
     },
-    [conversationId, displayName, role, userId],
+    [conversationId, displayName, role, userId, viewId],
   );
 
   const refresh = useCallback(async () => {

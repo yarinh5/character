@@ -42,3 +42,23 @@ it("executes the open heartbeat and releases it after the last in-flight touch",
     vi.useRealTimers();
   }
 });
+
+it("opens a conversation on LAN HTTP with one stable v4 view ID", async () => {
+  executed.mockClear();
+  vi.stubGlobal("crypto", { getRandomValues: crypto.getRandomValues.bind(crypto) });
+  try {
+    const view = renderHook(() => useActiveConversation("conversation", "client"));
+    await act(async () => {});
+    const id = executed.mock.calls[0][1]._view_id;
+    expect(id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    view.rerender();
+    view.unmount();
+    await act(async () => {});
+    expect(executed).toHaveBeenCalledWith("leave_active_conversation", {
+      _conversation_id: "conversation",
+      _view_id: id,
+    });
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

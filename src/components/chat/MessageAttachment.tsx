@@ -19,6 +19,7 @@ import type {
 } from "@/hooks/useMessageAttachmentAccessMap";
 import { useMessageAttachmentUrl } from "@/hooks/useMessageAttachmentUrl";
 import { supabase } from "@/integrations/supabase/client";
+import { createChatUuid } from "@/lib/chatUuid";
 
 export type ChatMessageAttachment = {
   id: string;
@@ -228,7 +229,7 @@ export function MessageAttachment({
   const unlock = async () => {
     if (!canUnlock || unlocking) return;
 
-    const idempotencyKey = unlockIdempotencyKeyRef.current ?? crypto.randomUUID();
+    const idempotencyKey = unlockIdempotencyKeyRef.current ?? createChatUuid();
     unlockIdempotencyKeyRef.current = idempotencyKey;
     setUnlocking(true);
     try {
@@ -256,7 +257,7 @@ export function MessageAttachment({
 
   const openViewOnce = async () => {
     if (!canOpenViewOnce || viewOnceOpening) return;
-    const idempotencyKey = viewOnceIdempotencyKeyRef.current ?? crypto.randomUUID();
+    const idempotencyKey = viewOnceIdempotencyKeyRef.current ?? createChatUuid();
     viewOnceIdempotencyKeyRef.current = idempotencyKey;
     setViewOnceOpening(true);
     let error: { message: string } | null;
@@ -301,7 +302,7 @@ export function MessageAttachment({
       toast.error(unconfirmedMessage);
       return;
     }
-    const idempotencyKey = paidOpenIdempotencyKeyRef.current ?? storedKey ?? crypto.randomUUID();
+    const idempotencyKey = paidOpenIdempotencyKeyRef.current ?? storedKey ?? createChatUuid();
     paidOpenIdempotencyKeyRef.current = idempotencyKey;
     if (purchaseSlot) {
       try {

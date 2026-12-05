@@ -46,6 +46,36 @@ beforeEach(() => {
 });
 
 describe("conversation presence request scope", () => {
+  it("opens presence and leaves with the same view ID when randomUUID is unavailable", async () => {
+    vi.stubGlobal("crypto", { getRandomValues: crypto.getRandomValues.bind(crypto) });
+    state.rpc.mockResolvedValue({ data: [], error: null });
+    try {
+      const view = renderHook(() =>
+        useConversationPresence({
+          conversationId: "c",
+          userId: "client",
+          role: "client",
+          displayName: "Client",
+        }),
+      );
+      await waitFor(() =>
+        expect(state.rpc).toHaveBeenCalledWith("get_conversation_presence", expect.anything()),
+      );
+      const id = state.rpc.mock.calls.find(([name]) => name === "set_conversation_presence")?.[1]
+        ._view_id;
+      expect(id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+      view.unmount();
+      await waitFor(() =>
+        expect(state.rpc).toHaveBeenCalledWith(
+          "set_conversation_presence",
+          expect.objectContaining({ _active: false, _view_id: id }),
+        ),
+      );
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("accepts a valid delayed refresh after ordinary rerenders", async () => {
     const refresh = deferred<{
       data: Array<{

@@ -1,7 +1,9 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
+import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/lib/auth";
+import { clientProfileNavigation } from "@/lib/clientProfileNavigation";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -58,19 +60,6 @@ const CHARACTER_OPTIONS = [
 ] as const;
 
 type City = { id: string; display_name_he: string };
-
-function isCityList(value: unknown): value is City[] {
-  return (
-    Array.isArray(value) &&
-    value.every(
-      (item) =>
-        typeof item === "object" &&
-        item !== null &&
-        typeof (item as Record<string, unknown>).id === "string" &&
-        typeof (item as Record<string, unknown>).display_name_he === "string",
-    )
-  );
-}
 
 type EditableClientProfile = Pick<
   Database["public"]["Tables"]["client_profiles"]["Row"],
@@ -141,6 +130,7 @@ function ProfilePage() {
 
 function ProfileEditor() {
   const { user, role } = useAuth();
+  const queryClient = useQueryClient();
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [loadError, setLoadError] = useState(false);
@@ -204,41 +194,15 @@ function ProfileEditor() {
 
     const load = async () => {
       try {
-        const [profileResult, clientResult, walletResult, citiesResult] = await Promise.all([
-          supabase
-            .from("profiles")
-            .select("display_name, avatar_url, email, status")
-            .eq("user_id", userId)
-            .maybeSingle(),
-          supabase
-            .from("client_profiles")
-            .select(
-              "interests, conversation_preferences, bio, relationship_status, smoking_status, first_name, last_name, date_of_birth, computed_age, age, city_id, preferred_min_age, preferred_max_age, preferred_distance_km, content_preferences, character_preferences, profile_image_url, profile_image_urls",
-            )
-            .eq("user_id", userId)
-            .maybeSingle(),
-          supabase.from("credit_wallets").select("balance").eq("user_id", userId).maybeSingle(),
-          supabase
-            .from("discovery_cities")
-            .select("id, display_name_he")
-            .eq("is_active", true)
-            .order("display_name_he"),
-        ]);
+        const options = clientProfileNavigation(userId);
+        const {
+          profile: p,
+          client: cp,
+          balance,
+          cities: cityRows,
+        } = await queryClient.fetchQuery(options);
         if (!current) return;
-        if (
-          profileResult.error ||
-          clientResult.error ||
-          walletResult.error ||
-          citiesResult.error ||
-          !profileResult.data ||
-          !clientResult.data
-        ) {
-          throw new Error("profile_load_failed");
-        }
-        const cityRows = citiesResult.data ?? [];
-        if (!isCityList(cityRows)) throw new Error("profile_cities_invalid");
-        const p = profileResult.data;
-        const cp = clientResult.data;
+        queryClient.removeQueries({ queryKey: options.queryKey, exact: true });
         const primaryProfileImage = cp.profile_image_url ?? p.avatar_url ?? null;
         const profileImageUrls = profileImagesIncludingPrimary(
           primaryProfileImage,
@@ -248,7 +212,7 @@ function ProfileEditor() {
         setAccount({
           email: p.email ?? userEmail ?? null,
           status: p?.status ?? null,
-          balance: walletResult.data?.balance ?? null,
+          balance,
         });
         setForm({
           display_name: p?.display_name ?? "",
@@ -285,7 +249,7 @@ function ProfileEditor() {
     return () => {
       current = false;
     };
-  }, [userId, userEmail, loadAttempt]);
+  }, [userId, userEmail, loadAttempt, queryClient]);
 
   const persistPendingAvatar = async (expectedUserId: string) => {
     let wroteAvatar = false;

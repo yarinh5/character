@@ -1,5 +1,6 @@
 import type { ComponentType, ReactNode } from "react";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render as renderView, screen, waitFor } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 type Reply = {
@@ -80,7 +81,16 @@ vi.mock("@/components/account/NotificationSettingsCard", () => ({
 }));
 
 import { Route } from "@/routes/app.profile";
+import { clientProfileNavigation } from "@/lib/clientProfileNavigation";
 const Page = (Route as unknown as { component: ComponentType }).component;
+
+function render(ui: ReactNode, queryClient = new QueryClient()) {
+  return renderView(ui, {
+    wrapper: ({ children }) => (
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    ),
+  });
+}
 
 const profile = {
   display_name: "לקוח הדגמה",
@@ -142,6 +152,21 @@ function loadReply(table: string, userId: string): Reply {
     error: null,
   };
 }
+
+it("reuses a same-account profile prefetch once without showing it to another account", async () => {
+  const queryClient = new QueryClient();
+  await queryClient.prefetchQuery(clientProfileNavigation("client-a"));
+  const view = render(<Page />, queryClient);
+  expect(await loaded()).toHaveValue(profile.display_name);
+  expect(io.read).toHaveBeenCalledTimes(4);
+  expect(queryClient.getQueryData(clientProfileNavigation("client-a").queryKey)).toBeUndefined();
+  await queryClient.prefetchQuery(clientProfileNavigation("client-a"));
+  io.user = { id: "client-b", email: "b@example.test" };
+  view.rerender(<Page />);
+  expect(screen.queryByDisplayValue(profile.display_name)).not.toBeInTheDocument();
+  expect(await loaded()).toHaveValue("לקוח חדש");
+  expect(io.read).toHaveBeenCalledWith("profiles", "client-b");
+});
 function successfulWrite(table: string, values: Record<string, unknown>, userId: string): Reply {
   if (table === "client_profiles" && userId === io.user?.id) {
     Object.assign(io.savedClient, values);

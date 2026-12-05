@@ -1,6 +1,6 @@
 import type { ComponentType } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { toast } from "sonner";
@@ -12,6 +12,7 @@ const io = vi.hoisted(() => ({
   report: vi.fn(),
   legacyReport: vi.fn(),
   executedRead: vi.fn(),
+  tableRead: vi.fn(),
 }));
 const realtime = vi.hoisted(() => ({
   messages: [] as unknown[],
@@ -86,6 +87,7 @@ vi.mock("@/integrations/supabase/client", () => {
   };
 
   function from(table: string) {
+    io.tableRead(table);
     if (table === "conversations") {
       return {
         select: () => ({
@@ -227,7 +229,7 @@ beforeEach(() => {
   realtime.system = null;
 });
 
-function renderChat() {
+function renderChat(strict = false) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: Infinity } },
   });
@@ -235,10 +237,87 @@ function renderChat() {
     <QueryClientProvider client={queryClient}>
       <Page />
     </QueryClientProvider>,
+    { reactStrictMode: strict },
   );
 }
 
 describe("client chat accessibility regressions", () => {
+  it("submits a message with a v4 idempotency key when the browser lacks randomUUID", async () => {
+    vi.stubGlobal("crypto", { getRandomValues: crypto.getRandomValues.bind(crypto) });
+    try {
+      io.send.mockResolvedValue({ data: null, error: { message: "synthetic send failure" } });
+      renderChat();
+      const draft = await screen.findByRole("textbox", { name: "הודעה" });
+      fireEvent.change(draft, { target: { value: "Synthetic LAN message" } });
+      const send = screen.getByRole("button", { name: "שליחת הודעה" });
+      fireEvent.click(send);
+      await waitFor(() => expect(io.send).toHaveBeenCalledTimes(1));
+      const first = io.send.mock.calls[0][0];
+      expect(first._idempotency_key).toMatch(
+        /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+      );
+      await waitFor(() => expect(send).toBeEnabled());
+      fireEvent.click(send);
+      await waitFor(() => expect(io.send).toHaveBeenCalledTimes(2));
+      expect(io.send.mock.calls[1][0]._idempotency_key).toBe(first._idempotency_key);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("starts just one initial read per table per visit, including StrictMode effect replay", async () => {
+    io.tableRead.mockClear();
+    for (const visits of [1, 2]) {
+      const view = renderChat(true);
+      expect(await screen.findByRole("textbox", { name: "הודעה" })).toBeEnabled();
+      for (const table of ["conversations", "messages", "profiles", "credit_wallets"]) {
+        expect(
+          io.tableRead.mock.calls.filter(([name]) => name === table),
+          table,
+        ).toHaveLength(visits);
+      }
+      view.unmount();
+    }
+  });
+  it("shows the balance after a text message and a separate emoji-only message", async () => {
+    const emoji = String.fromCodePoint(0x1f642);
+    const message = {
+      id: "text-send",
+      conversation_id: "conversation-a",
+      sender_type: "client",
+      sender_id: "client-a",
+      content: "Test message",
+      created_at: "2026-11-27T10:00:00.000Z",
+      is_read: false,
+    };
+    io.send
+      .mockResolvedValueOnce({ data: { message, balance: 9 }, error: null })
+      .mockResolvedValueOnce({
+        data: { message: { ...message, id: "emoji-send", content: emoji }, balance: 8 },
+        error: null,
+      });
+    const user = userEvent.setup();
+    renderChat();
+    const draft = await screen.findByRole("textbox", { name: "הודעה" });
+    const send = screen.getByRole("button", { name: "שליחת הודעה" });
+    expect(await screen.findByText("יתרת קרדיטים: 10")).toBeInTheDocument();
+    fireEvent.change(draft, { target: { value: message.content } });
+    await user.click(send);
+    expect(await screen.findByText("יתרת קרדיטים: 9")).toBeInTheDocument();
+    fireEvent.change(draft, { target: { value: emoji } });
+    await user.click(send);
+    expect(await screen.findByText("יתרת קרדיטים: 8")).toBeInTheDocument();
+    expect(screen.getAllByText(emoji)).toHaveLength(1);
+    const [first, second] = io.send.mock.calls.map(([args]) => args);
+    expect(io.send).toHaveBeenCalledTimes(2);
+    expect(second).toEqual({
+      _conversation_id: "conversation-a",
+      _content: emoji,
+      _idempotency_key: expect.any(String),
+    });
+    expect(second._idempotency_key).not.toBe(first._idempotency_key);
+  });
+
   it("retries an unconfirmed text send with the same key and merges its Realtime receipt once", async () => {
     const pick = {
       id: "stored-text-message",

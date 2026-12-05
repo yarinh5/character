@@ -7,6 +7,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { supabase } from "@/integrations/supabase/client";
 import type { ChatMessageAttachment } from "@/components/chat/MessageAttachment";
 import { signedMediaUploadUrl } from "@/lib/signed-browser-storage-url";
+import { createChatUuid } from "@/lib/chatUuid";
 
 const ACCEPTED_MEDIA_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
 const MAX_SOURCE_BYTES = 10 * 1024 * 1024;
@@ -152,7 +153,7 @@ export function ClientMediaUploadButton({
       if (requestVersion !== requestVersionRef.current) return;
       if (!upload.ok) throw new Error("source_upload_failed");
 
-      const pending = { uploadId: intent.upload_id, idempotencyKey: crypto.randomUUID() };
+      const pending = { uploadId: intent.upload_id, idempotencyKey: createChatUuid() };
       setPendingFinalize(pending);
       await finalize(pending, requestVersion);
     } catch {
@@ -186,7 +187,9 @@ export function ClientMediaUploadButton({
             className="h-10 w-10 shrink-0"
             disabled={disabled || busy}
             onClick={() => (pendingFinalize ? void retryFinalize() : inputRef.current?.click())}
-            aria-label={pendingFinalize ? "ניסיון נוסף להשלמת שליחת התמונה" : "בחירת תמונה לשליחה"}
+            aria-label={
+              pendingFinalize ? "ניסיון נוסף להשלמת שליחת התמונה" : "שליחת תמונה (קרדיט אחד)"
+            }
           >
             {busy ? (
               <LoaderCircle className="h-4 w-4 animate-spin" />
@@ -198,7 +201,7 @@ export function ClientMediaUploadButton({
           </Button>
         </TooltipTrigger>
         <TooltipContent>
-          {pendingFinalize ? "השלמת שליחה קודמת" : "שליחת תמונה (10 קרדיטים)"}
+          {pendingFinalize ? "השלמת שליחה קודמת" : "שליחת תמונה (קרדיט אחד)"}
         </TooltipContent>
       </Tooltip>
     </>

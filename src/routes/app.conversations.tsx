@@ -58,11 +58,19 @@ function ClientList({ clientId }: { clientId: string }) {
       signal.throwIfAborted();
       if (data.some((row) => row.client_id !== clientId))
         throw new Error("invalid_client_conversation");
-      const unread = await fetchUnreadCounts(data.map((row) => row.id));
-      return data.map((row) => ({
-        ...row,
-        client_unread_count: unread.get(row.id)?.unread_count ?? 0,
-      }));
+      return data;
+    },
+  });
+  const rows = chats.isSuccess ? chats.data : [];
+  const conversationIds = rows.map((row) => row.id);
+  const unread = useQuery({
+    queryKey: [...conversationsKey(clientId), "unread", conversationIds],
+    enabled: conversationIds.length > 0,
+    gcTime: 0,
+    queryFn: async ({ signal }) => {
+      const counts = await fetchUnreadCounts(conversationIds);
+      signal.throwIfAborted();
+      return counts;
     },
   });
   const likes = useQuery({
@@ -73,11 +81,10 @@ function ClientList({ clientId }: { clientId: string }) {
 
   useEffect(() => {
     let subscribed = true;
-    const target = { queryKey: conversationsKey(clientId), exact: true };
-    const refreshChats = async () => {
+    const refresh = async (queryKey: readonly string[]) => {
       if (!subscribed) return;
-      await qc.cancelQueries(target);
-      if (subscribed) await qc.invalidateQueries(target);
+      await qc.cancelQueries({ queryKey });
+      if (subscribed) await qc.invalidateQueries({ queryKey });
     };
     const channel = supabase
       .channel(`conversations-client:${clientId}`)
@@ -89,7 +96,7 @@ function ClientList({ clientId }: { clientId: string }) {
           table: "conversations",
           filter: `client_id=eq.${clientId}`,
         },
-        refreshChats,
+        () => refresh(conversationsKey(clientId)),
       )
       .on(
         "postgres_changes",
@@ -99,7 +106,7 @@ function ClientList({ clientId }: { clientId: string }) {
           table: "conversation_read_states",
           filter: `user_id=eq.${clientId}`,
         },
-        refreshChats,
+        () => refresh([...conversationsKey(clientId), "unread"]),
       )
       .subscribe();
     return () => {
@@ -108,7 +115,6 @@ function ClientList({ clientId }: { clientId: string }) {
     };
   }, [qc, clientId]);
 
-  const rows = chats.isSuccess ? chats.data : [];
   const represented = new Set(rows.map((row) => row.character_id));
   const profiles =
     chats.isSuccess && likes.isSuccess
@@ -139,6 +145,11 @@ function ClientList({ clientId }: { clientId: string }) {
             {chats.isError ? "שגיאה בטעינת השיחות" : "שגיאה בטעינת הדמויות שאהבתי"}
           </div>
         )}
+        {unread.isError && (
+          <p role="status" className="mb-3 text-sm text-muted-foreground">
+            לא ניתן לעדכן כרגע את ספירת ההודעות שלא נקראו
+          </p>
+        )}
 
         {chats.isSuccess && likes.isSuccess && rows.length === 0 && profiles.length === 0 && (
           <div className="text-center py-16">
@@ -152,43 +163,46 @@ function ClientList({ clientId }: { clientId: string }) {
 
         {rows.length > 0 && (
           <div className="space-y-2">
-            {rows.map((c) => (
-              <Link key={c.id} to="/app/chat/$conversationId" params={{ conversationId: c.id }}>
-                <Card className="p-4 flex items-center gap-3 hover:bg-accent transition-colors">
-                  <div className="h-12 w-12 rounded-full bg-muted overflow-hidden shrink-0">
-                    {c.characters?.avatar_url ? (
-                      <img
-                        src={c.characters.avatar_url}
-                        alt={c.characters.name}
-                        className="h-full w-full object-cover"
-                      />
-                    ) : (
-                      <div className="h-full w-full flex items-center justify-center font-semibold">
-                        {c.characters?.name?.[0] ?? "?"}
-                      </div>
-                    )}
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-baseline justify-between gap-2">
-                      <h3 className="font-semibold truncate">{c.characters?.name ?? "—"}</h3>
-                      <span className="text-xs text-muted-foreground shrink-0">
-                        {formatTime(c.last_message_at)}
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between gap-2 mt-0.5">
-                      <p className="text-sm text-muted-foreground truncate">
-                        {c.last_message_preview ?? STATUS_LABEL[c.status] ?? ""}
-                      </p>
-                      {c.client_unread_count > 0 && (
-                        <span className="bg-primary text-primary-foreground text-xs rounded-full h-5 min-w-5 px-1.5 flex items-center justify-center shrink-0">
-                          {c.client_unread_count}
-                        </span>
+            {rows.map((c) => {
+              const unreadCount = unread.data?.get(c.id)?.unread_count ?? 0;
+              return (
+                <Link key={c.id} to="/app/chat/$conversationId" params={{ conversationId: c.id }}>
+                  <Card className="p-4 flex items-center gap-3 hover:bg-accent transition-colors">
+                    <div className="h-12 w-12 rounded-full bg-muted overflow-hidden shrink-0">
+                      {c.characters?.avatar_url ? (
+                        <img
+                          src={c.characters.avatar_url}
+                          alt={c.characters.name}
+                          className="h-full w-full object-cover"
+                        />
+                      ) : (
+                        <div className="h-full w-full flex items-center justify-center font-semibold">
+                          {c.characters?.name?.[0] ?? "?"}
+                        </div>
                       )}
                     </div>
-                  </div>
-                </Card>
-              </Link>
-            ))}
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-baseline justify-between gap-2">
+                        <h3 className="font-semibold truncate">{c.characters?.name ?? "—"}</h3>
+                        <span className="text-xs text-muted-foreground shrink-0">
+                          {formatTime(c.last_message_at)}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between gap-2 mt-0.5">
+                        <p className="text-sm text-muted-foreground truncate">
+                          {c.last_message_preview ?? STATUS_LABEL[c.status] ?? ""}
+                        </p>
+                        {unreadCount > 0 && (
+                          <span className="bg-primary text-primary-foreground text-xs rounded-full h-5 min-w-5 px-1.5 flex items-center justify-center shrink-0">
+                            {unreadCount}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </Card>
+                </Link>
+              );
+            })}
           </div>
         )}
         {profiles.length > 0 && (

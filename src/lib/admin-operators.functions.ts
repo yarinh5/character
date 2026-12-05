@@ -70,6 +70,7 @@ async function getOperatorAdminContext(operatorId: string) {
   return {
     operator,
     isAdminUser: (roles ?? []).some((row) => row.role === "admin"),
+    isOperatorUser: (roles ?? []).some((row) => row.role === "operator"),
   };
 }
 
@@ -320,6 +321,61 @@ export const adminUpdateOperator = createServerFn({ method: "POST" })
     }
 
     await saveOperatorConfiguration(context.supabase, operator.user_id, "update", data);
+    return { ok: true };
+  });
+
+export const adminSetOperatorPassword = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((d) =>
+    z.object({ operator_id: z.string().uuid(), password: z.string().min(8).max(128) }).parse(d),
+  )
+  .handler(async ({ data, context }) => {
+    await ensureAdmin(context.userId);
+    const { operator, isAdminUser, isOperatorUser } = await getOperatorAdminContext(
+      data.operator_id,
+    );
+    if (
+      operator.deleted_at ||
+      operator.user_id === context.userId ||
+      isAdminUser ||
+      !isOperatorUser
+    ) {
+      throw new Error("אפשר לקבוע סיסמה רק לחשבון עובד שאינו אדמין ולא הועבר לארכיון");
+    }
+
+    const { data: profiles, error } = await supabaseAdmin
+      .from("profiles")
+      .select("user_id, status, deleted_at, pii_archived_at")
+      .in("user_id", [context.userId, operator.user_id]);
+    if (error) throw new Error("בדיקת מצב החשבונות נכשלה");
+    const active = (id: string) =>
+      profiles?.some(
+        (profile) =>
+          profile.user_id === id &&
+          profile.status === "active" &&
+          !profile.deleted_at &&
+          !profile.pii_archived_at,
+      );
+    if (!active(context.userId) || !active(operator.user_id)) {
+      throw new Error("רק אדמין פעיל יכול לקבוע סיסמה לחשבון עובד פעיל");
+    }
+
+    const confirm = await beginAdminAudit(
+      context.userId,
+      "operator.password_set",
+      "operator",
+      operator.id,
+      { user_id: operator.user_id },
+    );
+    const result = await supabaseAdmin.auth.admin
+      .updateUserById(operator.user_id, { password: data.password })
+      .catch(() => null);
+    if (result?.error || result?.data.user?.id !== operator.user_id) {
+      throw new Error("לא ניתן לעדכן את סיסמת העובד. ודא שהיא עומדת בדרישות הסיסמה.");
+    }
+    await confirm().catch(() => {
+      throw new Error("הסיסמה עודכנה, אך השלמת הרישום ביומן הפעולות לא אושרה");
+    });
     return { ok: true };
   });
 
