@@ -8,6 +8,16 @@
 
 The focused `operator_client_message_rewards.test.sql` check previously assumed that its operator was the only one eligible for the global Gift pool. The rolled-back fixture now controls eligibility and verifies the exact ledger rows after a retry: one credit of 1 point for one worker, or two credits of 0.5 points for two workers. The 21 assertions passed on a clean isolated database and again with an unrelated eligible worker present before and after the test. No production rewards logic or migrations changed.
 
+### Public routes, assets, Gift replay and image upload
+
+On app `5bb50d2`, all 11 public entry, account-link and information routes displayed their expected anonymous content, including denial states for an invalid invitation or missing identity/token. An unknown route returned 404. All 95 bundled client JS/CSS responses matched the build byte-for-byte. The externally referenced font stylesheet, eight font files and social preview image returned 200 in separate static reads.
+
+The original disabled login was not reproducible on this source in two cold development trials. With the Vite socket connected normally and with the diagnostic browser closing it immediately, the first login form enabled, retained typed input, and stayed in one document without an error boundary or uncaught JS exception. A cold dependency-discovery reload was observed before the fix; it does not retrospectively establish the cause of the original blocked form.
+
+The isolated Gift fixture (`d5197e1`, Git blob) passed 24/24, including replay with no eligible workers: one message, one catalog-price debit, zero operator credits and the full one-point pool unallocated. One eligible worker received one point; two received half a point each, with no duplicate credits. The transaction rolled back, and no rewards implementation was changed.
+
+The same app revision also passed a real image journey against task-owned local Supabase. A signed-in client selected a synthetic four-color file in the browser composer; the upload intent, Storage upload and Edge finalization returned 200. The wallet moved from 100 to 99, with one linked message, attachment and debit of -1. Replaying the same finalize operation returned the original outcome and kept the balance at 99. Sender and recipient each decoded the expected 64-by-40 WebP and color pattern. An unrelated signed-in client saw no message and received `404 media_not_available`, with no signed URL. This was a desktop-browser test, not a commercial load or physical-device measurement.
+
 ## Chat opening performance
 
 Owner disposition, 2026-12-04: the local performance target is met for the chat-opening change. The [handoff](../engineering-handoff-m208.md#client-profile-and-conversations-navigation-2026-12-04) separates development timings for existing chats against hosted Supabase, actual new chats against local Supabase, and local artificial latency.
