@@ -1,5 +1,32 @@
 # WP12 acceptance status (2026-11-26)
 
+## Release performance admission (2026-12-07)
+
+Source `762bfa0`. The host met the existing RAM, commit and disk gates in three samples. The engine named by the previous local driver, however, had 25 running containers, 11 belonging to the QA project recorded in the runbook. No test traffic was sent there. A different project name or port on that engine is not sufficient isolation for a load test. There were no new browser transactions, cohort admissions, hosted requests or capacity measurements. An undefined error rate (zero attempts) is not 0%.
+
+The separate stock-image local runner is configured with no virtual NIC and no verified path from a Windows browser. Its offline images were available, but it was not an admitted replacement. The missing prerequisite is a QA-free disposable engine with verified loopback access to its app and API, not more RAM or permission to run on the existing cloud database.
+
+**Historical comparison, not a new release benchmark.** The following are nearest-rank median / P95 / P99, in ms, from the original per-request logs after the cohort completed its last successful Realtime join. Each value measures the named API operation, not full browser navigation. Expected denials are not errors. No unexpected HTTP error was recorded for the actions listed.
+
+| Operation                  | 300 clients / 30 workers, `37c359e` | 1,000 clients / 100 workers, `e690662` |
+| -------------------------- | ----------------------------------- | -------------------------------------- |
+| Send text                  | 108 / 173 / 296 (270 requests)      | 1,253 / 2,338 / 2,575 (900)            |
+| Finalize an uploaded image | 300 / 389 / 432 (30)                | 1,292 / 1,906 / 2,011 (100)            |
+| Read Discovery             | 94 / 315 / 397 (600)                | 204 / 337 / 477 (2,000)                |
+| Read worker queue          | 61 / 113 / 155 (60)                 | 156 / 316 / 423 (200)                  |
+
+The cohorts were simultaneously held for 35.014 s and 342.970 s, respectively, with the expected deliveries and the historical price contract. These finite two-wave workloads are not sustained throughput limits. At 2,000/100, 102 of 2,100 joins failed (4.86%) before the business waves: no throughput, billing or latency result for those waves. The reason for the local gateway ceiling remains unconfirmed. No product optimization is justified by the current admission failure.
+
+**Next run, local first; representative cloud prepared, not authorized to run.**
+
+1. Use a separately owned QA-free target with synthetic fixtures and isolated mail, storage, Auth and Realtime. Record the exact Git SHA, release asset hashes, migrations, data seed, effective quotas and resource readings. Pin both server and compiled browser configuration to that target and prove the request destination before generating traffic. Do not switch the existing cloud database into test mode.
+2. In the built Worker capture six real browser paths: customer and worker, existing / new / revisit. For the worker, “new” means opening a newly allocated incoming chat, not creating a customer conversation. Record click to correct history (or confirmed empty thread) and independently click to editable composer that accepts input. Use a fresh signed-in browser context for first openings; revisit the same thread in the same context. Separate baseline from samples deliberately taken during each admitted wave. Record sample counts, timeouts, errors and nearest-rank percentiles; do not pool roles or hide failed opens.
+3. Reuse the existing two-wave workload and actual product RPCs. The test expectations must use the current one-credit message/media price, current request IDs, and the worker's starting wallet plus their earned points. Stage 300/30, then 1,000/100 only after reconciliation; 2,000/100 is a boundary probe, not an automatic launch condition. Report offered actions, connected duration, successful HTTP operations and Realtime deliveries separately. Public signup/confirmation is a separate journey; creating confirmed users for the load cohort does not test it.
+4. Collect allocation/NEW, send, duplicate-submit, credit, image upload/finalize/view, Discovery and admin results while users are connected. Reject a tier on lost or duplicate deliveries, cross-account access, misbilling, multiple owners or >5 active conversations per worker. Confirm each debit and attachment against the actual message ID, pending versus assigned state and any worker reward. Preserve evidence and stop at the first failed isolation, resource or integrity gate. Clean up only resources proven to belong to the run.
+5. Before a **separate cloud run**, require an explicitly approved non-production project, region and plan representative of the intended deployment, provider quotas and spending ceiling, and confirmation that test mail/egress and data are isolated. Compare the same signed build, workload, correctness rules and browser endpoints; also capture provider-side quota errors and resource saturation. No hosted capacity or public-launch recommendation follows from the historical local numbers.
+
+Private local receipt directory: `.codex-task/wp12-release-perf-20261207-01/` (host admission, browser matrix, reproducible historical reduction and workload preparation). No secrets or fixtures are part of this document.
+
 ## Local preview and first login (2026-12-07)
 
 - After `npm run build`, use `npm run preview` and open `http://127.0.0.1:4173`. The former Vite preview expected `dist/server/server.js` and returned 500. The command now serves the generated Worker and its client assets using the locally installed Wrangler and `dist/server/wrangler.json`.
