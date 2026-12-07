@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { OperatorSendTicket } from "@/hooks/useStickerSend";
 import { toast } from "sonner";
+import { supabase } from "@/integrations/supabase/client";
 
 const testState = vi.hoisted(() => ({
   concurrencyMode: "open" as "open" | "warning" | "lock",
@@ -183,6 +184,13 @@ function deferred<T>(): Deferred<T> {
 }
 let conversationMaybeSinglePromise: Promise<QueryResult> | null = null;
 let messageRows: unknown[] = [];
+let responseLatencyMs = 0;
+
+async function withResponseLatency<T>(result: T): Promise<T> {
+  if (responseLatencyMs) await new Promise((resolve) => setTimeout(resolve, responseLatencyMs));
+  return result;
+}
+
 type Query = {
   gt: (...args: unknown[]) => Query;
   eq: (...args: unknown[]) => Query;
@@ -274,14 +282,14 @@ function queryFor(table: string): Query {
     maybeSingle: () =>
       table === "conversations" && conversationMaybeSinglePromise
         ? conversationMaybeSinglePromise
-        : Promise.resolve(result()),
+        : withResponseLatency(result()),
     or: () => query,
     order: () => query,
     select: () => query,
     then: <TResult1 = QueryResult, TResult2 = never>(
       resolve?: ((value: QueryResult) => TResult1 | PromiseLike<TResult1>) | null,
       reject?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null,
-    ) => Promise.resolve(result()).then(resolve, reject),
+    ) => withResponseLatency(result()).then(resolve, reject),
     update: () => query,
   });
   return query;
@@ -336,11 +344,16 @@ beforeEach(() => {
   Object.defineProperty(HTMLElement.prototype, "scrollTo", { configurable: true, value: vi.fn() });
   channels.length = 0;
   messageRows = [];
+  responseLatencyMs = 0;
   recordPicker.mockClear();
   stableMocks.applySuccessfulSendCycle.mockClear();
   stableMocks.revalidateReadAccess.mockClear();
   stableMocks.suspendReadAccess.mockClear();
   stableMocks.refreshResponsibility.mockClear();
+  stableMocks.refreshResponsibility.mockImplementation(async () => ({
+    state: testState.responsibility,
+    cycleId: testState.cycleId,
+  }));
   testState.concurrencyMode = "open";
   testState.conversationId = conversationId;
   testState.conversationStatus = "open";
@@ -388,7 +401,133 @@ async function renderChat() {
   return view;
 }
 
+// Opt-in component benchmark. Artificial RTT, no browser navigation or remote API.
+if (process.env.CHARACTER_BENCH_OPERATOR_CHAT === "1") {
+  it("samples worker chat content and typing readiness at a fixed simulated RTT", async () => {
+    responseLatencyMs = 35;
+    testState.responsibility = "mine";
+    testState.cycleId = cycleId;
+    messageRows = [
+      {
+        id: "bench-message",
+        conversation_id: conversationId,
+        handling_sequence: 1,
+        content: "Scoped benchmark message",
+        created_at: "2026-11-27T10:00:00Z",
+        sender_type: "client",
+        is_read: true,
+      },
+    ];
+    stableMocks.refreshResponsibility.mockImplementation(() =>
+      withResponseLatency({ state: "mine" as const, cycleId }),
+    );
+    const baseRpc = rpcMock.getMockImplementation()!;
+    rpcMock.mockImplementation((name: string, args?: unknown) => {
+      if (name === "get_operator_conversation_client_profile") {
+        return { maybeSingle: () => withResponseLatency({ data: null, error: null }) };
+      }
+      return withResponseLatency(baseRpc(name, args));
+    });
+    const samples = [];
+    for (let i = 0; i < 13; i++) {
+      const start = performance.now();
+      const view = render(
+        <TooltipProvider>
+          <OperatorChatPage />
+        </TooltipProvider>,
+      );
+      const content = screen.findByText("Scoped benchmark message");
+      const composer = screen.findByRole("textbox", { name: "הודעה ללקוח" });
+      const [contentMs, inputMs] = await Promise.all([
+        content.then(() => performance.now() - start),
+        composer.then((element) => {
+          expect(element).toBeEnabled();
+          fireEvent.change(element, { target: { value: "probe" } });
+          expect(element).toHaveValue("probe");
+          return performance.now() - start;
+        }),
+      ]);
+      if (i > 0) samples.push({ contentMs, inputMs });
+      view.unmount();
+    }
+    console.log("OPERATOR_BENCH " + JSON.stringify({ responseLatencyMs, samples }));
+  }, 15000);
+}
+
 describe("operator chat read-only responsibility", () => {
+  it("overlaps the permitted history fetch with ownership and lock checks without opening the composer early", async () => {
+    const ownership = deferred<{ state: "mine"; cycleId: string }>();
+    const expiry = deferred<QueryResult>();
+    const baseRpc = rpcMock.getMockImplementation()!;
+    stableMocks.refreshResponsibility.mockImplementationOnce(() => ownership.promise);
+    rpcMock.mockImplementation((name: string, args?: unknown) =>
+      name === "expire_conversation_lock" ? expiry.promise : baseRpc(name, args),
+    );
+    testState.responsibility = "mine";
+    testState.cycleId = cycleId;
+    vi.mocked(supabase.from).mockClear();
+
+    render(
+      <TooltipProvider>
+        <OperatorChatPage />
+      </TooltipProvider>,
+    );
+    await waitFor(() => expect(supabase.from).toHaveBeenCalledWith("messages"));
+    expect(stableMocks.refreshResponsibility).toHaveBeenCalledOnce();
+    expect(rpcMock).toHaveBeenCalledWith("get_my_operator_client_block_status", {
+      _client_id: "00000000-0000-4000-8000-000000000031",
+    });
+    expect(rpcMock).toHaveBeenCalledWith("expire_conversation_lock", {
+      _conversation_id: conversationId,
+    });
+    expect(supabase.from).not.toHaveBeenCalledWith("conversation_locks");
+    expect(screen.queryByRole("textbox", { name: "הודעה ללקוח" })).not.toBeInTheDocument();
+
+    await act(async () => expiry.resolve({ data: false, error: null }));
+    expect(supabase.from).toHaveBeenCalledWith("conversation_locks");
+    expect(screen.queryByRole("textbox", { name: "הודעה ללקוח" })).not.toBeInTheDocument();
+
+    await act(async () => ownership.resolve({ state: "mine", cycleId }));
+    expect(await screen.findByRole("textbox", { name: "הודעה ללקוח" })).toBeEnabled();
+  });
+
+  it("does not publish prefetched history or fetch the lock after read access is revoked during opening", async () => {
+    const expiry = deferred<QueryResult>();
+    const baseRpc = rpcMock.getMockImplementation()!;
+    rpcMock.mockImplementation((name: string, args?: unknown) =>
+      name === "expire_conversation_lock" ? expiry.promise : baseRpc(name, args),
+    );
+    messageRows = [
+      {
+        id: "revoked-during-open",
+        conversation_id: conversationId,
+        content: "History from the revoked scope",
+        sender_type: "client",
+        created_at: "2026-11-27T10:00:00Z",
+        is_read: true,
+      },
+    ];
+    vi.mocked(supabase.from).mockClear();
+    const chat = () => (
+      <TooltipProvider>
+        <OperatorChatPage />
+      </TooltipProvider>
+    );
+    const view = render(chat());
+    await waitFor(() => expect(supabase.from).toHaveBeenCalledWith("messages"));
+
+    testState.readAccessState = "denied";
+    testState.readAccessGeneration += 1;
+    view.rerender(chat());
+    await act(async () => expiry.resolve({ data: false, error: null }));
+
+    expect(screen.getByRole("heading", { name: "הגישה לשיחה בוטלה" })).toBeInTheDocument();
+    expect(screen.queryByText("History from the revoked scope")).not.toBeInTheDocument();
+    expect(screen.queryByRole("textbox", { name: "הודעה ללקוח" })).not.toBeInTheDocument();
+    expect(supabase.from).not.toHaveBeenCalledWith("conversation_locks");
+    expect(rpcMock).not.toHaveBeenCalledWith("mark_conversation_read", expect.anything());
+  });
+
   it("reconciles a missed message only after postgres changes is ready", async () => {
     await renderChat();
     messageRows = [

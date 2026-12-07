@@ -1,5 +1,18 @@
 # WP12 acceptance status (2026-11-26)
 
+## Worker chat initialization: measured component improvement (2026-12-07)
+
+The initial route load waited sequentially for handling-cycle ownership, client block status, and legacy-lock expiry before it even started loading messages. After fresh read admission and character assignment are verified, independent requests now overlap. Reading the lock still waits for expiry, and no chat data or composer is mounted before the route check group completes. Revoking read access discards pending results and prevents the late lock and read-receipt requests. No backend, RLS, caching, credit, or Realtime protocol change.
+
+Matched Vitest/jsdom component benchmark against baseline `ce6d141`: fresh mount of the same authorized worker conversation, identical synthetic responses at 35 ms per query, one warm-up excluded and 12 measured samples per revision. No real network, browser navigation or database was used. Values are ms. P95 and P99 are nearest-rank (both the maximum here).
+
+| Component milestone           | Before median / P95 / P99 | After median / P95 / P99 | Median reduction | Samples before / after | Errors |
+| ----------------------------- | ------------------------: | -----------------------: | ---------------: | ---------------------: | -----: |
+| Expected conversation content |           326 / 362 / 362 |          233 / 247 / 247 |            28.4% |                12 / 12 |  0 / 0 |
+| Composer accepts input        |           342 / 374 / 374 |          252 / 262 / 262 |            26.3% |                12 / 12 |  0 / 0 |
+
+Baseline regression reproduced the stalled history request while ownership was unresolved. The final focused suites covered overlap, revocation in flight, lock ordering, typing and send eligibility, handling token, and Realtime catch-up, with 150/150 passing; formatting, ESLint and TypeScript passed. Set `CHARACTER_BENCH_OPERATOR_CHAT=1` and run `npx vitest run src/test/operator-chat-readonly.test.tsx -t "samples worker chat" --silent=false` to reproduce the component benchmark. The previous 388 ms live worker-revisit median remains historical. No updated live browser, mobile, cloud, or mixed-load data for this patch; the local WP12 VM admission blocker still prevents substituting a live measurement. The Client/Admin panels and their performance figures are unchanged.
+
 ## Current-revision isolated release run (2026-12-07)
 
 Candidate `b9f586ee2b7076ccfeb98f13df8ef8fa46f26bc3`. A dedicated local VM was verified separate from QA, without a route to the public internet. The release browser was tied to the local API, signed synthetic identities and database readback. The stack applied all 223 migrations. The table is for single-browser opens **before** load: four observations per row, 24/24 successful. Content means the expected visible conversation; input means a trusted keystroke persisted in the correct composer. The worker's new conversation was auto-assigned. No message was sent by the input probe.

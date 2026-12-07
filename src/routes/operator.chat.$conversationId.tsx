@@ -1,5 +1,5 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/lib/auth";
 import { createChatUuid } from "@/lib/chatUuid";
@@ -340,21 +340,6 @@ export function OperatorChatPage() {
     setClientActionNotes("");
   }, [reportScope, readAccess.state]);
 
-  const refreshClientBlockStatus = useCallback(
-    async (clientId: string) => {
-      if (isAdmin || !operator?.id) {
-        setClientBlocked(false);
-        return;
-      }
-
-      const { data, error } = await supabase.rpc("get_my_operator_client_block_status", {
-        _client_id: clientId,
-      });
-      if (!error) setClientBlocked(Boolean((data as { is_blocked?: boolean } | null)?.is_blocked));
-    },
-    [isAdmin, operator?.id],
-  );
-
   const hydrateMessageDecorations = async (message: Msg) => {
     const accessScope = readScopeRef.current;
     if (!accessScope.allowed) return message;
@@ -463,6 +448,7 @@ export function OperatorChatPage() {
           .eq("operator_id", operatorId)
           .eq("character_id", c.character_id)
           .maybeSingle();
+        if (isStale()) return;
         if (!assignment) {
           setForbidden(true);
           setLoading(false);
@@ -470,11 +456,19 @@ export function OperatorChatPage() {
         }
       }
       setConv(c as unknown as Conv);
-      await refreshResponsibility();
-      await refreshClientBlockStatus(c.client_id);
 
-      await supabase.rpc("expire_conversation_lock", { _conversation_id: conversationId });
-
+      // Only the lock read depends on expiry. Keep the UI closed until all checks finish.
+      const loadLock = async () => {
+        await supabase.rpc("expire_conversation_lock", { _conversation_id: conversationId });
+        if (isStale()) return { data: null };
+        return supabase
+          .from("conversation_locks")
+          .select(
+            "conversation_id, locked_by_operator_id, locked_by_user_id, locked_at, last_activity_at, expires_at, released_at, release_reason, operators!conversation_locks_locked_by_operator_id_fkey(full_name)",
+          )
+          .eq("conversation_id", conversationId)
+          .maybeSingle();
+      };
       const [
         { data: m, error: me },
         { data: n },
@@ -484,6 +478,7 @@ export function OperatorChatPage() {
         { count },
         { data: settings },
         { data: lock },
+        block,
       ] = await Promise.all([
         supabase
           .from("messages")
@@ -520,13 +515,11 @@ export function OperatorChatPage() {
           .from("system_settings")
           .select("key, value")
           .in("key", ["concurrency_mode", "lock_timeout_minutes"]),
-        supabase
-          .from("conversation_locks")
-          .select(
-            "conversation_id, locked_by_operator_id, locked_by_user_id, locked_at, last_activity_at, expires_at, released_at, release_reason, operators!conversation_locks_locked_by_operator_id_fkey(full_name)",
-          )
-          .eq("conversation_id", conversationId)
-          .maybeSingle(),
+        loadLock(),
+        isAdmin || !operatorId
+          ? null
+          : supabase.rpc("get_my_operator_client_block_status", { _client_id: c.client_id }),
+        refreshResponsibility(),
       ]);
       if (isStale()) return;
       const loadedMessages = sortMessagesAsc((m ?? []) as Msg[]);
@@ -561,6 +554,9 @@ export function OperatorChatPage() {
       setConcurrencyMode(mode === "warning" || mode === "lock" ? mode : "open");
       setLockTimeoutMinutes(typeof timeout === "number" ? timeout : 10);
       setConversationLock((lock ?? null) as unknown as ConversationLock | null);
+      if (!block?.error) {
+        setClientBlocked(Boolean((block?.data as { is_blocked?: boolean } | null)?.is_blocked));
+      }
       setClient({
         display_name: prof?.display_name ?? null,
         email: prof?.email ?? null,
@@ -586,7 +582,6 @@ export function OperatorChatPage() {
     isAdmin,
     readAccess.generation,
     readAllowed,
-    refreshClientBlockStatus,
     replay,
     refreshResponsibility,
   ]);
