@@ -1,5 +1,13 @@
 # WP12 acceptance status (2026-11-26)
 
+## Local preview and first login (2026-12-07)
+
+- After `npm run build`, use `npm run preview` and open `http://127.0.0.1:4173`. The former Vite preview expected `dist/server/server.js` and returned 500. The command now serves the generated Worker and its client assets using the locally installed Wrangler and `dist/server/wrangler.json`.
+- On a cold Vite development start, four late-discovered router/serialization imports triggered a full page reload on the first visit to `/login`. The client optimizer now includes those imports up front. With `vite dev --force` and a new Edge context, the same check changed from a reload to a single document navigation with an editable login form.
+- On the final local build, `/` and `/login` returned 200; the login fields accepted input, password visibility toggled and the submit button was enabled with no uncaught browser errors. No credentials were submitted. This is not evidence of a new Auth sign-in, the cause of every prior disabled-form observation, or a full Product run.
+
+The focused `operator_client_message_rewards.test.sql` check previously assumed that its operator was the only one eligible for the global Gift pool. The rolled-back fixture now controls eligibility and verifies the exact ledger rows after a retry: one credit of 1 point for one worker, or two credits of 0.5 points for two workers. The 21 assertions passed on a clean isolated database and again with an unrelated eligible worker present before and after the test. No production rewards logic or migrations changed.
+
 ## Chat opening performance
 
 Owner disposition, 2026-12-04: the local performance target is met for the chat-opening change. The [handoff](../engineering-handoff-m208.md#client-profile-and-conversations-navigation-2026-12-04) separates development timings for existing chats against hosted Supabase, actual new chats against local Supabase, and local artificial latency.

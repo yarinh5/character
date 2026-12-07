@@ -9,6 +9,21 @@ import { defineConfig } from "@lovable.dev/vite-tanstack-config";
 // Redirect TanStack Start's bundled server entry to src/server.ts (our SSR error wrapper).
 // @cloudflare/vite-plugin builds from this — wrangler.jsonc main alone is insufficient.
 export default defineConfig({
+  vite: {
+    environments: {
+      client: {
+        optimizeDeps: {
+          // Start's generated hydration entry imports these after Vite's initial dependency scan.
+          include: [
+            "@tanstack/router-core/isServer",
+            "@tanstack/router-core/ssr/client",
+            "@tanstack/router-core",
+            "seroval",
+          ],
+        },
+      },
+    },
+  },
   tanstackStart: {
     server: { entry: "server" },
   },
