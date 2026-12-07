@@ -1,5 +1,35 @@
 # WP12 acceptance status (2026-11-26)
 
+## Current-revision isolated release run (2026-12-07)
+
+Candidate `b9f586ee2b7076ccfeb98f13df8ef8fa46f26bc3`. A dedicated local VM was verified separate from QA, without a route to the public internet. The release browser was tied to the local API, signed synthetic identities and database readback. The stack applied all 223 migrations. The table is for single-browser opens **before** load: four observations per row, 24/24 successful. Content means the expected visible conversation; input means a trusted keystroke persisted in the correct composer. The worker's new conversation was auto-assigned. No message was sent by the input probe.
+
+| Role / open             | Visible median (ms) | Visible P95 / P99 | Input median (ms) | Input P95 / P99 |
+| ----------------------- | ------------------: | ----------------: | ----------------: | --------------: |
+| Client / existing       |                 127 |         232 / 232 |               180 |       289 / 289 |
+| Client / new            |                 187 |         209 / 209 |               245 |       269 / 269 |
+| Client / return         |                  89 |         129 / 129 |               130 |       172 / 172 |
+| Worker / existing       |                 312 |         328 / 328 |               362 |       370 / 370 |
+| Worker / newly assigned |                 323 |         439 / 439 |               362 |       487 / 487 |
+| Worker / return         |                 349 |         368 / 368 |               388 |       405 / 405 |
+
+Medians above average the two middle observations; nearest-rank P95/P99 both equal the maximum at this sample size. The release used a deterministic local fallback for its external font in the isolated test. One earlier attempt stopped before a click; a further 16 clicks were rejected due to the blocked font's error event and are not pooled with the final 24. The final run made 786 API requests with observed responses and opened 16 WebSockets, with no unexpected network origin.
+
+The first mixed 300/30 run created and authenticated 331 synthetic accounts (including one admin), verified 30 operator presences and passed the media control. Only 251 of 330 Realtime joins succeeded; 79 timed out. The pinned Windows OpenSSH forwarder exhausted its descriptors, with 52 accept errors. The DB had just the pre-load media message and its single debit, not a completed workload. This failed transport does **not** establish an application capacity limit. Keep it distinct from a completed mixed run or hosted acceptance.
+
+**300/30 on a fresh service generation with a separately qualified forwarder: FAIL in the first read wave.** All 300 clients and 30 workers joined Realtime and remained connected through the failure. All 135 text and 15 media sends in the first wave succeeded. Of 631 HTTP reads, 628 succeeded. All three failures were Discovery (`HTTP 500`, SQLSTATE `57014`). PostgreSQL canceled the statements on the authenticated role's eight-second statement timeout. Two cancellations occurred in account checks and one entering live character availability. An 8.136-second VM heartbeat gap overlapped the cancellations; there was no per-backend wait trace during the incident and the server continued to return some successful requests during that interval. Neither defective SQL nor a full VM freeze is established.
+
+| First-wave read | Attempts | HTTP errors | Client P50 / P95 / P99, ms (all attempts, nearest rank) |
+| --------------- | -------: | ----------: | ------------------------------------------------------- |
+| Discovery       |      300 |    3 (1.0%) | 495 / 8,605 / 8,863                                     |
+| Client wallet   |      300 |           0 | 437 / 8,404 / 8,796                                     |
+| Worker queue    |       30 |           0 | 138 / 189 / 300                                         |
+| Admin presence  |        1 |           0 | 96 / 96 / 96 (one observation)                          |
+
+Partial independent SQL reconciliation: 151 messages and 151 debits (including the pilot), 16 attachments; zero mismatched debits, wallets, worker rewards or media links, and zero duplicate or incorrect active owners. The second wave, full delivery and end-of-tier integrity did **not** pass by implication. The 1,000/100 and 2,000/100 product tiers were not run on this revision. No hosted capacity or Product PASS claim.
+
+One targeted follow-up used 30 newly provisioned synthetic clients on that same DB generation: each issued one authenticated Discovery and one wallet request concurrently, without the Realtime cohort or mixed writes. All 60 returned 200. Discovery P50/P95/P99 were 484/540/582 ms; wallet 269/487/520 ms. The isolated burst did not reproduce the cancellations and is not a passing retry of the integrated 300/30 tier. No index, timeout, authentication or product change was made. The useful next comparison is the mixed read wave with time-aligned DB waits, HTTP pool and guest scheduling observations, not a higher tier or a speculative schema change.
+
 ## Release performance admission (2026-12-07)
 
 Source `762bfa0`. The host met the existing RAM, commit and disk gates in three samples. The engine named by the previous local driver, however, had 25 running containers, 11 belonging to the QA project recorded in the runbook. No test traffic was sent there. A different project name or port on that engine is not sufficient isolation for a load test. There were no new browser transactions, cohort admissions, hosted requests or capacity measurements. An undefined error rate (zero attempts) is not 0%.
