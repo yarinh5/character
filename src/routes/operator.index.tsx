@@ -210,13 +210,21 @@ function OperatorDashboard() {
   });
 
   useEffect(() => {
+    let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+    const scheduleRefresh = () => {
+      if (refreshTimer !== null) return;
+      refreshTimer = setTimeout(() => {
+        refreshTimer = null;
+        void qc.invalidateQueries({ queryKey: ["operator-stats"] });
+      }, 250);
+    };
     const ch = supabase
       .channel("operator-dashboard")
       .on("postgres_changes", { event: "*", schema: "public", table: "conversations" }, () =>
-        qc.invalidateQueries({ queryKey: ["operator-stats"] }),
+        scheduleRefresh(),
       )
       .on("postgres_changes", { event: "*", schema: "public", table: "messages" }, () =>
-        qc.invalidateQueries({ queryKey: ["operator-stats"] }),
+        scheduleRefresh(),
       )
       .on(
         "postgres_changes",
@@ -226,7 +234,7 @@ function OperatorDashboard() {
           table: "conversation_read_states",
           filter: operator?.user_id ? `user_id=eq.${operator.user_id}` : undefined,
         },
-        () => qc.invalidateQueries({ queryKey: ["operator-stats"] }),
+        () => scheduleRefresh(),
       );
     if (operator?.id) {
       ch.on(
@@ -237,12 +245,13 @@ function OperatorDashboard() {
           table: "operator_point_wallets",
           filter: `operator_id=eq.${operator.id}`,
         },
-        () => qc.invalidateQueries({ queryKey: ["operator-stats"] }),
+        () => scheduleRefresh(),
       );
     }
     ch.subscribe();
     return () => {
-      supabase.removeChannel(ch);
+      if (refreshTimer !== null) clearTimeout(refreshTimer);
+      void supabase.removeChannel(ch);
     };
   }, [qc, operator?.id, operator?.user_id]);
 

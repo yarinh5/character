@@ -1,5 +1,11 @@
 # WP12 acceptance status (2026-11-26)
 
+## Dashboard realtime refresh cost (2026-12-08)
+
+On the current branch after `f7cd8d8`, adjacent Realtime events caused repeated full dashboard reads. A focused RED regression sent 12 events to the Operator dashboard and observed 12 stats invalidations. The Admin dashboard similarly re-ran its analytics aggregate for each conversation event. Both dashboards now coalesce events within a fixed 250 ms window; Admin still refreshes stats only for conversation events and analytics for all four subscribed tables. Timers are cleared on unmount or identity change. Chat delivery, authorization, polling, backend and the Client panel are unchanged.
+
+Focused tests passed 18/18 across the Admin and Operator dashboard suites after the change; typecheck, changed-file lint and client/SSR build passed. The tests establish one dashboard invalidation per burst, not a measured browser latency or database throughput improvement. Existing Client and Operator chat timing evidence below was not rerun because those paths were not changed. No live service, QA, cloud or load test was used for this dashboard change; Product acceptance remains open.
+
 ## Worker chat initialization: measured component improvement (2026-12-07)
 
 The initial route load waited sequentially for handling-cycle ownership, client block status, and legacy-lock expiry before it even started loading messages. After fresh read admission and character assignment are verified, independent requests now overlap. Reading the lock still waits for expiry, and no chat data or composer is mounted before the route check group completes. Revoking read access discards pending results and prevents the late lock and read-receipt requests. No backend, RLS, caching, credit, or Realtime protocol change.

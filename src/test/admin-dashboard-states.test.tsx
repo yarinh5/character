@@ -248,6 +248,33 @@ beforeEach(() => {
 });
 
 describe("admin dashboard read states", () => {
+  it("coalesces a burst of conversation events into one stats and analytics refresh", async () => {
+    const { client } = mount();
+    expect(await screen.findByText("מאיה")).toBeInTheDocument();
+    await waitFor(() => expect(io.dashboardAnalytics).toHaveBeenCalledTimes(1));
+    const invalidate = vi.spyOn(client, "invalidateQueries");
+    const conversationsChanged = io.channels[0].callbacks[0];
+
+    for (let i = 0; i < 12; i += 1) {
+      act(() => conversationsChanged());
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+
+    await waitFor(() => expect(io.dashboardAnalytics).toHaveBeenCalledTimes(2));
+    expect(
+      invalidate.mock.calls.filter(
+        ([options]) =>
+          options?.queryKey?.[0] === "admin-stats" && options.queryKey[1] === "admin-a",
+      ),
+    ).toHaveLength(1);
+    expect(
+      invalidate.mock.calls.filter(
+        ([options]) =>
+          options?.queryKey?.[0] === "admin-analytics" && options.queryKey[1] === "admin-a",
+      ),
+    ).toHaveLength(1);
+  });
+
   it("waits for a matching initialized admin identity before reads and Realtime", async () => {
     io.auth.loading = true;
     const view = mount();

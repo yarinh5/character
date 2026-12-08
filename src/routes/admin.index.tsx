@@ -156,24 +156,39 @@ function AdminDashboardWorkspace({ adminId }: { adminId: string }) {
   } = analyticsQuery;
 
   useEffect(() => {
+    let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+    let refreshStats = false;
+    let refreshAnalytics = false;
+    const scheduleRefresh = (stats: boolean) => {
+      refreshStats ||= stats;
+      refreshAnalytics = true;
+      if (refreshTimer !== null) return;
+      refreshTimer = setTimeout(() => {
+        refreshTimer = null;
+        if (refreshStats) void qc.invalidateQueries({ queryKey: ["admin-stats", adminId] });
+        if (refreshAnalytics) void qc.invalidateQueries({ queryKey: ["admin-analytics", adminId] });
+        refreshStats = false;
+        refreshAnalytics = false;
+      }, 250);
+    };
     const ch = supabase
       .channel(`admin-dashboard-${adminId}`)
       .on("postgres_changes", { event: "*", schema: "public", table: "conversations" }, () => {
-        qc.invalidateQueries({ queryKey: ["admin-stats", adminId] });
-        qc.invalidateQueries({ queryKey: ["admin-analytics", adminId] });
+        scheduleRefresh(true);
       })
       .on("postgres_changes", { event: "*", schema: "public", table: "messages" }, () => {
-        qc.invalidateQueries({ queryKey: ["admin-analytics", adminId] });
+        scheduleRefresh(false);
       })
       .on("postgres_changes", { event: "*", schema: "public", table: "credit_transactions" }, () =>
-        qc.invalidateQueries({ queryKey: ["admin-analytics", adminId] }),
+        scheduleRefresh(false),
       )
       .on("postgres_changes", { event: "*", schema: "public", table: "credit_wallets" }, () =>
-        qc.invalidateQueries({ queryKey: ["admin-analytics", adminId] }),
+        scheduleRefresh(false),
       )
       .subscribe();
     return () => {
-      supabase.removeChannel(ch);
+      if (refreshTimer !== null) clearTimeout(refreshTimer);
+      void supabase.removeChannel(ch);
     };
   }, [adminId, qc]);
 
