@@ -1,5 +1,11 @@
 # WP12 acceptance status (2026-11-26)
 
+## Client receipt refresh and bounded Realtime updates (2026-12-08)
+
+On top of `c8c0541`, each Client chat message UPDATE independently queried the read summary even when a burst referred to the same conversation. A focused RED test emitted 12 receipt events and observed 12 summary reads; after the change it observed one, while the receipt on the displayed message still changed immediately. Summary reads now start within a fixed 100 ms window. An event arriving during an in-flight read starts a subsequent read without waiting for the first; an older response cannot overwrite a newer event's result. A later event after the window also starts a new read. The Admin and Operator dashboard regressions now verify a second refresh for a second burst. Timers are canceled on unmount. No message delivery, send RPC, credit, authorization or backend contract changed.
+
+These are component-level request-count and bounded-scheduling measurements, not real-browser latency or database load figures. The affected suites passed 44/44 in the focused run. No cloud load or Product run was performed; the earlier chat-open measurements below remain unchanged.
+
 ## Dashboard realtime refresh cost (2026-12-08)
 
 On the current branch after `f7cd8d8`, adjacent Realtime events caused repeated full dashboard reads. A focused RED regression sent 12 events to the Operator dashboard and observed 12 stats invalidations. The Admin dashboard similarly re-ran its analytics aggregate for each conversation event. Both dashboards now coalesce events within a fixed 250 ms window; Admin still refreshes stats only for conversation events and analytics for all four subscribed tables. Timers are cleared on unmount or identity change. Chat delivery, authorization, polling, backend and the Client panel are unchanged.

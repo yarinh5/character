@@ -273,6 +273,15 @@ describe("admin dashboard read states", () => {
           options?.queryKey?.[0] === "admin-analytics" && options.queryKey[1] === "admin-a",
       ),
     ).toHaveLength(1);
+
+    act(() => conversationsChanged());
+    await waitFor(() => expect(io.dashboardAnalytics).toHaveBeenCalledTimes(3));
+    expect(
+      invalidate.mock.calls.filter(([options]) => options?.queryKey?.[0] === "admin-stats"),
+    ).toHaveLength(2);
+    expect(
+      invalidate.mock.calls.filter(([options]) => options?.queryKey?.[0] === "admin-analytics"),
+    ).toHaveLength(2);
   });
 
   it("waits for a matching initialized admin identity before reads and Realtime", async () => {

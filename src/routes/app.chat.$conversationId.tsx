@@ -308,6 +308,21 @@ function ClientChat({
   useEffect(() => {
     let disposed = false;
     let joined = false;
+    let summaryTimer: ReturnType<typeof setTimeout> | undefined;
+    let summaryEventVersion = 0;
+    const scheduleReadSummary = () => {
+      summaryEventVersion += 1;
+      if (summaryTimer !== undefined) return;
+      summaryTimer = setTimeout(() => {
+        summaryTimer = undefined;
+        const requestVersion = summaryEventVersion;
+        void fetchReadSummary(conversationId)
+          .then((summary) => {
+            if (!disposed && requestVersion === summaryEventVersion) setReadSummary(summary);
+          })
+          .catch(() => undefined);
+      }, 100);
+    };
     const reconcileMessages = replay.connect<Msg>(
       async (after) => {
         const { data, error } = await supabase
@@ -332,10 +347,7 @@ function ClientChat({
     );
     const markRead = async (throughMessageId: string) => {
       await markConversationRead(conversationId, "client", throughMessageId);
-      if (!disposed) {
-        const summary = await fetchReadSummary(conversationId);
-        if (!disposed) setReadSummary(summary);
-      }
+      if (!disposed) scheduleReadSummary();
     };
     const refreshDisplayedReceipts = async () => {
       const ids = unreadSentIdsRef.current;
@@ -382,11 +394,7 @@ function ClientChat({
           if (payload.eventType === "INSERT" && newMsg.sender_type !== "client") {
             void markRead(newMsg.id).catch(() => undefined);
           } else {
-            fetchReadSummary(conversationId)
-              .then((summary) => {
-                if (!disposed) setReadSummary(summary);
-              })
-              .catch(() => undefined);
+            scheduleReadSummary();
           }
         },
       )
@@ -401,6 +409,7 @@ function ClientChat({
       });
     return () => {
       disposed = true;
+      clearTimeout(summaryTimer);
       supabase.removeChannel(channel);
     };
   }, [conversationId, replay]);

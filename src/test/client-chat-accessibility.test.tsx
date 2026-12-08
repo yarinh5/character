@@ -206,6 +206,7 @@ vi.mock("@/integrations/supabase/client", () => {
 
 import { Route } from "@/routes/app.chat.$conversationId";
 import { supabase } from "@/integrations/supabase/client";
+import { fetchReadSummary } from "@/lib/readStates";
 
 const Page = (Route as unknown as { component: ComponentType }).component;
 
@@ -220,6 +221,7 @@ beforeEach(() => {
     status: 0,
   });
   io.navigate.mockClear();
+  vi.mocked(fetchReadSummary).mockReset().mockResolvedValue(null);
   vi.mocked(toast.error).mockClear();
   Object.defineProperty(HTMLElement.prototype, "scrollTo", { configurable: true, value: vi.fn() });
   realtime.messages = [];
@@ -242,6 +244,71 @@ function renderChat(strict = false) {
 }
 
 describe("client chat accessibility regressions", () => {
+  it("bounds read-summary refreshes during a receipt burst without losing a later update", async () => {
+    const row = {
+      id: "receipt-burst",
+      handling_sequence: 1,
+      conversation_id: "conversation-a",
+      sender_type: "client",
+      sender_id: "client-a",
+      content: "Sent text",
+      created_at: "2026-11-27T10:00:00.000Z",
+      is_read: false,
+    };
+    realtime.messages = [row];
+    renderChat();
+    await screen.findByText("Sent text");
+    await waitFor(() => expect(fetchReadSummary).toHaveBeenCalled());
+    vi.mocked(fetchReadSummary).mockClear();
+
+    act(() => {
+      for (let i = 0; i < 12; i += 1) {
+        realtime.message?.({ eventType: "UPDATE", new: { ...row, is_read: true } });
+      }
+    });
+    expect(screen.getByText("נראה")).toBeInTheDocument();
+    await waitFor(() => expect(fetchReadSummary).toHaveBeenCalledTimes(1));
+
+    act(() => realtime.message?.({ eventType: "UPDATE", new: { ...row, is_read: false } }));
+    expect(screen.getByText("נשלח")).toBeInTheDocument();
+    await waitFor(() => expect(fetchReadSummary).toHaveBeenCalledTimes(2));
+  });
+
+  it("re-reads the summary when an event arrives during an in-flight refresh", async () => {
+    let finishFirst!: (summary: Awaited<ReturnType<typeof fetchReadSummary>>) => void;
+    const newestSummary = {
+      client_last_read_at: null,
+      operator_last_read_at: "2026-11-27T10:05:00.000Z",
+      client_has_seen_latest_operator_message: false,
+      operator_has_seen_latest_client_message: true,
+    };
+    vi.mocked(fetchReadSummary).mockImplementationOnce(
+      () => new Promise((resolve) => (finishFirst = resolve)),
+    );
+    vi.mocked(fetchReadSummary).mockResolvedValueOnce(newestSummary);
+    renderChat();
+    await screen.findByRole("textbox", { name: "הודעה" });
+    const row = {
+      id: "delayed-receipt",
+      conversation_id: "conversation-a",
+      sender_type: "client",
+      content: "Sent text",
+      is_read: false,
+    };
+
+    act(() => realtime.message?.({ eventType: "UPDATE", new: row }));
+    await waitFor(() => expect(fetchReadSummary).toHaveBeenCalledTimes(1));
+    act(() => realtime.message?.({ eventType: "UPDATE", new: { ...row, is_read: true } }));
+    await waitFor(() => expect(fetchReadSummary).toHaveBeenCalledTimes(2));
+    const newestReceipt = await screen.findByText(/נראה לאחרונה/);
+    const newestText = newestReceipt.textContent;
+
+    await act(async () =>
+      finishFirst({ ...newestSummary, operator_last_read_at: "2026-11-27T10:00:00.000Z" }),
+    );
+    expect(screen.getByText(/נראה לאחרונה/).textContent).toBe(newestText);
+  });
+
   it("submits a message with a v4 idempotency key when the browser lacks randomUUID", async () => {
     vi.stubGlobal("crypto", { getRandomValues: crypto.getRandomValues.bind(crypto) });
     try {

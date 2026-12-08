@@ -61,5 +61,8 @@ describe("operator dashboard refresh", () => {
 
     await waitFor(() => expect(io.invalidate).toHaveBeenCalledTimes(1));
     expect(io.invalidate).toHaveBeenCalledWith({ queryKey: ["operator-stats"] });
+
+    act(() => io.callbacks[0]());
+    await waitFor(() => expect(io.invalidate).toHaveBeenCalledTimes(2));
   });
 });
