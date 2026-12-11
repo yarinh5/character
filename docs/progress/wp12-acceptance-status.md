@@ -1,5 +1,11 @@
 # WP12 acceptance status (2026-11-26)
 
+## Registration and email verification boundary (2026-12-11)
+
+Product Owner decision: email/password signup and email confirmation remain mandatory. The localhost:3000 redirect variables and Supabase Confirm email setting have been configured; a Resend account exists. Domain purchase/verification and Resend SMTP connection to Supabase are pending external provider configuration before launch. Do not bypass confirmation or mark commercial email delivery as passed.
+
+The isolated local Supabase journey in `.codex-task/closer-default-onboarding-20261205-01/journey-default.jsonl` passed registration, one confirmation email, denial before confirmation, confirmation redirect, first login into required onboarding, profile completion, access to Discovery, and a second login directly into the Client panel. The tested source had 223 migrations. Against current `937b8bf`, the four affected public-entry/onboarding files and all 223 migrations have identical content after CRLF/LF normalization; the later source commits change chat behavior, not this registration path. This supports scoped local engineering acceptance, not verification of the hosted Supabase mailer or Resend SMTP. A real provider-delivered confirmation and subsequent login remain **PENDING EXTERNAL INPUT / NOT RUN**. No new registration test was run for this decision.
+
 ## Client receipt refresh and bounded Realtime updates (2026-12-08)
 
 On top of `c8c0541`, each Client chat message UPDATE independently queried the read summary even when a burst referred to the same conversation. A focused RED test emitted 12 receipt events and observed 12 summary reads; after the change it observed one, while the receipt on the displayed message still changed immediately. Summary reads now start within a fixed 100 ms window. An event arriving during an in-flight read starts a subsequent read without waiting for the first; an older response cannot overwrite a newer event's result. A later event after the window also starts a new read. The Admin and Operator dashboard regressions now verify a second refresh for a second burst. Timers are canceled on unmount. No message delivery, send RPC, credit, authorization or backend contract changed.
