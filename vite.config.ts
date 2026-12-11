@@ -10,6 +10,13 @@ import { defineConfig } from "@lovable.dev/vite-tanstack-config";
 // @cloudflare/vite-plugin builds from this — wrangler.jsonc main alone is insufficient.
 export default defineConfig({
   vite: {
+    server: {
+      host: "127.0.0.1",
+      port: 3000,
+      strictPort: true,
+      // Private acceptance runs contain copies of the repo, not live application source.
+      watch: { ignored: ["**/.codex-task", "**/.codex-task/**"] },
+    },
     environments: {
       client: {
         optimizeDeps: {
