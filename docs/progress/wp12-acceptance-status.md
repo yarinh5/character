@@ -1,5 +1,17 @@
 # WP12 acceptance status (2026-11-26)
 
+## Merge decision versus launch gate (2026-12-11)
+
+**WP12 load: OPEN before launch; no PASS.** The Product Owner will consider merging PR #15 with this gap disclosed. No load run was commissioned as part of development closeout, and no timeout, workload or acceptance threshold was changed.
+
+| Tier                       | Evidence and outstanding work                                                                                                                                                                                                                                           |
+| -------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 300 clients / 30 operators | Historical first wave: 330 Realtime connections, 150 successful sends, 3 Discovery timeouts; Discovery P95 8,605 ms and Wallet P95 8,404 ms. Root cause unproven. Two passing waves, send-to-recipient timing and complete integrity reconciliation remain outstanding. |
+| 1,000 / 100                | No accepted run on the candidate. Run after the 300/30 gate.                                                                                                                                                                                                            |
+| 2,000 / 100                | Boundary test after the preceding gates; report the observed limit, not an assumed capacity.                                                                                                                                                                            |
+
+Commercial capacity is **not established**. The [three-panel functional smoke](ac01-ac34-acceptance-ledger.md) and GitHub Verify are not substitutes for load evidence. The [handoff](../engineering-handoff-m208.md#pr-15-development-closeout-2026-12-11) tracks the separate pre-merge and launch decisions.
+
 ## Docker Desktop maintenance preflight (2026-12-11)
 
 **BLOCKED before downtime or load**, on source `1a967013`. The Product Owner authorized a temporary stop of the two local stacks on the existing Desktop engine, not cloud load or a paid target. The preflight found eight pinned service images, the expected CLI, and 223 source migrations. The offline release build completed without a live target key; it is not evidence of browser/API connectivity.

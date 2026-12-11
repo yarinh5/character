@@ -2,6 +2,15 @@
 
 This is the handoff for the M208 delivery candidate. It is not a deployment instruction, a launch approval, or a contractual sign-off.
 
+## PR #15: development closeout (2026-12-11)
+
+The Product Owner is closing the development phase and will consider merging the integrated development branch into `main` with WP12 open. This is not final merge authorization, Product acceptance, launch approval or contractual delivery. The sections below retain their original revision and evidence scope.
+
+- **Candidate:** application and dev-server source `fc06b3e`; the closeout changes documentation only. The branch contains the history of `main` at `6520476`. Use **Create a merge commit** only after authorization; do not squash, rebase, enable auto-merge or delete the source branch.
+- **Panel evidence:** [Client, Operator and Admin smoke](progress/ac01-ac34-acceptance-ledger.md) passed 20 steps with separate signed-in browser sessions and persisted messages. The local M219 database predates four source migrations; it charged 10 for text. Admin reassignment passed, not the newer Admin self-takeover path. Do not use this result to certify current-schema billing or self-takeover. The previously tested one-credit image debit and idempotent replay are recorded [separately](progress/wp12-acceptance-status.md#public-routes-assets-gift-replay-and-image-upload). No new critical product defect was demonstrated by these checks.
+- **Before merging:** the tracked `main` push workflow runs Verify only. The new five-minute media cleanup schedule can call a destructive worker if enabled; confirm the effective Actions variable `CLIENT_MEDIA_CLEANUP_SCHEDULE_ENABLED` is absent or false. Verify no external Git integration or webhook will deploy, apply hosted migrations or trigger data changes on `main`. Check that merge commits are allowed and automatic head-branch deletion is off. The absence of GitHub deployment records or of a project in the accessible Vercel scope is not proof of provider settings. Keep the PR Draft until these checks and the owner's final decision.
+- **Before launch:** complete [WP12 load and reconciliation](progress/wp12-acceptance-status.md) and establish commercial capacity on a representative configuration. Verify target-schema pricing and Admin self-takeover on synthetic data before relying on them in that environment. Verify the business domain in Resend, connect Supabase SMTP and demonstrate a real confirmation email and subsequent login without bypassing email verification. Existing backup/restore, retention, operational ownership and contractual/legal sign-offs remain external; a Git merge does not satisfy them.
+
 ## December product updates
 
 - Client text, emoji-only text and image messages cost one credit each when charging is enabled. Operator points for qualifying incoming messages are separate from reply and gift points. Retries must not double-charge or double-award.
