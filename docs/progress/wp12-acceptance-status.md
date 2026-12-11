@@ -1,5 +1,15 @@
 # WP12 acceptance status (2026-11-26)
 
+## Docker Desktop maintenance preflight (2026-12-11)
+
+**BLOCKED before downtime or load**, on source `1a967013`. The Product Owner authorized a temporary stop of the two local stacks on the existing Desktop engine, not cloud load or a paid target. The preflight found eight pinned service images, the expected CLI, and 223 source migrations. The offline release build completed without a live target key; it is not evidence of browser/API connectivity.
+
+The seven stock backend services need an isolated network, but the host-side CLI needs a path to PostgreSQL and the Windows browser and load driver need a path to the API. On a new internal bridge with its default host bind set to loopback, an inert container received the requested Docker port binding. Docker nevertheless reported no published port and Windows had no listener. A distinct loopback-only forwarding probe was rejected by execution policy before process creation; no forwarding service ran. The historical guest-local admission is pinned to a different engine and guest identity. None of these observations is a Discovery or Wallet measurement.
+
+No maintenance window was opened. No protected service was stopped, started or removed. Before and after the probes, container generations and mounts matched; fingerprints of all 73 and 147 application, private, Auth and Storage tables in the two projects, and the Character stored-file digest, matched. One pre-existing logging service was already restarting and one Edge container was already stopped. One newly created inert probe container remains stopped with no mounts; its isolated network has no attached containers. No volumes were removed.
+
+**Next gate:** demonstrate a permitted loopback-to-isolated-target route using a synthetic nonce, then bind the CLI, browser, sampler and workload to that same generation before the first mixed wave. The private Desktop adapters are drafts, not an admitted launcher. The 300/30, 1,000/100 and boundary 2,000/100 Desktop tiers, send-to-delivery timings and load reconciliation are **NOT RUN**. The earlier Discovery cancellations and Wallet tail remain unresolved; no SQL, limits or product code were changed.
+
 ## Load target decision (2026-12-11)
 
 Current source `60f6e2c` has no new 300/30 product result. The existing first-wave failure is three PostgreSQL `57014` cancellations in Discovery; Wallet had similarly high tail latency without HTTP errors. All 330 Realtime joins and 150 first-wave sends succeeded on the replacement forwarder. Completed Discovery statements were fast, while an 8.136-second VM heartbeat gap overlapped the three cancellations. These observations establish the timeout mechanism, not whether the peak-time wait was SQL execution, locks, a connection pool, shared service pressure or VM scheduling. No product query, index, timeout or workload profile was changed.
