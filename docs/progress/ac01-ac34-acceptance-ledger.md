@@ -4,6 +4,8 @@ The table includes the original acceptance receipts and dated post-audit updates
 
 **WP12 load acceptance remains OPEN (2026-12-11).** The earlier VM 300/30 run failed in the first read wave; the second wave, complete integrity reconciliation, end-to-end send/delivery timing and 1,000/100 and 2,000/100 tiers have not passed. The [Desktop preflight](wp12-acceptance-status.md#docker-desktop-maintenance-preflight-2026-12-11) on `1a967013` stopped before downtime or load; it neither reproduced nor cleared the earlier timeouts. The AC rows below are scoped feature receipts, not a WP12 load PASS or production capacity claim.
 
+The [first-wave comparison](wp12-acceptance-status.md#comparison-of-the-first-read-waves) quantifies the slowdown from retained samples, with failures included. It is not a rerun or a matched-environment regression test.
+
 **Latest scoped evidence (2026-12-07):** The isolated Client / Operator / Admin reconnect journey previously listed here as outstanding passed on `e85b9c8`. The client reconnected without a refresh after two replies; those replies appeared exactly once in every panel and the other worker's unread count stayed at one. See the dated [WP12 acceptance notes](wp12-acceptance-status.md#local-preview-and-first-login-2026-12-07) and the [remaining performance measurements](wp12-acceptance-status.md#chat-opening-performance).
 
 The 2026-12-02 [targeted M218 follow-up](../engineering-handoff-m208.md#targeted-m218-follow-up-2026-12-02) supersedes affected-path conclusions from the prior integrated M218 run. Its new DB, HTTP, application and concurrency evidence is scoped; the later combined reconnect run is recorded above.

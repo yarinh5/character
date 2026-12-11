@@ -10,6 +10,21 @@ No maintenance window was opened. No protected service was stopped, started or r
 
 **Next gate:** demonstrate a permitted loopback-to-isolated-target route using a synthetic nonce, then bind the CLI, browser, sampler and workload to that same generation before the first mixed wave. The private Desktop adapters are drafts, not an admitted launcher. The 300/30, 1,000/100 and boundary 2,000/100 Desktop tiers, send-to-delivery timings and load reconciliation are **NOT RUN**. The earlier Discovery cancellations and Wallet tail remain unresolved; no SQL, limits or product code were changed.
 
+### Comparison of the first read waves
+
+Recomputed from the two retained `requests.jsonl` logs, not a new test. Both generators run 30 actors at a time and issue the same wallet GET and Discovery RPC concurrently for each client. For each endpoint, take the first 300 observations (wave 1), **including failed responses**. Median is the mean of the two middle observations; P95 and P99 use nearest rank. Times below are rounded milliseconds.
+
+| Source / first wave | Endpoint  | Median |   P95 |   P99 | HTTP errors | At least 8 seconds |
+| ------------------- | --------- | -----: | ----: | ----: | ----------: | -----------------: |
+| `37c359e`           | Discovery |    139 |   348 |   444 |       0/300 |                  0 |
+| `37c359e`           | Wallet    |    104 |   341 |   446 |       0/300 |                  0 |
+| `b9f586e`           | Discovery |    496 | 8,605 | 8,863 |       3/300 |                 29 |
+| `b9f586e`           | Wallet    |    438 | 8,404 | 8,796 |       0/300 |                 21 |
+
+There is a measured slowdown on both endpoints across these two environments, not evidence that a change to either query caused it. Wallet stayed slow even among HTTP successes. Git trees for migrations and Edge Functions are identical between the failed VM revision and `3431431`; the newer panel code did not execute in these direct API calls. Neither fact excludes a database, policy, pool or scheduling bottleneck under mixed load. There is no paired peak-time wait trace to distinguish them.
+
+Private input digests (SHA-256, earlier then later): `6e3e1da70cd7910fdfe2f42e78224a501b3f75eda3c7d737867636345ddf8501`, `88526d42132db726cf1dc784b71f398c973441f8361251329a81184118396ddb`. The current browser draft targets a separate canary at port 65041; the service draft expects a cohort API at 62841. Neither is a live receipt linking the browser to the measured target. Do not redirect fixture creation into the empty cohort database to make these match. The approved QA maintenance window is not the missing permission.
+
 ## Load target decision (2026-12-11)
 
 Current source `60f6e2c` has no new 300/30 product result. The existing first-wave failure is three PostgreSQL `57014` cancellations in Discovery; Wallet had similarly high tail latency without HTTP errors. All 330 Realtime joins and 150 first-wave sends succeeded on the replacement forwarder. Completed Discovery statements were fast, while an 8.136-second VM heartbeat gap overlapped the three cancellations. These observations establish the timeout mechanism, not whether the peak-time wait was SQL execution, locks, a connection pool, shared service pressure or VM scheduling. No product query, index, timeout or workload profile was changed.
