@@ -1,14 +1,20 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
+import { browserPostHeaders } from "../_shared/browser-post.ts";
 import { buildServerConfigurationStatus } from "../_shared/configuration-connections.ts";
 
-const json = (status: number, body: Record<string, unknown>) =>
-  new Response(JSON.stringify(body), {
-    status,
-    headers: { "Content-Type": "application/json", "Cache-Control": "private, no-store" },
-  });
-
 Deno.serve(async (request) => {
+  const allowedOrigins = Deno.env.get("AUTH_REDIRECT_ALLOWED_ORIGINS");
+  const headers = browserPostHeaders(
+    request,
+    allowedOrigins,
+    "Authorization, Origin",
+    "GET, POST, OPTIONS",
+  );
+  if (headers instanceof Response) return headers;
+  const json = (status: number, body: Record<string, unknown>) =>
+    new Response(JSON.stringify(body), { status, headers });
+
   if (request.method !== "GET" && request.method !== "POST") {
     return json(404, { code: "not_found" });
   }
@@ -37,7 +43,7 @@ Deno.serve(async (request) => {
   if (roleError || !role) return json(403, { code: "admin_required" });
 
   const status = buildServerConfigurationStatus({
-    AUTH_REDIRECT_ALLOWED_ORIGINS: Deno.env.get("AUTH_REDIRECT_ALLOWED_ORIGINS"),
+    AUTH_REDIRECT_ALLOWED_ORIGINS: allowedOrigins,
     AUTH_EMAIL_VERIFICATION_REDIRECT_URL: Deno.env.get("AUTH_EMAIL_VERIFICATION_REDIRECT_URL"),
     ACCOUNT_DELETION_CONFIRM_REDIRECT_URL: Deno.env.get("ACCOUNT_DELETION_CONFIRM_REDIRECT_URL"),
     ACCOUNT_DELETION_CANCEL_REDIRECT_URL: Deno.env.get("ACCOUNT_DELETION_CANCEL_REDIRECT_URL"),
