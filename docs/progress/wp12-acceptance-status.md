@@ -12,6 +12,14 @@
 
 Commercial capacity is **not established**. The [three-panel functional smoke](ac01-ac34-acceptance-ledger.md) and GitHub Verify are not substitutes for load evidence. The [handoff](../engineering-handoff-m208.md#pr-15-development-closeout-2026-12-11) tracks the separate pre-merge and launch decisions.
 
+**Send-to-recipient timing (2026-12-12, `f783ae2`):** The Desktop load driver's client sends a message and listens for an INSERT in its own conversation; the operator listens for wallet updates. Its `receive` timestamps measure the sender's Realtime echo, not display by the recipient. The earlier 300/30 log also has no per-message recipient display timestamps. For each load wave, use the existing two-browser `measure-send.cjs` witness against the same synthetic target: pair the trusted send click with first display of the same unique marker in the other role's document. Report each direction, sample count, timeouts and duplicates separately from HTTP acknowledgements and sender echoes. No current-revision under-load recipient samples were obtained; median, P95 and P99 are unavailable.
+
+### Native Windows startup result (2026-12-12)
+
+On staged source `f783ae2`, the manual native CLI did run. All eight images were cached. PostgreSQL became healthy inside the synthetic container, but the Windows CLI received TCP connection refused at `127.0.0.1:62842` and exited 1. At 20:33:20 UTC the Docker Desktop backend logged a forwarding entry for that container from `0.0.0.0:62842` to `127.0.0.1:0`, then removed it within milliseconds. This is not evidence of a working listener or of LAN exposure. The exact reason Desktop selected port zero is not established. After teardown there were zero WP12 containers, zero matching networks and no Windows listeners at 62841/62842.
+
+Do not repeat the unchanged launcher. Before a load run, require a supported, effective loopback-only path to the intended DB and API, not just the network's configured bind default. No workload or recipient measurements ran; this startup failure does not explain the earlier Discovery/Wallet latency.
+
 ## Docker Desktop maintenance preflight (2026-12-11)
 
 **BLOCKED before downtime or load**, on source `1a967013`. The Product Owner authorized a temporary stop of the two local stacks on the existing Desktop engine, not cloud load or a paid target. The preflight found eight pinned service images, the expected CLI, and 223 source migrations. The offline release build completed without a live target key; it is not evidence of browser/API connectivity.
