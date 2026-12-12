@@ -727,7 +727,7 @@ function ClientChat({
             יתרת קרדיטים: {creditBalance}
           </p>
         )}
-        <div className="flex gap-2 items-end">
+        <div className="flex flex-wrap gap-2 items-end">
           <Textarea
             aria-label="הודעה"
             value={input}
