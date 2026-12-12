@@ -1,6 +1,5 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { FunctionsHttpError } from "@supabase/supabase-js";
-import { toast } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ClientMediaUploadButton } from "@/components/chat/ClientMediaUploadButton";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -204,6 +203,60 @@ describe("client media upload", () => {
     );
   });
 
+  it("distinguishes uploading from confirming, and can retry a lost confirmation twice without another upload", async () => {
+    vi.mocked(crypto.randomUUID).mockReturnValueOnce("00000000-0000-4000-8000-000000000003");
+    const put = deferred<Response>();
+    vi.mocked(fetch).mockReturnValueOnce(put.promise);
+    const first = deferred<InvokeReply>();
+    io.invoke
+      .mockResolvedValueOnce({ data: intent, error: null })
+      .mockReturnValueOnce(first.promise)
+      .mockRejectedValueOnce(new TypeError("Connection lost"))
+      .mockResolvedValueOnce({ data: { message, attachment, balance: 39 }, error: null });
+    const { onSent } = renderUpload();
+    await choose();
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    expect(screen.getByRole("status")).toHaveTextContent("התמונה עולה");
+    await act(async () => put.resolve(new Response(null, { status: 200 })));
+    expect(screen.getByRole("status")).toHaveTextContent("ממתינים לאישור השליחה");
+    await act(async () => first.resolve({ data: null, error: { message: "Network error" } }));
+    const retry = screen.getByRole("button", { name: "ניסיון נוסף להשלמת שליחת התמונה" });
+    expect(retry).toHaveTextContent("ניסיון חוזר");
+    fireEvent.click(retry);
+    await waitFor(() => expect(retry).toBeEnabled());
+    expect(screen.getByRole("status")).toHaveTextContent("לא התקבל אישור לשליחת התמונה");
+    expect(onSent).not.toHaveBeenCalled();
+    fireEvent.click(retry);
+    await waitFor(() => expect(onSent).toHaveBeenCalledTimes(1));
+    expect(io.invoke.mock.calls.slice(1)).toEqual(Array(3).fill(io.invoke.mock.calls[1]));
+    expect(io.invoke.mock.calls[1]).toEqual([
+      "client-media-finalize",
+      {
+        body: {
+          upload_id: intent.upload_id,
+          idempotency_key: "00000000-0000-4000-8000-000000000003",
+        },
+      },
+    ]);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("status")).toBeEmptyDOMElement();
+  });
+
+  it("offers file selection, not a finalize retry, when the upload itself failed", async () => {
+    vi.mocked(fetch).mockRejectedValueOnce(new TypeError("Upload interrupted"));
+    io.invoke.mockResolvedValue({ data: intent, error: null });
+    const { onSent } = renderUpload();
+    await choose();
+    await waitFor(() =>
+      expect(screen.getByRole("status")).toHaveTextContent(
+        "העלאת התמונה נכשלה. אפשר לבחור אותה שוב.",
+      ),
+    );
+    expect(screen.getByRole("button", { name: "שליחת תמונה (קרדיט אחד)" })).toBeEnabled();
+    expect(io.invoke).toHaveBeenCalledTimes(1);
+    expect(onSent).not.toHaveBeenCalled();
+  });
+
   it("shows the server's insufficient-credit response instead of an ambiguous failure", async () => {
     io.invoke.mockImplementation(async (name) =>
       name === "client-media-upload-intent"
@@ -219,7 +272,7 @@ describe("client media upload", () => {
     await choose();
 
     await screen.findByRole("button", { name: "ניסיון נוסף להשלמת שליחת התמונה" });
-    expect(toast.error).toHaveBeenCalledWith("אין מספיק קרדיטים לשליחת תמונה.");
+    expect(screen.getByRole("status")).toHaveTextContent("אין מספיק קרדיטים לשליחת תמונה.");
     expect(onSent).not.toHaveBeenCalled();
   });
 
@@ -236,8 +289,8 @@ describe("client media upload", () => {
     await choose();
 
     await screen.findByRole("button", { name: "ניסיון נוסף להשלמת שליחת התמונה" });
-    expect(toast.error).toHaveBeenCalledWith(
-      "לא ניתן לאמת אם שליחת התמונה הושלמה. אפשר לנסות להשלים בלי להעלות שוב.",
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "לא התקבל אישור לשליחת התמונה. אין צורך להעלות אותה שוב.",
     );
     expect(onSent).not.toHaveBeenCalled();
   });

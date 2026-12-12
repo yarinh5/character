@@ -65,18 +65,25 @@ export function ClientMediaUploadButton({
   const requestVersionRef = useRef(0);
   const [busy, setBusy] = useState(false);
   const [pendingFinalize, setPendingFinalize] = useState<PendingFinalize | null>(null);
+  const [feedback, setFeedback] = useState("");
 
   useEffect(() => {
     requestVersionRef.current += 1;
     setBusy(false);
     setPendingFinalize(null);
+    setFeedback("");
     if (inputRef.current) inputRef.current.value = "";
+    return () => {
+      requestVersionRef.current += 1;
+    };
   }, [conversationId, identityKey]);
 
   const finalize = async (pending: PendingFinalize, requestVersion: number) => {
-    const { data, error } = await supabase.functions.invoke("client-media-finalize", {
-      body: { upload_id: pending.uploadId, idempotency_key: pending.idempotencyKey },
-    });
+    const { data, error } = await supabase.functions
+      .invoke("client-media-finalize", {
+        body: { upload_id: pending.uploadId, idempotency_key: pending.idempotencyKey },
+      })
+      .catch((error: unknown) => ({ data: null, error }));
     if (requestVersion !== requestVersionRef.current) return;
     const result = (data ?? {}) as FinalizeResponse;
     const message = isRecord(result.message) ? result.message : null;
@@ -93,16 +100,16 @@ export function ClientMediaUploadButton({
     ) {
       const insufficientCredits = await isInsufficientCredits(error);
       if (requestVersion !== requestVersionRef.current) return;
-      setPendingFinalize(pending);
-      toast.error(
+      setFeedback(
         insufficientCredits
           ? "אין מספיק קרדיטים לשליחת תמונה."
-          : "לא ניתן לאמת אם שליחת התמונה הושלמה. אפשר לנסות להשלים בלי להעלות שוב.",
+          : "לא התקבל אישור לשליחת התמונה. אין צורך להעלות אותה שוב.",
       );
       return;
     }
 
     setPendingFinalize(null);
+    setFeedback("");
     onSent(
       {
         ...(message as Omit<ClientMediaMessage, "message_attachments">),
@@ -117,6 +124,7 @@ export function ClientMediaUploadButton({
     if (!pendingFinalize || busy) return;
     const requestVersion = ++requestVersionRef.current;
     setBusy(true);
+    setFeedback("");
     try {
       await finalize(pendingFinalize, requestVersion);
     } finally {
@@ -133,6 +141,7 @@ export function ClientMediaUploadButton({
 
     const requestVersion = ++requestVersionRef.current;
     setBusy(true);
+    setFeedback("");
     try {
       const { data, error } = await supabase.functions.invoke("client-media-upload-intent", {
         body: { conversation_id: conversationId, content_type: file.type },
@@ -158,10 +167,12 @@ export function ClientMediaUploadButton({
       await finalize(pending, requestVersion);
     } catch {
       if (requestVersion === requestVersionRef.current)
-        toast.error("העלאת התמונה נכשלה. אפשר לנסות שוב.");
+        setFeedback("העלאת התמונה נכשלה. אפשר לבחור אותה שוב.");
     } finally {
-      if (requestVersion === requestVersionRef.current) setBusy(false);
-      if (inputRef.current) inputRef.current.value = "";
+      if (requestVersion === requestVersionRef.current) {
+        setBusy(false);
+        if (inputRef.current) inputRef.current.value = "";
+      }
     }
   };
 
@@ -183,9 +194,10 @@ export function ClientMediaUploadButton({
           <Button
             type="button"
             variant="outline"
-            size="icon"
-            className="h-10 w-10 shrink-0"
+            size={pendingFinalize && !busy ? "sm" : "icon"}
+            className={pendingFinalize && !busy ? "h-10 shrink-0" : "h-10 w-10 shrink-0"}
             disabled={disabled || busy}
+            aria-busy={busy}
             onClick={() => (pendingFinalize ? void retryFinalize() : inputRef.current?.click())}
             aria-label={
               pendingFinalize ? "ניסיון נוסף להשלמת שליחת התמונה" : "שליחת תמונה (קרדיט אחד)"
@@ -194,7 +206,10 @@ export function ClientMediaUploadButton({
             {busy ? (
               <LoaderCircle className="h-4 w-4 animate-spin" />
             ) : pendingFinalize ? (
-              <RotateCcw className="h-4 w-4" />
+              <>
+                <RotateCcw className="h-4 w-4" />
+                ניסיון חוזר
+              </>
             ) : (
               <ImagePlus className="h-4 w-4" />
             )}
@@ -204,6 +219,9 @@ export function ClientMediaUploadButton({
           {pendingFinalize ? "השלמת שליחה קודמת" : "שליחת תמונה (קרדיט אחד)"}
         </TooltipContent>
       </Tooltip>
+      <p role="status" className="order-last w-full text-xs text-muted-foreground empty:sr-only">
+        {busy ? (pendingFinalize ? "ממתינים לאישור השליחה…" : "התמונה עולה…") : feedback}
+      </p>
     </>
   );
 }

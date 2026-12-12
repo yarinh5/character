@@ -1,5 +1,11 @@
 # WP06 — client media upload, access and cleanup
 
+## 2026-12-12 client image send feedback
+
+After a successful upload, a rejected confirmation was incorrectly described as an upload failure; a second rejection on retry escaped the click handler. The client now distinguishes uploading, awaiting confirmation, insufficient credit and an unconfirmed send. The retry button reuses the uploaded image and original finalize key. No billing, authorization or backend logic changed.
+
+In a local Edge browser with synthetic transport, the actual composer controls reproduced both failure symptoms at 360px and 1280px before the fix. At both widths after the fix, two lost confirmations followed by a successful retry resulted in one PUT, three finalize calls with identical request bodies, one rendered-component success callback and no unhandled browser errors. The retry control and status fit without overlapping the input. The two focused suites passed 41/41 and TypeScript passed. This verifies the UI retry contract, not a new live debit, a physical handset or a hosted end-to-end run.
+
 ## 2026-11-26 signed URL expiry
 
 - On `37c359e`, an owner minted a signed preview shortly before the fixture's
