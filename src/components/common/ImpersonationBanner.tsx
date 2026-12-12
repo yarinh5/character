@@ -14,17 +14,6 @@ type Stored = {
   target_email: string;
 };
 
-export function startImpersonation(adminRefresh: string, adminEmail: string, targetEmail: string) {
-  sessionStorage.setItem(
-    KEY,
-    JSON.stringify({
-      admin_refresh_token: adminRefresh,
-      admin_email: adminEmail,
-      target_email: targetEmail,
-    } satisfies Stored),
-  );
-}
-
 export function ImpersonationBanner() {
   const { user } = useAuth();
   const navigate = useNavigate();
@@ -56,7 +45,11 @@ export function ImpersonationBanner() {
   const endImpersonation = async () => {
     setBusy(true);
     try {
-      await supabase.auth.signOut();
+      const { error: signOutError } = await supabase.auth.signOut({ scope: "local" });
+      if (signOutError) {
+        toast.error("סיום החיבור נכשל");
+        return;
+      }
       const { error } = await supabase.auth.refreshSession({
         refresh_token: info.admin_refresh_token,
       });
@@ -74,7 +67,10 @@ export function ImpersonationBanner() {
   };
 
   return (
-    <div className="sticky top-0 z-50 bg-warning text-warning-foreground border-b border-warning/40" dir="rtl">
+    <div
+      className="sticky top-0 z-50 bg-warning text-warning-foreground border-b border-warning/40"
+      dir="rtl"
+    >
       <div className="max-w-7xl mx-auto px-4 py-2 flex items-center gap-3 text-sm">
         <AlertTriangle className="h-4 w-4 shrink-0" />
         <span className="flex-1 truncate">

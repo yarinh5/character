@@ -1,5 +1,5 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
@@ -64,6 +64,10 @@ import {
 import { adminPromoteClientToOperator } from "@/lib/admin-operators.functions";
 import { adminSendPasswordReset } from "@/lib/impersonation.functions";
 import { useAuth } from "@/lib/auth";
+import {
+  createClientCreditAdjustmentRequests,
+  creditAdjustmentUnconfirmed,
+} from "@/lib/admin-credit-adjustment";
 
 export const Route = createFileRoute("/admin/clients")({
   component: ClientsPage,
@@ -78,7 +82,7 @@ type ClientRow = {
   pii_archived_at: string | null;
   created_at: string;
   deleted_at: string | null;
-  credits_balance: number;
+  credits_balance: number | null;
   conversations_count: number;
   active_conversations_count: number;
   last_message_at: string | null;
@@ -97,7 +101,7 @@ type ClientDetails = {
     lifetime_earned: number;
     lifetime_spent: number;
     updated_at: string | null;
-  };
+  } | null;
   conversations: Array<{
     id: string;
     status: string;
@@ -130,12 +134,12 @@ type ClientDetails = {
 
 function useMountedRef() {
   const mounted = useRef(true);
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
       mounted.current = false;
-    },
-    [],
-  );
+    };
+  }, []);
   return mounted;
 }
 
@@ -155,23 +159,57 @@ function ClientWorkspace({ adminId }: { adminId: string }) {
   const qc = useQueryClient();
   const navigate = useNavigate();
   const listClients = useServerFn(adminListClients);
+  const [beginAdjustment] = useState(() => createClientCreditAdjustmentRequests(adminId));
   const [search, setSearch] = useState("");
+  const [committedSearch, setCommittedSearch] = useState("");
   const [filter, setFilter] = useState<"all" | "active" | "inactive" | "today">("all");
   const [showArchived, setShowArchived] = useState(false);
   const [selected, setSelected] = useState<ClientRow | null>(null);
   const [editing, setEditing] = useState<ClientRow | null>(null);
   const [creditsClient, setCreditsClient] = useState<ClientRow | null>(null);
+  const creditsOpener = useRef<HTMLButtonElement | null>(null);
   const [archiveClient, setArchiveClient] = useState<ClientRow | null>(null);
   const [piiArchiveClient, setPiiArchiveClient] = useState<ClientRow | null>(null);
   const [restoreClient, setRestoreClient] = useState<ClientRow | null>(null);
   const [resetClient, setResetClient] = useState<ClientRow | null>(null);
   const [promoteClient, setPromoteClient] = useState<ClientRow | null>(null);
 
-  const listQuery = useQuery({
-    queryKey: ["admin-clients", adminId, showArchived],
-    queryFn: async () =>
-      (await listClients({ data: { include_archived: showArchived } })) as ClientRow[],
+  useEffect(() => {
+    const timeout = setTimeout(() => setCommittedSearch(search.trim()), 300);
+    return () => clearTimeout(timeout);
+  }, [search]);
+
+  const todayWindow = useMemo(() => {
+    if (filter !== "today") return null;
+    const start = new Date();
+    start.setHours(0, 0, 0, 0);
+    const end = new Date(start);
+    end.setDate(end.getDate() + 1);
+    return { from: start.toISOString(), before: end.toISOString() };
+  }, [filter]);
+  const listQuery = useInfiniteQuery({
+    queryKey: ["admin-clients", adminId, showArchived, committedSearch, filter, todayWindow],
+    initialPageParam: null as { created_at: string; user_id: string } | null,
+    queryFn: ({ pageParam }) =>
+      listClients({
+        data: {
+          include_archived: showArchived,
+          search: committedSearch,
+          status: filter === "today" ? "all" : filter,
+          created_from: todayWindow?.from ?? null,
+          created_before: todayWindow?.before ?? null,
+          before_created_at: pageParam?.created_at ?? null,
+          before_user_id: pageParam?.user_id ?? null,
+          page_size: 101,
+        },
+      }),
+    getNextPageParam: (page) =>
+      page.length > 100
+        ? { created_at: page[99].created_at, user_id: page[99].user_id }
+        : undefined,
   });
+  const rows = listQuery.data?.pages.flatMap((page) => page.slice(0, 100)) ?? [];
+  const searchPending = search.trim() !== committedSearch;
 
   const refresh = () => {
     qc.invalidateQueries({ queryKey: ["admin-clients"] });
@@ -179,33 +217,15 @@ function ClientWorkspace({ adminId }: { adminId: string }) {
     qc.invalidateQueries({ queryKey: ["admin-client-credit-rows"] });
   };
 
-  const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return (listQuery.data ?? []).filter((client) => {
-      if (
-        q &&
-        !(client.email?.toLowerCase().includes(q) || client.display_name?.toLowerCase().includes(q))
-      ) {
-        return false;
-      }
-      if (filter === "active" && client.status !== "active") return false;
-      if (filter === "inactive" && client.status !== "blocked") return false;
-      if (filter === "today") {
-        const today = new Date();
-        today.setHours(0, 0, 0, 0);
-        if (new Date(client.created_at) < today) return false;
-      }
-      return true;
-    });
-  }, [filter, listQuery.data, search]);
-  const filtersActive = Boolean(search.trim() || filter !== "all");
+  const filtersActive = Boolean(committedSearch || filter !== "all");
   const resetFilters = () => {
     setSearch("");
     setFilter("all");
   };
-  const initialLoading = listQuery.isLoading && listQuery.data === undefined;
+  const initialLoading = listQuery.isPending && listQuery.data === undefined;
   const initialError = listQuery.isError && listQuery.data === undefined;
-  const refreshError = listQuery.isError && listQuery.data !== undefined;
+  const refreshError =
+    listQuery.isError && listQuery.data !== undefined && !listQuery.isFetchNextPageError;
 
   return (
     <div className="max-w-7xl mx-auto p-4 md:p-8" dir="rtl">
@@ -218,6 +238,7 @@ function ClientWorkspace({ adminId }: { adminId: string }) {
             <Input
               type="search"
               aria-label="חיפוש לפי שם או אימייל"
+              maxLength={120}
               value={search}
               onChange={(event) => setSearch(event.target.value)}
               placeholder="חיפוש לפי שם או אימייל"
@@ -280,27 +301,37 @@ function ClientWorkspace({ adminId }: { adminId: string }) {
               </Button>
             </div>
           )}
-          {!initialLoading && !initialError && (listQuery.data?.length ?? 0) === 0 && (
-            <p className="text-center text-muted-foreground py-12">אין לקוחות עדיין</p>
+          {listQuery.isFetchNextPageError && (
+            <p className="m-4 text-sm text-destructive" role="alert">
+              טעינת לקוחות נוספים נכשלה. הרשימה שכבר נטענה נשמרה.
+            </p>
           )}
-          {!initialLoading &&
+          {searchPending && (
+            <p className="p-4 text-sm" role="status">
+              מעדכן חיפוש...
+            </p>
+          )}
+          {!searchPending &&
+            !initialLoading &&
             !initialError &&
-            (listQuery.data?.length ?? 0) > 0 &&
-            filtered.length === 0 && (
+            rows.length === 0 &&
+            (filtersActive ? (
               <div className="py-12 text-center">
                 <p className="text-muted-foreground">לא נמצאו לקוחות התואמים למסננים</p>
                 <Button variant="outline" className="mt-3" onClick={resetFilters}>
                   איפוס מסננים
                 </Button>
               </div>
-            )}
-          {!initialLoading && !initialError && filtered.length > 0 && (
+            ) : (
+              <p className="text-center text-muted-foreground py-12">אין לקוחות עדיין</p>
+            ))}
+          {!searchPending && !initialLoading && !initialError && rows.length > 0 && (
             <div>
               <p className="px-4 py-2 text-xs text-muted-foreground">
-                {filtered.length} מתוך {listQuery.data?.length ?? 0} לקוחות ברשימה שנטענה
+                {rows.length} לקוחות שנטענו{listQuery.hasNextPage ? "; קיימים לקוחות נוספים" : ""}
               </p>
               <div className="divide-y">
-                {filtered.map((client) => (
+                {rows.map((client) => (
                   <article
                     key={client.user_id}
                     aria-label={client.display_name ?? client.email ?? "לקוח"}
@@ -330,7 +361,11 @@ function ClientWorkspace({ adminId }: { adminId: string }) {
                       )}
                     </div>
                     <div className="hidden xl:grid grid-cols-4 gap-4 text-xs text-muted-foreground min-w-[420px]">
-                      <span>{client.credits_balance.toLocaleString("he-IL")} קרדיטים</span>
+                      <span>
+                        {client.credits_balance === null
+                          ? "יתרה לא זמינה"
+                          : `${client.credits_balance.toLocaleString("he-IL")} קרדיטים`}
+                      </span>
                       <span>{client.conversations_count} שיחות</span>
                       <span>{client.active_conversations_count} פעילות</span>
                       <span>
@@ -360,9 +395,12 @@ function ClientWorkspace({ adminId }: { adminId: string }) {
                       <Button
                         size="sm"
                         variant="ghost"
-                        onClick={() => setCreditsClient(client)}
+                        onClick={(event) => {
+                          creditsOpener.current = event.currentTarget;
+                          setCreditsClient(client);
+                        }}
                         title="ניהול קרדיטים"
-                        disabled={Boolean(client.deleted_at)}
+                        disabled={Boolean(client.deleted_at) || client.credits_balance === null}
                       >
                         <Coins className="h-4 w-4" />
                       </Button>
@@ -379,8 +417,8 @@ function ClientWorkspace({ adminId }: { adminId: string }) {
                         size="sm"
                         variant="ghost"
                         onClick={() => setArchiveClient(client)}
-                        title="ארכוב לקוח"
-                        disabled={Boolean(client.deleted_at)}
+                        title={client.deleted_at ? "אימות חסימת חשבון מאורכב" : "ארכוב לקוח"}
+                        disabled={Boolean(client.pii_archived_at)}
                       >
                         <Archive className="h-4 w-4 text-destructive" />
                       </Button>
@@ -398,6 +436,17 @@ function ClientWorkspace({ adminId }: { adminId: string }) {
                   </article>
                 ))}
               </div>
+            </div>
+          )}
+          {!searchPending && listQuery.hasNextPage && (
+            <div className="p-4 text-center">
+              <Button
+                variant="outline"
+                disabled={listQuery.isFetchingNextPage}
+                onClick={() => void listQuery.fetchNextPage()}
+              >
+                {listQuery.isFetchingNextPage ? "טוען לקוחות..." : "טען לקוחות נוספים"}
+              </Button>
             </div>
           )}
         </CardContent>
@@ -434,6 +483,13 @@ function ClientWorkspace({ adminId }: { adminId: string }) {
       {creditsClient && (
         <CreditsDialog
           client={creditsClient}
+          beginAdjustment={beginAdjustment}
+          restoreFocus={(event) => {
+            const opener = creditsOpener.current;
+            if (!opener?.isConnected) return;
+            event.preventDefault();
+            opener.focus();
+          }}
           onClose={() => setCreditsClient(null)}
           onDone={() => {
             setCreditsClient(null);
@@ -651,7 +707,9 @@ function ClientDetailsDialog({
                   <Button
                     variant="outline"
                     onClick={() => onCredits(detailClient)}
-                    disabled={isArchived}
+                    disabled={
+                      isArchived || data.wallet === null || detailClient.credits_balance === null
+                    }
                   >
                     <Coins className="h-4 w-4 ml-1" /> ניהול קרדיטים
                   </Button>
@@ -701,7 +759,10 @@ function ClientDetailsDialog({
                     />
                   }
                 />
-                <Info label="יתרת קרדיטים" value={data.wallet.balance.toLocaleString("he-IL")} />
+                <Info
+                  label="יתרת קרדיטים"
+                  value={data.wallet ? data.wallet.balance.toLocaleString("he-IL") : "לא זמינה"}
+                />
                 <Info
                   label="תאריך הרשמה"
                   value={
@@ -1126,10 +1187,14 @@ function EditClientDialog({
 
 function CreditsDialog({
   client,
+  beginAdjustment,
+  restoreFocus,
   onClose,
   onDone,
 }: {
   client: ClientRow;
+  beginAdjustment: ReturnType<typeof createClientCreditAdjustmentRequests>;
+  restoreFocus: (event: Event) => void;
   onClose: () => void;
   onDone: () => void;
 }) {
@@ -1144,23 +1209,33 @@ function CreditsDialog({
   const submit = async () => {
     if (inFlight.current) return;
     const numericAmount = Number(amount);
-    if (!numericAmount || numericAmount <= 0) return toast.error("נא להזין כמות קרדיטים תקינה");
-    if (reason.trim().length < 3) return toast.error("Reason חובה לפעולת קרדיטים");
+    if (!Number.isInteger(numericAmount) || numericAmount <= 0)
+      return toast.error("נא להזין כמות קרדיטים תקינה");
+    const normalizedReason = reason.trim();
+    if (normalizedReason.length < 3) return toast.error("Reason חובה לפעולת קרדיטים");
+    const signedAmount = mode === "add" ? numericAmount : -numericAmount;
     inFlight.current = true;
     setBusy(true);
     try {
+      const request = await beginAdjustment(client.user_id, signedAmount, normalizedReason);
       await adjust({
         data: {
           user_id: client.user_id,
-          amount: mode === "add" ? numericAmount : -numericAmount,
-          reason: reason.trim(),
+          amount: signedAmount,
+          reason: normalizedReason,
+          idempotency_key: request.key,
         },
       });
+      request.confirm();
       if (!mounted.current) return;
       toast.success("יתרת הקרדיטים עודכנה");
       onDone();
     } catch (error) {
-      if (mounted.current) toast.error((error as Error).message);
+      const detail = error instanceof Error && error.message;
+      if (mounted.current)
+        toast.error(
+          detail ? `${creditAdjustmentUnconfirmed} (${detail})` : creditAdjustmentUnconfirmed,
+        );
     } finally {
       inFlight.current = false;
       if (mounted.current) setBusy(false);
@@ -1168,19 +1243,26 @@ function CreditsDialog({
   };
 
   return (
-    <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent dir="rtl">
+    <Dialog open onOpenChange={(open) => !open && !inFlight.current && onClose()}>
+      <DialogContent dir="rtl" onCloseAutoFocus={restoreFocus}>
         <DialogHeader>
           <DialogTitle>ניהול קרדיטים</DialogTitle>
           <DialogDescription>
-            יתרה נוכחית: {client.credits_balance.toLocaleString("he-IL")} קרדיטים
+            יתרה נוכחית:{" "}
+            {client.credits_balance === null
+              ? "לא זמינה"
+              : `${client.credits_balance.toLocaleString("he-IL")} קרדיטים`}
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-3">
           <div>
-            <Label>פעולה</Label>
-            <Select value={mode} onValueChange={(value) => setMode(value as "add" | "remove")}>
-              <SelectTrigger>
+            <Label htmlFor="client-credit-mode">פעולה</Label>
+            <Select
+              value={mode}
+              disabled={busy}
+              onValueChange={(value) => setMode(value as "add" | "remove")}
+            >
+              <SelectTrigger id="client-credit-mode">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -1190,24 +1272,32 @@ function CreditsDialog({
             </Select>
           </div>
           <div>
-            <Label>כמות</Label>
+            <Label htmlFor="client-credit-amount">כמות</Label>
             <Input
+              id="client-credit-amount"
               type="number"
               min={1}
+              disabled={busy}
               value={amount}
               onChange={(event) => setAmount(event.target.value)}
             />
           </div>
           <div>
-            <Label>Reason</Label>
-            <Textarea value={reason} onChange={(event) => setReason(event.target.value)} rows={3} />
+            <Label htmlFor="client-credit-reason">Reason</Label>
+            <Textarea
+              id="client-credit-reason"
+              disabled={busy}
+              value={reason}
+              onChange={(event) => setReason(event.target.value)}
+              rows={3}
+            />
           </div>
         </div>
         <DialogFooter>
           <Button onClick={submit} disabled={busy}>
             {busy ? "שומר..." : "בצע פעולה"}
           </Button>
-          <Button variant="outline" onClick={onClose}>
+          <Button variant="outline" disabled={busy} onClick={onClose}>
             ביטול
           </Button>
         </DialogFooter>
@@ -1227,20 +1317,9 @@ function ResetPasswordDialog({ client, onClose }: { client: ClientRow; onClose: 
     inFlight.current = true;
     setBusy(true);
     try {
-      const result = await send({ data: { user_id: client.user_id } });
+      await send({ data: { user_id: client.user_id } });
       if (!mounted.current) return;
-      if (result.action_link) {
-        try {
-          await navigator.clipboard.writeText(result.action_link);
-        } catch {
-          if (mounted.current) toast.error("העתקת קישור האיפוס נכשלה");
-          return;
-        }
-        if (!mounted.current) return;
-        toast.success("קישור איפוס הועתק ללוח");
-      } else {
-        toast.success("נשלח אימייל איפוס סיסמה");
-      }
+      toast.success("נשלח אימייל איפוס סיסמה");
       onClose();
     } catch (error) {
       if (mounted.current) toast.error((error as Error).message);
@@ -1291,7 +1370,7 @@ function ArchiveClientConfirm({
     try {
       await archive({ data: { user_id: client.user_id } });
       if (!mounted.current) return;
-      toast.success("הלקוח אורכב");
+      toast.success(client.deleted_at ? "חסימת החשבון אושרה" : "הלקוח אורכב");
       onDone();
     } catch (error) {
       if (mounted.current) toast.error((error as Error).message);
@@ -1310,10 +1389,13 @@ function ArchiveClientConfirm({
     >
       <AlertDialogContent dir="rtl">
         <AlertDialogHeader>
-          <AlertDialogTitle>ארכוב לקוח</AlertDialogTitle>
+          <AlertDialogTitle>
+            {client.deleted_at ? "אימות חסימת חשבון מאורכב" : "ארכוב לקוח"}
+          </AlertDialogTitle>
           <AlertDialogDescription>
-            הלקוח יוסר מרשימת ברירת המחדל ולא יוכל להתחבר או לפעול, אבל השיחות, ההודעות, הקרדיטים,
-            הדיווחים וההיסטוריה יישמרו.
+            {client.deleted_at
+              ? "תישלח בקשה לספק האימות לחסום התחברות לחשבון המאורכב."
+              : "הלקוח יוסר מרשימת ברירת המחדל ולא יוכל להתחבר או לפעול. השיחות, ההודעות, הקרדיטים וההיסטוריה יישמרו."}
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
@@ -1326,7 +1408,13 @@ function ArchiveClientConfirm({
             disabled={busy}
             className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
           >
-            {busy ? "מאורכב..." : "ארכב לקוח"}
+            {client.deleted_at
+              ? busy
+                ? "מאמת..."
+                : "אמת חסימה"
+              : busy
+                ? "מאורכב..."
+                : "ארכב לקוח"}
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>

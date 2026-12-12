@@ -8,6 +8,17 @@ exact local Docker mappings for `qmgkmsarzfjnqltljkjl`, then starts Vitest with
 those values in memory. No key, password or fixture token is stored in the
 repository.
 
+For the synthetic client-media cleanup case, set the same local-only
+`CLIENT_MEDIA_CLEANUP_WORKER_TOKEN` in the local Edge runtime and the HTTP test
+environment. Browser media tests that send an Origin also need that exact
+origin in the local Edge `AUTH_REDIRECT_ALLOWED_ORIGINS`.
+The bundled CLI Kong gateway can replace a function’s CORS header with a
+wildcard. The HTTP suite requires a 403, the exact denial body and no reflected
+foreign origin through Kong. It checks all nine functions directly on the
+verified project network for an omitted allow-origin header. Operators who
+require an exact header on the public wire must configure their gateway’s
+response-header policy as well as the Edge origin allowlist.
+
 Fixture setup and cleanup use the local service-role/admin boundary. All
 authorization assertions use real PostgREST/Auth clients with anonymous or
 authenticated JWTs. The service role is never used to prove a public access

@@ -1,11 +1,15 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/lib/auth";
+import { createChatUuid } from "@/lib/chatUuid";
 import { useActiveConversation } from "@/lib/activeConversation";
+import { markConversationRead } from "@/lib/readStates";
 import { useConversationPresence } from "@/lib/conversationPresence";
 import {
+  createChatReplay,
   getOldestMessageCursor,
+  latestDisplayedMessageId,
   isNearScrollBottom,
   mergeMessagesById,
   MESSAGE_PAGE_SIZE,
@@ -29,6 +33,7 @@ import {
   type StickerSendResult,
 } from "@/hooks/useStickerSend";
 import { useMessageAttachmentAccessMap } from "@/hooks/useMessageAttachmentAccessMap";
+import { useConversationReadAccess } from "@/hooks/useConversationReadAccess";
 import {
   operatorNewQueueClaimError,
   useOperatorNewQueue,
@@ -66,6 +71,7 @@ export const Route = createFileRoute("/operator/chat/$conversationId")({
 });
 
 type Msg = {
+  handling_sequence?: number | null;
   id: string;
   conversation_id: string;
   sender_type: "client" | "operator" | "admin" | "system";
@@ -146,7 +152,32 @@ export function OperatorChatPage() {
   const { conversationId } = Route.useParams();
   const { user } = useAuth();
   const { operator, isAdmin } = useOperator();
+  const operatorId = operator?.id;
   const navigate = useNavigate();
+  const readAccess = useConversationReadAccess(conversationId);
+  const replay = useMemo(createChatReplay, [conversationId, user?.id]);
+  const readAllowed = readAccess.state === "allowed";
+  const suspendReadAccess = readAccess.suspend;
+  const draftScopeRef = useRef({ conversationId, userId: user?.id });
+  const readScopeRef = useRef({
+    conversationId,
+    userId: user?.id,
+    generation: readAccess.generation,
+    allowed: readAllowed,
+  });
+  if (
+    readScopeRef.current.conversationId !== conversationId ||
+    readScopeRef.current.userId !== user?.id ||
+    readScopeRef.current.generation !== readAccess.generation ||
+    readScopeRef.current.allowed !== readAllowed
+  ) {
+    readScopeRef.current = {
+      conversationId,
+      userId: user?.id,
+      generation: readAccess.generation,
+      allowed: readAllowed,
+    };
+  }
 
   const [conv, setConv] = useState<Conv | null>(null);
   const [messages, setMessages] = useState<Msg[]>([]);
@@ -159,6 +190,7 @@ export function OperatorChatPage() {
   const [customerInfoInput, setCustomerInfoInput] = useState("");
   const [sending, setSending] = useState(false);
   const [mediaPickerOpen, setMediaPickerOpen] = useState(false);
+  const mediaPickerOpener = useRef<HTMLButtonElement>(null);
   const [stickerPickerOpen, setStickerPickerOpen] = useState(false);
   const [newQueueSheetOpen, setNewQueueSheetOpen] = useState(false);
   const [savingNote, setSavingNote] = useState(false);
@@ -170,10 +202,12 @@ export function OperatorChatPage() {
     sendScope,
     responsibility,
     responsibilityCycleId,
+    checkingResponsibility,
     refreshResponsibility,
     applySuccessfulSendCycle,
     releaseOwnership,
   } = useOperatorSendOwnership(conversationId, isAdmin, operator?.id);
+  const invalidateSendScope = sendScope.invalidate;
   const responsibilityRef = useRef(responsibility);
   responsibilityRef.current = responsibility;
   const hasOtherResponsibility = () => responsibilityRef.current === "other";
@@ -184,6 +218,13 @@ export function OperatorChatPage() {
   const [clientActionReason, setClientActionReason] = useState("");
   const [clientActionNotes, setClientActionNotes] = useState("");
   const [clientActionBusy, setClientActionBusy] = useState(false);
+  const clientActionOpener = useRef<HTMLButtonElement | null>(null);
+  const reportScope = JSON.stringify([conversationId, user?.id, operatorId]);
+  const reportScopeRef = useRef(reportScope);
+  reportScopeRef.current = reportScope;
+  const reportDialogScope = useRef<string | null>(null);
+  const pendingReport = useRef<{ scope: string; payload: string; id: string } | null>(null);
+  const reportInFlight = useRef<typeof pendingReport.current>(null);
   const [, setLockClock] = useState(0);
   const [loading, setLoading] = useState(true);
   const [loadingOlderMessages, setLoadingOlderMessages] = useState(false);
@@ -194,7 +235,9 @@ export function OperatorChatPage() {
   const initialScrollDoneRef = useRef(false);
   const shouldStickToBottomRef = useRef(true);
   const loadingOlderRef = useRef(false);
-  const activeTextRequestRef = useRef<number | null>(null);
+  const olderPageCursorRef = useRef<ReturnType<typeof getOldestMessageCursor>>(null);
+  const activeTextRequestRef = useRef<{ dispatchedContent: string | null } | null>(null);
+  const pendingText = useRef<{ content: string; key: string } | null>(null);
   const attachmentIds = useMemo(
     () =>
       [
@@ -207,36 +250,99 @@ export function OperatorChatPage() {
       ].sort(),
     [messages],
   );
-  const attachmentAccess = useMessageAttachmentAccessMap(attachmentIds);
-  useActiveConversation(conversationId, isAdmin ? "admin" : "operator");
+  const attachmentAccess = useMessageAttachmentAccessMap(
+    attachmentIds,
+    readAllowed,
+    readAccess.generation,
+  );
+  useActiveConversation(
+    conversationId,
+    isAdmin ? "admin" : "operator",
+    readAllowed,
+    readAccess.generation,
+  );
   const { activeUsers, typingUsers, startTyping, stopTyping } = useConversationPresence({
     conversationId,
     userId: user?.id,
     role: isAdmin ? "admin" : "operator",
     displayName: operator?.full_name ?? (isAdmin ? "מנהל" : "עובד"),
+    enabled: readAllowed,
+    accessGeneration: readAccess.generation,
   });
+
+  useEffect(() => {
+    const scopeChanged =
+      draftScopeRef.current.conversationId !== conversationId ||
+      draftScopeRef.current.userId !== user?.id;
+    draftScopeRef.current = { conversationId, userId: user?.id };
+    if (readAllowed && !scopeChanged) return;
+    const unconfirmedContent = activeTextRequestRef.current?.dispatchedContent ?? null;
+    invalidateSendScope();
+    activeTextRequestRef.current = null;
+    setSending(false);
+    loadingOlderRef.current = false;
+    setLoadingOlderMessages(false);
+    setMediaPickerOpen(false);
+    setStickerPickerOpen(false);
+    setConv(null);
+    setMessages([]);
+    olderPageCursorRef.current = null;
+    setAdminOperatorUserIds([]);
+    setClient(null);
+    setNotes([]);
+    setCustomerInfoEntries([]);
+    setConversationLock(null);
+    if (scopeChanged || readAccess.state === "denied") {
+      pendingText.current = null;
+      setInput("");
+    } else if (unconfirmedContent !== null) {
+      if (pendingText.current?.content === unconfirmedContent) pendingText.current = null;
+      setInput((latest) => (latest.trim() === unconfirmedContent ? "" : latest));
+    }
+    setNoteInput("");
+    setCustomerInfoInput("");
+    setLoading(true);
+  }, [
+    conversationId,
+    invalidateSendScope,
+    readAccess.generation,
+    readAccess.state,
+    readAllowed,
+    user?.id,
+  ]);
 
   useEffect(() => {
     activeTextRequestRef.current = null;
     setSending(false);
   }, [sendScope.generation]);
 
-  const refreshClientBlockStatus = useCallback(
-    async (clientId: string) => {
-      if (isAdmin || !operator?.id) {
-        setClientBlocked(false);
-        return;
-      }
-
-      const { data, error } = await supabase.rpc("get_my_operator_client_block_status", {
-        _client_id: clientId,
-      });
-      if (!error) setClientBlocked(Boolean((data as { is_blocked?: boolean } | null)?.is_blocked));
+  useEffect(
+    () => () => {
+      reportInFlight.current = null;
     },
-    [isAdmin, operator?.id],
+    [],
   );
 
+  useEffect(() => {
+    const denied = readAccess.state === "denied";
+    if (denied || pendingReport.current?.scope !== reportScope) pendingReport.current = null;
+    if (
+      reportDialogScope.current === null ||
+      (!denied && reportDialogScope.current === reportScope)
+    ) {
+      return;
+    }
+    reportDialogScope.current = null;
+    reportInFlight.current = null;
+    setClientAction(null);
+    setClientActionBusy(false);
+    setClientActionReason("");
+    setClientActionNotes("");
+  }, [reportScope, readAccess.state]);
+
   const hydrateMessageDecorations = async (message: Msg) => {
+    const accessScope = readScopeRef.current;
+    if (!accessScope.allowed) return message;
     const [{ data: attachments }, { data: stickers }] = await Promise.all([
       supabase
         .from("message_attachments")
@@ -251,6 +357,7 @@ export function OperatorChatPage() {
         .eq("message_id", message.id),
     ]);
 
+    if (readScopeRef.current !== accessScope) return message;
     return {
       ...message,
       message_attachments: (attachments ?? []) as MessageAttachmentData[],
@@ -259,9 +366,10 @@ export function OperatorChatPage() {
   };
 
   const loadOlderMessages = async () => {
-    if (loadingOlderRef.current || !hasOlderMessages) return;
+    const accessScope = readScopeRef.current;
+    if (!accessScope.allowed || loadingOlderRef.current || !hasOlderMessages) return;
     const container = scrollRef.current;
-    const before = getOldestMessageCursor(messages);
+    const before = olderPageCursorRef.current;
     if (!before || !container) return;
 
     loadingOlderRef.current = true;
@@ -280,6 +388,11 @@ export function OperatorChatPage() {
       .order("created_at", { ascending: false })
       .order("id", { ascending: false })
       .limit(MESSAGE_PAGE_SIZE);
+    if (readScopeRef.current !== accessScope) {
+      loadingOlderRef.current = false;
+      setLoadingOlderMessages(false);
+      return;
+    }
     setLoadingOlderMessages(false);
 
     if (error) {
@@ -289,6 +402,7 @@ export function OperatorChatPage() {
     }
 
     const olderMessages = sortMessagesAsc((data ?? []) as Msg[]);
+    if (olderMessages.length) olderPageCursorRef.current = getOldestMessageCursor(olderMessages);
     setHasOlderMessages(olderMessages.length === MESSAGE_PAGE_SIZE);
     setMessages((prev) => mergeMessagesById(olderMessages, prev));
     window.requestAnimationFrame(() => {
@@ -301,7 +415,10 @@ export function OperatorChatPage() {
 
   // Load conversation, latest messages, notes, client info
   useEffect(() => {
+    if (!readAllowed) return;
     let cancelled = false;
+    const accessScope = readScopeRef.current;
+    const isStale = () => cancelled || readScopeRef.current !== accessScope || !accessScope.allowed;
     initialScrollDoneRef.current = false;
     shouldStickToBottomRef.current = true;
     (async () => {
@@ -313,14 +430,14 @@ export function OperatorChatPage() {
         )
         .eq("id", conversationId)
         .maybeSingle();
-      if (cancelled) return;
+      if (isStale()) return;
       if (ce || !c) {
         setForbidden(true);
         setLoading(false);
         return;
       }
       if (!isAdmin) {
-        if (!operator) {
+        if (!operatorId) {
           setForbidden(true);
           setLoading(false);
           return;
@@ -328,9 +445,10 @@ export function OperatorChatPage() {
         const { data: assignment } = await supabase
           .from("character_operator_assignments")
           .select("id")
-          .eq("operator_id", operator.id)
+          .eq("operator_id", operatorId)
           .eq("character_id", c.character_id)
           .maybeSingle();
+        if (isStale()) return;
         if (!assignment) {
           setForbidden(true);
           setLoading(false);
@@ -338,13 +456,21 @@ export function OperatorChatPage() {
         }
       }
       setConv(c as unknown as Conv);
-      await refreshResponsibility();
-      await refreshClientBlockStatus(c.client_id);
 
-      await supabase.rpc("cleanup_expired_conversation_locks");
-
+      // Only the lock read depends on expiry. Keep the UI closed until all checks finish.
+      const loadLock = async () => {
+        await supabase.rpc("expire_conversation_lock", { _conversation_id: conversationId });
+        if (isStale()) return { data: null };
+        return supabase
+          .from("conversation_locks")
+          .select(
+            "conversation_id, locked_by_operator_id, locked_by_user_id, locked_at, last_activity_at, expires_at, released_at, release_reason, operators!conversation_locks_locked_by_operator_id_fkey(full_name)",
+          )
+          .eq("conversation_id", conversationId)
+          .maybeSingle();
+      };
       const [
-        { data: m },
+        { data: m, error: me },
         { data: n },
         { data: info },
         { data: prof },
@@ -352,6 +478,7 @@ export function OperatorChatPage() {
         { count },
         { data: settings },
         { data: lock },
+        block,
       ] = await Promise.all([
         supabase
           .from("messages")
@@ -388,15 +515,13 @@ export function OperatorChatPage() {
           .from("system_settings")
           .select("key, value")
           .in("key", ["concurrency_mode", "lock_timeout_minutes"]),
-        supabase
-          .from("conversation_locks")
-          .select(
-            "conversation_id, locked_by_operator_id, locked_by_user_id, locked_at, last_activity_at, expires_at, released_at, release_reason, operators!conversation_locks_locked_by_operator_id_fkey(full_name)",
-          )
-          .eq("conversation_id", conversationId)
-          .maybeSingle(),
+        loadLock(),
+        isAdmin || !operatorId
+          ? null
+          : supabase.rpc("get_my_operator_client_block_status", { _client_id: c.client_id }),
+        refreshResponsibility(),
       ]);
-      if (cancelled) return;
+      if (isStale()) return;
       const loadedMessages = sortMessagesAsc((m ?? []) as Msg[]);
       const operatorUserIds = [
         ...new Set(loadedMessages.map((message) => message.operators?.user_id).filter(Boolean)),
@@ -408,10 +533,19 @@ export function OperatorChatPage() {
             .in("user_id", operatorUserIds)
             .eq("role", "admin")
         : { data: [] as { user_id: string }[] };
-      if (cancelled) return;
+      if (isStale()) return;
       setAdminOperatorUserIds((adminRoles ?? []).map((role) => role.user_id));
-      setMessages(loadedMessages);
-      setHasOlderMessages(loadedMessages.length === MESSAGE_PAGE_SIZE);
+      if (!me) {
+        setMessages((prev) =>
+          mergeMessagesById(
+            loadedMessages,
+            prev.filter((message) => message.conversation_id === conversationId),
+          ),
+        );
+        olderPageCursorRef.current = getOldestMessageCursor(loadedMessages);
+        replay.seed(loadedMessages);
+        setHasOlderMessages(loadedMessages.length === MESSAGE_PAGE_SIZE);
+      }
       setNotes((n ?? []) as unknown as Note[]);
       setCustomerInfoEntries((info ?? []) as unknown as CustomerInfoEntry[]);
       const settingsMap = new Map((settings ?? []).map((setting) => [setting.key, setting.value]));
@@ -420,6 +554,9 @@ export function OperatorChatPage() {
       setConcurrencyMode(mode === "warning" || mode === "lock" ? mode : "open");
       setLockTimeoutMinutes(typeof timeout === "number" ? timeout : 10);
       setConversationLock((lock ?? null) as unknown as ConversationLock | null);
+      if (!block?.error) {
+        setClientBlocked(Boolean((block?.data as { is_blocked?: boolean } | null)?.is_blocked));
+      }
       setClient({
         display_name: prof?.display_name ?? null,
         email: prof?.email ?? null,
@@ -432,18 +569,57 @@ export function OperatorChatPage() {
       });
       setLoading(false);
 
-      await supabase.rpc("mark_conversation_read", {
-        _conversation_id: conversationId,
-        _as: "operator",
-      });
+      const displayedMarker = latestDisplayedMessageId(loadedMessages);
+      if (!me && displayedMarker)
+        await markConversationRead(conversationId, "operator", displayedMarker);
     })();
     return () => {
       cancelled = true;
     };
-  }, [conversationId, operator, isAdmin, refreshClientBlockStatus, refreshResponsibility]);
+  }, [
+    conversationId,
+    operatorId,
+    isAdmin,
+    readAccess.generation,
+    readAllowed,
+    replay,
+    refreshResponsibility,
+  ]);
 
   // Realtime
   useEffect(() => {
+    if (!readAllowed) return;
+    let disposed = false;
+    let joined = false;
+    const accessScope = readScopeRef.current;
+    const isStale = () => disposed || readScopeRef.current !== accessScope || !accessScope.allowed;
+    const reconcileMessages = replay.connect<Msg>(
+      async (after) => {
+        const { data, error } = await supabase
+          .from("messages")
+          .select(
+            "*, operators(full_name, user_id), message_attachments(id, message_id, kind, position, caption, metadata, created_at), message_stickers(id, message_id, sticker_id, sticker_name_snapshot, created_at)",
+          )
+          .eq("conversation_id", conversationId)
+          .gt("handling_sequence", after)
+          .order("handling_sequence", { ascending: true })
+          .limit(MESSAGE_PAGE_SIZE);
+        if (error) throw error;
+        return (data ?? []) as Msg[];
+      },
+      (rows) => {
+        setMessages((prev) =>
+          mergeMessagesById(
+            prev.filter((message) => message.conversation_id === conversationId),
+            rows,
+          ),
+        );
+        if (rows.some((row) => row.sender_type === "client") && rows.length)
+          void markConversationRead(conversationId, "operator", rows.at(-1)!.id);
+      },
+      isStale,
+      () => toast.error("טעינת הודעות נכשלה"),
+    );
     const ch = supabase
       .channel(`op-chat-${conversationId}`)
       .on(
@@ -455,6 +631,7 @@ export function OperatorChatPage() {
           filter: `conversation_id=eq.${conversationId}`,
         },
         (payload) => {
+          if (isStale() || payload.eventType === "DELETE") return;
           const newMsg = payload.new as Msg;
           shouldStickToBottomRef.current = isNearScrollBottom(scrollRef.current);
           if (payload.eventType === "UPDATE") {
@@ -468,6 +645,7 @@ export function OperatorChatPage() {
               .eq("id", newMsg.operator_id)
               .maybeSingle()
               .then(async ({ data }) => {
+                if (isStale()) return;
                 if (data?.user_id) {
                   const { data: adminRole } = await supabase
                     .from("user_roles")
@@ -476,6 +654,7 @@ export function OperatorChatPage() {
                     .eq("role", "admin")
                     .maybeSingle();
                   if (adminRole) {
+                    if (isStale()) return;
                     setAdminOperatorUserIds((prev) =>
                       prev.includes(adminRole.user_id) ? prev : [...prev, adminRole.user_id],
                     );
@@ -487,20 +666,19 @@ export function OperatorChatPage() {
                 };
                 setMessages((prev) => mergeMessagesById(prev, [hydrated]));
                 void hydrateMessageDecorations(hydrated).then((attachmentHydrated) => {
+                  if (isStale()) return;
                   setMessages((prev) => mergeMessagesById(prev, [attachmentHydrated]));
                 });
               });
           } else {
             setMessages((prev) => mergeMessagesById(prev, [newMsg]));
             void hydrateMessageDecorations(newMsg).then((hydrated) => {
+              if (isStale()) return;
               setMessages((prev) => mergeMessagesById(prev, [hydrated]));
             });
           }
           if (newMsg.sender_type === "client") {
-            supabase.rpc("mark_conversation_read", {
-              _conversation_id: conversationId,
-              _as: "operator",
-            });
+            void markConversationRead(conversationId, "operator", newMsg.id);
           }
         },
       )
@@ -518,6 +696,7 @@ export function OperatorChatPage() {
             .select("id, note, created_at, operator_id, operators(full_name)")
             .eq("conversation_id", conversationId)
             .order("created_at", { ascending: false });
+          if (isStale()) return;
           setNotes((data ?? []) as unknown as Note[]);
         },
       )
@@ -538,6 +717,7 @@ export function OperatorChatPage() {
             )
             .eq("client_id", conv.client_id)
             .order("created_at", { ascending: false });
+          if (isStale()) return;
           setCustomerInfoEntries((data ?? []) as unknown as CustomerInfoEntry[]);
         },
       )
@@ -557,6 +737,7 @@ export function OperatorChatPage() {
             )
             .eq("conversation_id", conversationId)
             .maybeSingle();
+          if (isStale()) return;
           setConversationLock((data ?? null) as unknown as ConversationLock | null);
         },
       )
@@ -565,18 +746,46 @@ export function OperatorChatPage() {
         {
           event: "*",
           schema: "public",
-          table: "conversation_handling_cycles",
-          filter: `conversation_id=eq.${conversationId}`,
+          table: "conversations",
+          filter: `id=eq.${conversationId}`,
         },
         () => {
+          if (isStale()) return;
           void refreshResponsibility();
         },
       )
-      .subscribe();
+      .on("system", {}, (payload: { extension?: string; status?: string }) => {
+        if (
+          joined &&
+          !isStale() &&
+          payload.extension === "postgres_changes" &&
+          payload.status === "ok"
+        ) {
+          void reconcileMessages();
+        }
+      })
+      .subscribe((status) => {
+        if (disposed) return;
+        joined = status === "SUBSCRIBED";
+        // The access hook reconciles its own subscription/reconnect. Doing it here
+        // tears down this channel while checking, creating a subscribe/check loop.
+        if (status === "CHANNEL_ERROR" || status === "CLOSED" || status === "TIMED_OUT") {
+          suspendReadAccess();
+        }
+      });
     return () => {
+      disposed = true;
       supabase.removeChannel(ch);
     };
-  }, [conversationId, conv?.client_id, refreshResponsibility]);
+  }, [
+    conversationId,
+    conv?.client_id,
+    readAccess.generation,
+    readAllowed,
+    refreshResponsibility,
+    replay,
+    suspendReadAccess,
+  ]);
 
   useEffect(() => {
     if (!scrollRef.current || loadingOlderRef.current) return;
@@ -591,13 +800,13 @@ export function OperatorChatPage() {
   }, [messages.length]);
 
   useEffect(() => {
-    if (concurrencyMode === "open") return;
+    if (!readAllowed || concurrencyMode === "open") return;
     const timer = window.setInterval(() => {
       setLockClock((tick) => tick + 1);
-      void supabase.rpc("cleanup_expired_conversation_locks");
+      void supabase.rpc("expire_conversation_lock", { _conversation_id: conversationId });
     }, 30000);
     return () => window.clearInterval(timer);
-  }, [concurrencyMode]);
+  }, [concurrencyMode, conversationId, readAllowed]);
 
   const acquireLock = async () => {
     if (concurrencyMode === "open" || !operator || lockBusy) return false;
@@ -687,46 +896,101 @@ export function OperatorChatPage() {
     }
   };
 
+  const openClientAction = (action: "block" | "report", opener: HTMLButtonElement) => {
+    reportDialogScope.current = action === "report" ? reportScope : null;
+    clientActionOpener.current = opener;
+    setClientAction(action);
+  };
+
   const closeClientAction = () => {
-    if (clientActionBusy) return;
+    if (clientActionBusy || reportInFlight.current) return;
+    reportDialogScope.current = null;
     setClientAction(null);
     setClientActionReason("");
     setClientActionNotes("");
   };
 
   const submitClientAction = async () => {
-    if (!conv || !clientAction) return;
+    if (!conv || !clientAction || clientActionBusy || reportInFlight.current) return;
     const reason = clientActionReason.trim();
     if (reason.length < 3) {
       toast.error("נא להזין סיבה של לפחות 3 תווים");
       return;
     }
 
-    setClientActionBusy(true);
-    const { error } = await supabase.rpc(
-      clientAction === "block" ? "block_client_for_operator" : "report_client_as_operator",
-      {
-        _client_id: conv.client_id,
-        _conversation_id: conversationId,
-        _reason: reason,
-        _notes: clientActionNotes.trim() || undefined,
-        _source: "chat",
-      },
-    );
-    setClientActionBusy(false);
-
-    if (error) {
-      toast.error(clientAction === "block" ? "חסימת הלקוח נכשלה" : "דיווח הלקוח נכשל");
+    const notes = clientActionNotes.trim() || null;
+    if (clientAction === "report") {
+      if (
+        !user ||
+        !operator ||
+        !readAllowed ||
+        conv.id !== conversationId ||
+        reportDialogScope.current !== reportScope
+      )
+        return;
+      const payload = JSON.stringify([conv.client_id, reason, notes]);
+      const request =
+        pendingReport.current?.scope === reportScope && pendingReport.current.payload === payload
+          ? pendingReport.current
+          : { scope: reportScope, payload, id: createChatUuid() };
+      pendingReport.current = request;
+      reportInFlight.current = request;
+      const stillCurrent = () =>
+        reportInFlight.current === request &&
+        reportDialogScope.current === reportScope &&
+        reportScopeRef.current === reportScope;
+      setClientActionBusy(true);
+      const unconfirmed = "לא התקבל אישור לדיווח. אפשר לנסות שוב בלי לערוך את הדיווח.";
+      try {
+        const { data, error, status } = await supabase.rpc("submit_operator_chat_report", {
+          _client_id: conv.client_id,
+          _conversation_id: conversationId,
+          _reason: reason,
+          _notes: notes,
+          _request_id: request.id,
+        });
+        if (!stillCurrent()) return;
+        if (error || data !== request.id) {
+          toast.error(
+            !error || status === 0 || status === 408 || status >= 500
+              ? unconfirmed
+              : "דיווח הלקוח נכשל",
+          );
+          return;
+        }
+        pendingReport.current = null;
+        toast.success("הדיווח נשלח לאדמין");
+      } catch {
+        if (stillCurrent()) toast.error(unconfirmed);
+        return;
+      } finally {
+        if (reportInFlight.current === request) {
+          reportInFlight.current = null;
+          setClientActionBusy(false);
+        }
+      }
+      closeClientAction();
       return;
     }
 
-    if (clientAction === "block") {
-      setClientBlocked(true);
-      await newQueue.refetch();
-      toast.success("הלקוח נחסם עבורך בלבד");
-    } else {
-      toast.success("הדיווח נשלח לאדמין");
+    setClientActionBusy(true);
+    const { error } = await supabase.rpc("block_client_for_operator", {
+      _client_id: conv.client_id,
+      _conversation_id: conversationId,
+      _reason: reason,
+      _notes: notes ?? undefined,
+      _source: "chat",
+    });
+    setClientActionBusy(false);
+
+    if (error) {
+      toast.error("חסימת הלקוח נכשלה");
+      return;
     }
+
+    setClientBlocked(true);
+    await newQueue.refetch();
+    toast.success("הלקוח נחסם עבורך בלבד");
     closeClientAction();
   };
 
@@ -754,9 +1018,11 @@ export function OperatorChatPage() {
   };
 
   const send = async () => {
-    const content = input.trim();
-    if (!content || !user || sending) return;
-    if (hasOtherResponsibility()) return;
+    const draft = input;
+    const content = draft.trim();
+    const access = readScopeRef.current;
+    if (!content || !user || !access.allowed || activeTextRequestRef.current !== null) return;
+    if (textSendUnavailable || hasOtherResponsibility()) return;
     if (conv?.status === "closed") {
       toast.error("השיחה סגורה. פתח אותה מחדש כדי לשלוח הודעה.");
       return;
@@ -765,43 +1031,47 @@ export function OperatorChatPage() {
       toast.error("הודעה ארוכה מדי");
       return;
     }
-    const ticket = sendScope.beginRequest(responsibilityCycleId);
-    activeTextRequestRef.current = ticket.requestId;
-    if (concurrencyMode === "lock") {
-      const active = isActiveLock(conversationLock);
-      if (active && operator && conversationLock?.locked_by_operator_id !== operator.id) {
-        toast.error("השיחה נעולה כרגע לעובד אחר");
-        return;
-      }
-      if (!active) {
-        const acquired = await acquireLock();
-        if (!acquired) {
-          if (!sendScope.isCurrent(ticket)) return;
-          if (activeTextRequestRef.current === ticket.requestId) {
-            activeTextRequestRef.current = null;
-          }
-          toast.error("לא ניתן לשלוח כי השיחה נעולה לעובד אחר");
+    const pending =
+      pendingText.current?.content === content
+        ? pendingText.current
+        : { content, key: createChatUuid() };
+    pendingText.current = pending;
+    const unconfirmed = "לא התקבל אישור לשליחה. אפשר לנסות שוב בלי לערוך את הטיוטה.";
+    const request = sendScope.beginRequest();
+    const submission: { dispatchedContent: string | null } = { dispatchedContent: null };
+    activeTextRequestRef.current = submission;
+    setSending(true);
+    const current = () =>
+      activeTextRequestRef.current === submission &&
+      readScopeRef.current === access &&
+      sendScope.isCurrent(request);
+    try {
+      let expectedCycleId = responsibilityCycleId;
+      if (!isAdmin) {
+        // An assignment may already have committed before its Realtime event arrives.
+        const ownership = await refreshResponsibility();
+        if (!current()) return;
+        if (
+          !ownership ||
+          (ownership.state !== "available" && (ownership.state !== "mine" || !ownership.cycleId))
+        ) {
+          toast.error("לא ניתן לאמת שהשיחה זמינה לשליחה. הטיוטה נשמרה.");
           return;
         }
-        if (hasOtherResponsibility()) return;
+        expectedCycleId = ownership.cycleId;
       }
-    } else if (concurrencyMode === "warning") {
-      void acquireLock();
-    }
-    if (!sendScope.isCurrent(ticket) || hasOtherResponsibility()) return;
-    stopTyping();
-    setSending(true);
-    const { data, error } = await supabase.rpc("send_operator_message", {
-      _conversation_id: ticket.conversationId,
-      _content: content,
-      _expected_cycle_id: ticket.expectedCycleId,
-    });
-    if (error) {
-      sendScope.completeRequest(ticket, () => {
-        if (activeTextRequestRef.current === ticket.requestId) {
-          activeTextRequestRef.current = null;
-          setSending(false);
-        }
+      if (!current()) return;
+      const ticket = { ...request, expectedCycleId };
+      stopTyping();
+      submission.dispatchedContent = content;
+      const { data, error, status } = await supabase.rpc("send_operator_message", {
+        _conversation_id: ticket.conversationId,
+        _content: content,
+        _expected_cycle_id: ticket.expectedCycleId,
+        _idempotency_key: pending.key,
+      });
+      if (!current()) return;
+      if (error) {
         if (error.message.includes("operator_record_required")) {
           toast.error("כדי לענות מהפאנל צריך רשומת עובד פעילה לאדמין/משתמש הזה.");
           return;
@@ -810,18 +1080,16 @@ export function OperatorChatPage() {
           toast.error("השיחה נעולה לעובד אחר");
           return;
         }
-        toast.error("שליחה נכשלה");
-      });
-      return;
-    }
-    const result = data as { message?: Msg; cycle_id?: unknown } | null;
-    const accepted =
-      result !== null &&
+        toast.error(status === 0 || status === 408 || status >= 500 ? unconfirmed : "שליחה נכשלה");
+        return;
+      }
+      const result = data as { message?: Msg; cycle_id?: unknown } | null;
+      if (!result) {
+        toast.error(unconfirmed);
+        return;
+      }
       applySuccessfulSendCycle(ticket, result, () => {
-        if (activeTextRequestRef.current === ticket.requestId) {
-          activeTextRequestRef.current = null;
-          setSending(false);
-        }
+        if (pendingText.current === pending) pendingText.current = null;
         if (result.message) {
           const message = {
             ...result.message,
@@ -830,14 +1098,32 @@ export function OperatorChatPage() {
           shouldStickToBottomRef.current = true;
           setMessages((prev) => mergeMessagesById(prev, [message]));
         }
-        setInput("");
+        setInput((latest) => (latest === draft ? "" : latest));
       });
-    if (!accepted && sendScope.isCurrent(ticket)) {
-      if (activeTextRequestRef.current === ticket.requestId) {
+    } catch {
+      if (current()) toast.error(unconfirmed);
+    } finally {
+      if (activeTextRequestRef.current === submission) {
         activeTextRequestRef.current = null;
         setSending(false);
       }
     }
+  };
+
+  const pickerSendGeneration = sendScope.generation + readAccess.generation * 1_000_000;
+  const currentPickerWriteTicket = (ticket?: OperatorSendTicket) => {
+    const latest = readScopeRef.current;
+    if (
+      !ticket ||
+      !latest.allowed ||
+      latest.conversationId !== ticket.conversationId ||
+      latest.userId !== user?.id ||
+      latest.generation !== readAccess.generation ||
+      ticket.generation !== pickerSendGeneration
+    ) {
+      return null;
+    }
+    return { ...ticket, generation: sendScope.generation };
   };
 
   const handleStickerSent = (
@@ -845,8 +1131,9 @@ export function OperatorChatPage() {
     _sentConversationId: string,
     ticket?: OperatorSendTicket,
   ) => {
-    if (!ticket) return false;
-    return applySuccessfulSendCycle(ticket, result, () => {
+    const writeTicket = currentPickerWriteTicket(ticket);
+    if (!writeTicket) return false;
+    return applySuccessfulSendCycle(writeTicket, result, () => {
       if (!result.message) return;
       shouldStickToBottomRef.current = true;
       const message: Msg = {
@@ -861,12 +1148,12 @@ export function OperatorChatPage() {
 
   const saveNote = async () => {
     const text = noteInput.trim();
-    if (!text || !operator || savingNote) return;
+    if (!readAllowed || (!isAdmin && responsibility !== "mine") || !text || !operator || savingNote)
+      return;
     setSavingNote(true);
-    const { error } = await supabase.from("internal_notes").insert({
-      conversation_id: conversationId,
-      operator_id: operator.id,
-      note: text.slice(0, 2000),
+    const { error } = await supabase.rpc("add_operator_internal_note", {
+      _conversation_id: conversationId,
+      _note: text.slice(0, 2000),
     });
     setSavingNote(false);
     if (error) {
@@ -879,14 +1166,20 @@ export function OperatorChatPage() {
 
   const saveCustomerInfo = async () => {
     const text = customerInfoInput.trim();
-    if (!text || !operator || !user || !conv || savingCustomerInfo) return;
+    if (
+      !readAllowed ||
+      (!isAdmin && responsibility !== "mine") ||
+      !text ||
+      !operator ||
+      !user ||
+      !conv ||
+      savingCustomerInfo
+    )
+      return;
     setSavingCustomerInfo(true);
-    const { error } = await supabase.from("customer_info_entries").insert({
-      client_id: conv.client_id,
-      conversation_id: conversationId,
-      operator_id: operator.id,
-      created_by_user_id: user.id,
-      content: text.slice(0, 2000),
+    const { error } = await supabase.rpc("add_operator_customer_info", {
+      _conversation_id: conversationId,
+      _content: text.slice(0, 2000),
     });
     setSavingCustomerInfo(false);
     if (error) {
@@ -898,11 +1191,11 @@ export function OperatorChatPage() {
   };
 
   const updateStatus = async (status: "open" | "waiting" | "answered" | "closed") => {
-    if (!conv) return;
-    const { error } = await supabase
-      .from("conversations")
-      .update({ status })
-      .eq("id", conversationId);
+    if (!readAllowed || (!isAdmin && responsibility !== "mine") || !conv) return;
+    const { error } = await supabase.rpc("update_operator_conversation_status", {
+      _conversation_id: conversationId,
+      _status: status,
+    });
     if (error) {
       toast.error("עדכון סטטוס נכשל");
       return;
@@ -926,10 +1219,36 @@ export function OperatorChatPage() {
     });
   };
 
-  if (loading) {
+  if (readAccess.state === "checking" || (readAccess.state === "allowed" && loading)) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-background">
         <div className="h-8 w-8 rounded-full border-2 border-primary border-t-transparent animate-spin" />
+      </div>
+    );
+  }
+
+  if (readAccess.state === "error") {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-background px-4" dir="rtl">
+        <div className="text-center max-w-md">
+          <h2 className="text-xl font-bold mb-2">בדיקת ההרשאה נכשלה</h2>
+          <p className="text-muted-foreground mb-4">
+            התוכן הוסתר עד שניתן יהיה לאמת מחדש את הגישה.
+          </p>
+          <Button onClick={() => void readAccess.revalidate()}>נסה שוב</Button>
+        </div>
+      </div>
+    );
+  }
+
+  if (readAccess.state === "denied") {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-background px-4" dir="rtl">
+        <div className="text-center max-w-md">
+          <h2 className="text-xl font-bold mb-2">הגישה לשיחה בוטלה</h2>
+          <p className="text-muted-foreground mb-4">אין לך עוד הרשאה לצפות בתוכן השיחה.</p>
+          <Button onClick={() => navigate({ to: "/operator/conversations" })}>חזרה לרשימה</Button>
+        </div>
       </div>
     );
   }
@@ -954,7 +1273,13 @@ export function OperatorChatPage() {
   const lockHeldByOther =
     !!activeLock && (!operator || activeLock.locked_by_operator_id !== operator.id);
   const sendBlockedByLock = concurrencyMode === "lock" && lockHeldByOther;
-  const composerReadOnly = responsibility === "other";
+  const composerReadOnly = !readAllowed || responsibility === "other";
+  const textSendUnavailable =
+    composerReadOnly ||
+    (!isAdmin &&
+      (checkingResponsibility ||
+        (responsibility !== "available" && (responsibility !== "mine" || !responsibilityCycleId))));
+  const canMutateContent = readAllowed && (isAdmin || responsibility === "mine");
   const sendBlocked = sendBlockedByLock || composerReadOnly;
   const canReleaseConversation = responsibility === "mine";
   const clientTyping = typingUsers.some((presence) => presence.role === "client");
@@ -966,12 +1291,13 @@ export function OperatorChatPage() {
   );
 
   return (
-    <div className="flex flex-col h-[100dvh] bg-background" dir="rtl">
+    <div className="flex h-full min-h-0 flex-col bg-background" dir="rtl">
       {/* Header */}
       <header className="h-16 px-4 flex items-center gap-3 border-b border-border bg-card shrink-0">
         <Button
           variant="ghost"
           size="icon"
+          aria-label="חזרה לרשימת השיחות"
           onClick={() => navigate({ to: "/operator/conversations" })}
         >
           <ArrowRight className="h-5 w-5" />
@@ -1001,7 +1327,11 @@ export function OperatorChatPage() {
               <Button
                 variant={clientBlocked ? "secondary" : "outline"}
                 size="sm"
-                onClick={() => (clientBlocked ? void unblockClient() : setClientAction("block"))}
+                onClick={(event) =>
+                  clientBlocked
+                    ? void unblockClient()
+                    : openClientAction("block", event.currentTarget)
+                }
                 disabled={clientActionBusy}
                 className="shrink-0"
               >
@@ -1011,7 +1341,7 @@ export function OperatorChatPage() {
                 <Button
                   variant="outline"
                   size="sm"
-                  onClick={() => setClientAction("report")}
+                  onClick={(event) => openClientAction("report", event.currentTarget)}
                   className="shrink-0"
                 >
                   דווח
@@ -1070,7 +1400,7 @@ export function OperatorChatPage() {
         <div className="md:hidden flex gap-1">
           <Sheet>
             <SheetTrigger asChild>
-              <Button variant="ghost" size="icon">
+              <Button variant="ghost" size="icon" aria-label="פתיחת פרטי הלקוח והערות">
                 <User className="h-5 w-5" />
               </Button>
             </SheetTrigger>
@@ -1084,15 +1414,20 @@ export function OperatorChatPage() {
                     <Button
                       variant={clientBlocked ? "secondary" : "outline"}
                       className="flex-1"
-                      onClick={() =>
-                        clientBlocked ? void unblockClient() : setClientAction("block")
+                      onClick={(event) =>
+                        clientBlocked
+                          ? void unblockClient()
+                          : openClientAction("block", event.currentTarget)
                       }
                       disabled={clientActionBusy}
                     >
                       {clientBlocked ? "שחרר חסימה" : "חסום לקוח"}
                     </Button>
                     {!clientBlocked && (
-                      <Button variant="outline" onClick={() => setClientAction("report")}>
+                      <Button
+                        variant="outline"
+                        onClick={(event) => openClientAction("report", event.currentTarget)}
+                      >
                         דווח
                       </Button>
                     )}
@@ -1228,10 +1563,18 @@ export function OperatorChatPage() {
                         access={attachmentAccess.accessByAttachmentId[attachment.id] ?? null}
                         accessStatus={attachmentAccess.getAccessStatus(attachment.id)}
                         refreshAccess={() => attachmentAccess.refreshAttachment(attachment.id)}
+                        enabled={readAllowed}
+                        accessGeneration={readAccess.generation}
                       />
                     ))}
                     {stickerHydrationPending && <StickerHydrationPlaceholder />}
-                    {m.message_stickers && <MessageSticker sticker={m.message_stickers} />}
+                    {m.message_stickers && (
+                      <MessageSticker
+                        sticker={m.message_stickers}
+                        enabled={readAllowed}
+                        accessGeneration={readAccess.generation}
+                      />
+                    )}
                     <p
                       className={`text-[10px] mt-1 ${isOps ? "text-primary-foreground/70" : "text-muted-foreground"}`}
                     >
@@ -1279,9 +1622,13 @@ export function OperatorChatPage() {
               <>
                 <div className="flex gap-2 items-end">
                   <Textarea
+                    aria-label="הודעה ללקוח"
                     value={input}
                     onFocus={handleComposerActivity}
                     onChange={(e) => {
+                      if (e.target.value.trim() !== pendingText.current?.content) {
+                        pendingText.current = null;
+                      }
                       setInput(e.target.value);
                       if (e.target.value.trim()) {
                         handleComposerActivity();
@@ -1298,16 +1645,14 @@ export function OperatorChatPage() {
                       }
                     }}
                     placeholder={
-                      sendBlocked
-                        ? composerReadOnly
-                          ? "השיחה בטיפול עובד אחר"
-                          : "השיחה נעולה כרגע לעובד אחר"
+                      composerReadOnly
+                        ? "השיחה בטיפול עובד אחר"
                         : `כתוב כ${character?.name ?? "דמות"}...`
                     }
                     rows={1}
                     maxLength={2000}
                     className="min-w-0 flex-1 resize-none min-h-[40px] max-h-32"
-                    disabled={sendBlocked}
+                    disabled={composerReadOnly}
                   />
                   <Tooltip>
                     <TooltipTrigger asChild>
@@ -1321,6 +1666,7 @@ export function OperatorChatPage() {
                             if (responsibilityRef.current !== "other") setMediaPickerOpen(true);
                           }}
                           disabled={sendBlocked}
+                          ref={mediaPickerOpener}
                           aria-label="בחירת מדיה לשליחה"
                         >
                           <ImagePlus className="h-4 w-4" />
@@ -1359,7 +1705,7 @@ export function OperatorChatPage() {
                         <Button
                           className="h-10 w-10"
                           onClick={send}
-                          disabled={sending || !input.trim() || sendBlocked}
+                          disabled={sending || !input.trim() || textSendUnavailable}
                           size="icon"
                           aria-label="שליחת הודעה"
                           aria-busy={sending}
@@ -1369,7 +1715,7 @@ export function OperatorChatPage() {
                       </span>
                     </TooltipTrigger>
                     <TooltipContent>
-                      {sendBlocked ? "השיחה אינה זמינה לשליחה" : "שליחת הודעה"}
+                      {textSendUnavailable ? "השיחה אינה זמינה לשליחה" : "שליחת הודעה"}
                     </TooltipContent>
                   </Tooltip>
                 </div>
@@ -1406,15 +1752,21 @@ export function OperatorChatPage() {
                   <Button
                     variant={clientBlocked ? "secondary" : "outline"}
                     size="sm"
-                    onClick={() =>
-                      clientBlocked ? void unblockClient() : setClientAction("block")
+                    onClick={(event) =>
+                      clientBlocked
+                        ? void unblockClient()
+                        : openClientAction("block", event.currentTarget)
                     }
                     disabled={clientActionBusy}
                   >
                     {clientBlocked ? "שחרר חסימה" : "חסום לקוח"}
                   </Button>
                   {!clientBlocked && (
-                    <Button variant="outline" size="sm" onClick={() => setClientAction("report")}>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={(event) => openClientAction("report", event.currentTarget)}
+                    >
                       דווח
                     </Button>
                   )}
@@ -1428,7 +1780,7 @@ export function OperatorChatPage() {
               setNoteInput={setNoteInput}
               saveNote={saveNote}
               savingNote={savingNote}
-              canEdit={!!operator}
+              canEdit={!!operator && canMutateContent}
             />
             <CustomerInfoPanel
               entries={customerInfoEntries}
@@ -1436,21 +1788,25 @@ export function OperatorChatPage() {
               setInput={setCustomerInfoInput}
               save={saveCustomerInfo}
               saving={savingCustomerInfo}
-              canEdit={!!operator}
+              canEdit={!!operator && canMutateContent}
             />
-            <StatusActions status={conv?.status ?? "open"} updateStatus={updateStatus} />
+            {canMutateContent && (
+              <StatusActions status={conv?.status ?? "open"} updateStatus={updateStatus} />
+            )}
           </div>
         </aside>
       </div>
       <OperatorMediaPicker
         conversationId={conversationId}
         expectedCycleId={responsibilityCycleId}
-        operatorSendGeneration={sendScope.generation}
+        operatorSendGeneration={pickerSendGeneration}
         readOnly={composerReadOnly}
         open={mediaPickerOpen}
         onOpenChange={setMediaPickerOpen}
+        returnFocusRef={mediaPickerOpener}
         onSent={(result, _sentConversationId, ticket) => {
-          return ticket ? applySuccessfulSendCycle(ticket, result) : false;
+          const writeTicket = currentPickerWriteTicket(ticket);
+          return writeTicket ? applySuccessfulSendCycle(writeTicket, result) : false;
         }}
       />
       <StickerPicker
@@ -1459,17 +1815,28 @@ export function OperatorChatPage() {
         onOpenChange={setStickerPickerOpen}
         role="operator"
         expectedCycleId={responsibilityCycleId}
-        operatorSendGeneration={sendScope.generation}
+        operatorSendGeneration={pickerSendGeneration}
         readOnly={composerReadOnly}
         onSent={handleStickerSent}
       />
       <Dialog open={clientAction !== null} onOpenChange={(open) => !open && closeClientAction()}>
-        <DialogContent dir="rtl" className="sm:max-w-md">
+        <DialogContent
+          dir="rtl"
+          className="sm:max-w-md"
+          onCloseAutoFocus={(event) => {
+            const opener = clientActionOpener.current;
+            clientActionOpener.current = null;
+            if (!opener?.isConnected || opener.disabled) return;
+            event.preventDefault();
+            opener.focus();
+          }}
+        >
           <DialogHeader>
             <DialogTitle>{clientAction === "block" ? "חסימת לקוח" : "דיווח על לקוח"}</DialogTitle>
           </DialogHeader>
           <div className="space-y-3">
             <Textarea
+              aria-label="סיבה קצרה"
               value={clientActionReason}
               onChange={(event) => setClientActionReason(event.target.value)}
               placeholder="סיבה קצרה"
@@ -1477,6 +1844,7 @@ export function OperatorChatPage() {
               disabled={clientActionBusy}
             />
             <Textarea
+              aria-label="הערות פנימיות (אופציונלי)"
               value={clientActionNotes}
               onChange={(event) => setClientActionNotes(event.target.value)}
               placeholder="הערות פנימיות (אופציונלי)"
@@ -1533,9 +1901,9 @@ function LockModeBanner({
     return (
       <div className="border-b border-warning/30 bg-warning/10 px-4 py-2 text-sm" dir="rtl">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <span>{holderName} פעיל בשיחה הזו. אפשר לשלוח הודעה, אבל כדאי לתאם לפני מענה.</span>
+          <span>קיימת נעילה לתיאום של {holderName}. הרשאת שליחת הטקסט נקבעת בשרת.</span>
           {expiresAt && (
-            <span className="text-xs text-muted-foreground">פעילות עד {expiresAt}</span>
+            <span className="text-xs text-muted-foreground">תוקף הנעילה עד {expiresAt}</span>
           )}
         </div>
       </div>
@@ -1546,9 +1914,9 @@ function LockModeBanner({
     return (
       <div className="border-b border-border bg-muted/50 px-4 py-2 text-sm" dir="rtl">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <span>מצב נעילה פעיל. כדי לענות צריך לקחת את השיחה.</span>
+          <span>נעילה לתיאום אינה קובעת אחריות טיפול או זכאות לשליחת טקסט.</span>
           <Button size="sm" variant="outline" onClick={() => void onAcquire()} disabled={busy}>
-            קח שיחה
+            סמן לתיאום
           </Button>
         </div>
       </div>
@@ -1563,7 +1931,7 @@ function LockModeBanner({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <span className="font-medium">
-            {isMine ? "השיחה נעולה אליך" : `השיחה נעולה אצל ${holderName}`}
+            {isMine ? "נעילה לתיאום רשומה על שמך" : `נעילה לתיאום רשומה על שם ${holderName}`}
           </span>
           <span className="text-muted-foreground">
             {" "}
@@ -1573,7 +1941,7 @@ function LockModeBanner({
         </div>
         {(isMine || isAdmin) && (
           <Button size="sm" variant="outline" onClick={() => void onRelease()} disabled={busy}>
-            {isAdmin && !isMine ? "שחרור מנהל" : "שחרר שיחה"}
+            {isAdmin && !isMine ? "בטל סימון כמנהל" : "בטל סימון לתיאום"}
           </Button>
         )}
       </div>
