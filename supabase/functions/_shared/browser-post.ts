@@ -2,6 +2,7 @@ export function browserPostHeaders(
   request: Request,
   configuredOrigins: string | undefined,
   vary = "Origin",
+  allowedMethods = "POST, OPTIONS",
 ): Headers | Response {
   const origin = request.headers.get("Origin");
   const allowed =
@@ -12,7 +13,7 @@ export function browserPostHeaders(
   const headers = new Headers({ "Cache-Control": "private, no-store", Vary: vary });
   if (allowed) {
     headers.set("Access-Control-Allow-Origin", origin);
-    headers.set("Access-Control-Allow-Methods", "POST, OPTIONS");
+    headers.set("Access-Control-Allow-Methods", allowedMethods);
     headers.set(
       "Access-Control-Allow-Headers",
       "authorization, x-client-info, apikey, content-type",

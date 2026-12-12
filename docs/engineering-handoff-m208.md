@@ -14,6 +14,12 @@ The Product Owner is closing the development phase and will consider merging the
 
 ## December product updates
 
+### Targeted hosted Edge sync (2026-12-12)
+
+- Configured the two owner-approved local development origins in the hosted Edge allowlist. The status endpoint now answers allowlisted GET/POST preflight without contacting Auth; actual status reads retain gateway JWT verification, server-side user validation and the Admin role check.
+- Verified the hosted deployments against their source bundles. Seven media endpoints were deployed from `26869d4`: `media-view-url` v10, `admin-media-upload-intent` v3, `process-character-media` v4, `delete-character-media` v3, `admin-sticker-upload-intent` v5, `process-sticker-media` v6 and `delete-sticker-media` v3. `product-configuration-status` v1 includes the scoped CORS fix. All eight have `verify_jwt=true`. The two allowed preflights returned 204 with their exact origins, an unlisted origin returned 403 without an allow-origin header, and an unauthenticated request returned 401 for each endpoint.
+- Preserved the seven previous media bundles and their JWT/import-map settings privately; no rollback was needed. Five out-of-scope functions, including the three legacy Gift endpoints, retained identical code and artifact hashes. Account-deletion endpoints and the cleanup, deletion and restore workers were not deployed or activated. No migrations, writes to product data, authenticated uploads or deletions were performed. This is endpoint deployment and browser-boundary evidence, not a cloud product or launch acceptance.
+
 - Client text, emoji-only text and image messages cost one credit each when charging is enabled. Operator points for qualifying incoming messages are separate from reply and gift points. Retries must not double-charge or double-award.
 - An authenticated Admin can explicitly take a conversation without pre-existing Operator capacity or character assignment. The previous handler cannot use the old cycle to send. Operator password management supports both an emailed reset link and a direct Admin-set password.
 - The supplied public landing, login and registration UI is connected to the existing admission and Supabase Auth flows. Isolated tests exercised signup, receipt of the confirmation email, first login, profile completion and subsequent login. Missing email verification configuration is not reported as a successful signup.
