@@ -37,7 +37,7 @@ function QueueBadges({ item }: { item: OperatorNewQueueItem }) {
   const className =
     item.sla_state === "critical"
       ? "bg-destructive/10 text-destructive"
-      : "bg-warning/15 text-warning";
+      : "bg-warning/15 text-warning-ink";
 
   return (
     <div className="flex flex-wrap items-center gap-1.5">
@@ -81,7 +81,11 @@ export function OperatorNewQueueList({
 
   if (isLoading) {
     return (
-      <div className={compact ? "space-y-2 p-3" : "space-y-2"}>
+      <div
+        role="status"
+        aria-label="טוען פניות"
+        className={compact ? "space-y-2 p-3" : "space-y-2"}
+      >
         {Array.from({ length: compact ? 3 : 4 }).map((_, index) => (
           <Skeleton key={index} className={compact ? "h-24" : "h-32"} />
         ))}
@@ -104,9 +108,11 @@ export function OperatorNewQueueList({
 
   if (items.length === 0) {
     return (
-      <Card className={compact ? "m-3 p-5 text-center" : "p-10 text-center"}>
-        <Inbox className="mx-auto mb-2 h-8 w-8 text-muted-foreground" />
-        <p className="text-sm font-medium">{emptyTitle}</p>
+      <Card className={`panel-empty bg-card shadow-none ${compact ? "m-3" : "min-h-44"}`}>
+        <span className="panel-icon">
+          <Inbox className="size-5" aria-hidden="true" />
+        </span>
+        <p className="font-semibold text-foreground">{emptyTitle}</p>
         {emptyDescription && (
           <p className="mt-1 text-xs text-muted-foreground">{emptyDescription}</p>
         )}

@@ -163,9 +163,11 @@ function FavoritesPage() {
         )}
 
         {favorites.isEmpty && !favorites.mutationRefreshFailed && (
-          <div className="py-16 text-center">
-            <Heart className="mx-auto mb-3 h-12 w-12 text-muted-foreground" />
-            <p className="mb-4 text-muted-foreground">אין דמויות במועדפים עדיין</p>
+          <div className="panel-empty min-h-64 bg-card">
+            <span className="panel-icon size-12">
+              <Heart className="size-6" aria-hidden="true" />
+            </span>
+            <p className="text-base font-semibold text-foreground">אין דמויות במועדפים עדיין</p>
             <Button asChild variant="outline">
               <Link to="/app/characters">גלה דמויות</Link>
             </Button>

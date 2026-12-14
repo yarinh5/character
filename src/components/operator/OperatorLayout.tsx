@@ -9,6 +9,7 @@ import {
   Settings,
   LogOut,
   Radio,
+  UserRound,
   MoreHorizontal,
 } from "lucide-react";
 import { useAuth } from "@/lib/auth";
@@ -19,6 +20,8 @@ import { NotificationBell } from "@/components/common/NotificationBell";
 import { ImpersonationBanner } from "@/components/common/ImpersonationBanner";
 import { useOperatorNewSlaSummary } from "@/hooks/useOperatorNewQueue";
 import { SkipLink } from "@/components/common/SkipLink";
+import { PanelBrand } from "@/components/common/PanelBrand";
+import { PanelLoading } from "@/components/common/PanelLoading";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -68,14 +71,6 @@ const NAV: NavItem[] = [
   { to: "/operator/analytics", label: "ביצועים", icon: BarChart3 },
   { to: "/operator/settings", label: "הגדרות", icon: Settings },
 ];
-
-function Spinner() {
-  return (
-    <div className="min-h-screen flex items-center justify-center bg-background">
-      <div className="h-8 w-8 rounded-full border-2 border-primary border-t-transparent animate-spin" />
-    </div>
-  );
-}
 
 function Forbidden({ title, message }: { title: string; message: string }) {
   const navigate = useNavigate();
@@ -187,7 +182,7 @@ export function RequireOperator({ children }: { children: ReactNode }) {
     return () => window.clearInterval(interval);
   }, [operator?.id, role]);
 
-  if (loading || opLoading) return <Spinner />;
+  if (loading || opLoading) return <PanelLoading label="טוען את עמדת העבודה" />;
   if (!session) return null;
   if (role !== "operator" && role !== "admin") {
     return <Forbidden title="אין הרשאה" message="גישה לפאנל העובד מותרת לעובדים בלבד." />;
@@ -262,52 +257,53 @@ function OperatorShell({
 
   return (
     <div
-      className={cn("bg-background flex flex-col", isChatWorkspace ? "h-dvh" : "min-h-screen")}
+      className={cn("panel-shell flex flex-col", isChatWorkspace ? "h-dvh" : "min-h-screen")}
       dir="rtl"
     >
       <SkipLink />
       <ImpersonationBanner />
       <div className="flex flex-1 min-h-0">
-        <aside className="hidden md:flex w-64 shrink-0 flex-col border-l border-border bg-card">
-          <div className="h-16 px-6 flex items-center border-b border-border">
-            <Link to="/operator" className="font-bold text-lg">
-              פאנל עובד
+        <aside className="panel-sidebar">
+          <div className="panel-brand">
+            <Link to="/operator" aria-label="פאנל עובד">
+              <PanelBrand />
             </Link>
           </div>
-          <div className="px-4 py-4 border-b border-border">
-            <div className="text-sm font-medium truncate">
-              {operator?.full_name ?? (isAdmin ? "מנהל מערכת" : "-")}
-            </div>
-            {operator && (
-              <div className="mt-1 space-y-1">
-                <div className="flex items-center gap-2">
-                  <span className={cn("h-2 w-2 rounded-full", statusColor)} />
-                  <span className="text-xs text-muted-foreground">
-                    {operator.availability_status === "available"
-                      ? "זמין"
-                      : operator.availability_status === "busy"
-                        ? "עסוק"
-                        : "לא מחובר"}
-                  </span>
-                </div>
-                <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                  <Coins className="h-3.5 w-3.5" />
-                  <span>{(walletBalance ?? 0).toLocaleString("he-IL")} נקודות</span>
-                </div>
+          <div className="panel-account">
+            <span className="panel-icon" aria-hidden="true">
+              <UserRound className="size-4" />
+            </span>
+            <div className="min-w-0">
+              <div className="text-sm font-medium truncate">
+                {operator?.full_name ?? (isAdmin ? "מנהל מערכת" : "-")}
               </div>
-            )}
+              {operator && (
+                <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1">
+                  <div className="flex items-center gap-2">
+                    <span className={cn("h-2 w-2 rounded-full", statusColor)} />
+                    <span className="text-xs text-muted-foreground">
+                      {operator.availability_status === "available"
+                        ? "זמין"
+                        : operator.availability_status === "busy"
+                          ? "עסוק"
+                          : "לא מחובר"}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                    <Coins className="h-3.5 w-3.5" />
+                    <span>{(walletBalance ?? 0).toLocaleString("he-IL")} נקודות</span>
+                  </div>
+                </div>
+              )}
+            </div>
           </div>
-          <nav className="flex-1 p-4 space-y-1">
+          <nav className="panel-rail-nav" aria-label="ניווט עובד">
             {NAV.map(({ to, label, icon: Icon, exact }) => (
               <Link
                 key={to}
                 to={to}
-                className={cn(
-                  "flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors",
-                  isActive(to, exact)
-                    ? "bg-primary text-primary-foreground"
-                    : "text-muted-foreground hover:bg-accent hover:text-foreground",
-                )}
+                className="panel-rail-link"
+                aria-current={isActive(to, exact) ? "page" : undefined}
               >
                 <span className="flex min-w-0 items-center gap-3">
                   <Icon className="h-4 w-4" />
@@ -332,20 +328,29 @@ function OperatorShell({
         <main
           id="main-content"
           tabIndex={-1}
-          className={cn("flex-1 min-w-0 pb-20 md:pb-0 flex flex-col", isChatWorkspace && "min-h-0")}
+          className={cn("panel-main flex-1 min-w-0 flex flex-col", isChatWorkspace && "min-h-0")}
         >
-          <header className="h-14 border-b border-border bg-card flex items-center justify-between md:justify-end px-4 gap-2 shrink-0">
-            <Button variant="ghost" size="sm" className="md:hidden gap-2" onClick={handleLogout}>
-              <LogOut className="h-4 w-4" />
-              יציאה
-            </Button>
+          <header className="panel-toolbar">
+            <span className="me-auto flex items-center gap-2 text-sm font-semibold">
+              <LayoutDashboard className="size-4 text-primary" aria-hidden="true" />
+              פאנל עובד
+            </span>
             {operator && (
-              <div className="inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs text-muted-foreground">
+              <div className="inline-flex items-center gap-1.5 rounded-full bg-accent px-3 py-1.5 text-xs font-semibold text-accent-foreground">
                 <Coins className="h-3.5 w-3.5" />
                 <span>{(walletBalance ?? 0).toLocaleString("he-IL")} נקודות</span>
               </div>
             )}
             <NotificationBell />
+            <Button
+              variant="ghost"
+              size="sm"
+              className="h-11 px-2 md:hidden"
+              onClick={handleLogout}
+            >
+              <LogOut className="size-4" />
+              יציאה
+            </Button>
           </header>
           {refreshFailed && (
             <div
@@ -361,15 +366,13 @@ function OperatorShell({
           <div className="flex-1 min-h-0">{children}</div>
         </main>
 
-        <nav
-          aria-label="ניווט עובד במובייל"
-          className="md:hidden fixed bottom-0 inset-x-0 bg-card border-t border-border z-40"
-        >
+        <nav aria-label="ניווט עובד במובייל" className="panel-mobile-nav">
           <div className="grid grid-cols-5">
             {NAV.slice(0, 4).map(({ to, label, icon: Icon, exact }) => (
               <Link
                 key={to}
                 to={to}
+                aria-current={isActive(to, exact) ? "page" : undefined}
                 className={cn(
                   "relative flex min-h-14 min-w-0 flex-col items-center justify-center gap-1 text-xs",
                   isActive(to, exact) ? "text-primary" : "text-muted-foreground",
@@ -388,6 +391,7 @@ function OperatorShell({
               <DropdownMenuTrigger asChild>
                 <button
                   type="button"
+                  data-active={NAV.slice(4).some(({ to, exact }) => isActive(to, exact))}
                   className={cn(
                     "flex min-h-14 min-w-0 flex-col items-center justify-center gap-1 text-xs",
                     NAV.slice(4).some(({ to, exact }) => isActive(to, exact))
@@ -420,8 +424,8 @@ function OperatorShell({
 export function ConversationStatusBadge({ status }: { status: string }) {
   const map: Record<string, { label: string; cls: string }> = {
     open: { label: "פתוחה", cls: "bg-primary/10 text-primary" },
-    waiting: { label: "ממתינה", cls: "bg-warning/15 text-warning" },
-    answered: { label: "נענתה", cls: "bg-success/15 text-success" },
+    waiting: { label: "ממתינה", cls: "bg-warning/15 text-warning-ink" },
+    answered: { label: "נענתה", cls: "bg-success/15 text-success-ink" },
     closed: { label: "סגורה", cls: "bg-muted text-muted-foreground" },
     reported: { label: "דווחה", cls: "bg-destructive/15 text-destructive" },
   };

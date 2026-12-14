@@ -119,95 +119,119 @@ function CharactersPage() {
   return (
     <TooltipProvider>
       <div
-        className="mx-auto flex min-h-[calc(100dvh-5rem)] w-full max-w-xl flex-col px-4 py-6 md:min-h-screen md:py-8"
+        className="mx-auto w-full max-w-6xl px-4 py-5 sm:px-6 md:py-8 xl:px-12 xl:py-10"
         dir="rtl"
       >
-        <header className="mb-6 space-y-1 text-center">
-          <h1 className="text-2xl font-bold">גלו דמויות</h1>
-          <p className="text-sm text-muted-foreground">החליקו כדי לדלג או לסמן אהבתי</p>
+        <header className="mb-4 flex flex-wrap items-end justify-between gap-2 border-b border-[var(--panel-line)] pb-4 lg:mb-6 lg:pb-5">
+          <div>
+            <h1 className="panel-title">גלו דמויות</h1>
+            <p className="mt-1 text-sm text-muted-foreground md:text-base">
+              החליקו כדי לדלג או לסמן אהבתי
+            </p>
+          </div>
+          <span
+            dir="ltr"
+            className="self-start text-sm font-bold tracking-tight text-primary md:hidden"
+          >
+            Character Chat
+          </span>
         </header>
 
-        <DiscoveryFilters filters={filters} onChange={setFilters} />
-
-        {showCharacter && discovery.isRefreshing && (
-          <p role="status" className="mb-3 text-center text-sm text-muted-foreground">
-            מרענן דמויות...
-          </p>
-        )}
-
-        <div
-          className="flex flex-1 items-center justify-center"
-          aria-busy={discovery.isLoading || discovery.isRefreshing}
-        >
-          {showLoading && (
-            <div className="w-full max-w-md space-y-4" role="status" aria-label="טוען דמויות">
-              <Skeleton className="aspect-[4/3] w-full" />
-              <Skeleton className="h-32 w-full" />
-            </div>
-          )}
-
-          {showError && (
-            <div className="space-y-4 text-center" role="alert">
-              <p className="text-sm text-destructive">טעינת הדמויות נכשלה</p>
-              <Button
-                variant="outline"
-                onClick={() => void discovery.retry()}
-                disabled={discovery.isRefreshing}
-              >
-                <RefreshCw className="h-4 w-4" />
-                {discovery.isRefreshing ? "מנסה שוב..." : "נסה שוב"}
-              </Button>
-            </div>
-          )}
-
-          {!showLoading && !showError && discovery.isEmpty && !character && (
-            <div className="space-y-4 text-center">
-              <Users className="mx-auto h-12 w-12 text-muted-foreground" />
-              <p className="text-sm text-muted-foreground">
-                {hasActiveFilters ? "לא נמצאו דמויות למסננים הנוכחיים" : "אין דמויות להצגה כרגע"}
+        <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1.8fr)_minmax(16rem,.85fr)] lg:gap-6">
+          <div className="min-w-0 lg:col-start-2 lg:row-start-1">
+            <DiscoveryFilters filters={filters} onChange={setFilters} />
+          </div>
+          <div className="min-w-0 lg:col-start-1 lg:row-start-1">
+            {showCharacter && discovery.isRefreshing && (
+              <p role="status" className="mb-3 text-center text-sm text-muted-foreground">
+                מרענן דמויות...
               </p>
-              {hasActiveFilters && (
-                <Button variant="outline" onClick={() => setFilters(EMPTY_DISCOVERY_FILTERS)}>
-                  איפוס מסננים
-                </Button>
+            )}
+
+            <div className="w-full" aria-busy={discovery.isLoading || discovery.isRefreshing}>
+              {showLoading && (
+                <div
+                  className="overflow-hidden rounded-3xl border bg-card"
+                  role="status"
+                  aria-label="טוען דמויות"
+                >
+                  <Skeleton className="discovery-photo rounded-none" />
+                  <div className="space-y-3 p-5">
+                    <Skeleton className="h-4 w-3/4" />
+                    <Skeleton className="h-4 w-2/5" />
+                    <Skeleton className="mt-5 h-11 w-full" />
+                  </div>
+                </div>
+              )}
+
+              {showError && (
+                <div className="panel-empty min-h-64 bg-card" role="alert">
+                  <p className="text-sm text-destructive">טעינת הדמויות נכשלה</p>
+                  <Button
+                    variant="outline"
+                    onClick={() => void discovery.retry()}
+                    disabled={discovery.isRefreshing}
+                  >
+                    <RefreshCw className="h-4 w-4" />
+                    {discovery.isRefreshing ? "מנסה שוב..." : "נסה שוב"}
+                  </Button>
+                </div>
+              )}
+
+              {!showLoading && !showError && discovery.isEmpty && !character && (
+                <div className="panel-empty min-h-72 bg-card">
+                  <span className="panel-icon size-12">
+                    <Users className="size-6" aria-hidden="true" />
+                  </span>
+                  <p className="text-base font-semibold text-foreground">
+                    {hasActiveFilters
+                      ? "לא נמצאו דמויות למסננים הנוכחיים"
+                      : "אין דמויות להצגה כרגע"}
+                  </p>
+                  {hasActiveFilters && (
+                    <Button variant="outline" onClick={() => setFilters(EMPTY_DISCOVERY_FILTERS)}>
+                      איפוס מסננים
+                    </Button>
+                  )}
+                </div>
+              )}
+
+              {showCharacter && character && (
+                <DiscoveryDeck
+                  character={character}
+                  isFavorite={discovery.isFavorite}
+                  isLiked={character.is_liked}
+                  conversationId={character.conversation_id || null}
+                  disabled={deckBusy || discovery.isRefreshing}
+                  startingChat={startingId === character.id}
+                  onPass={() => void handleSwipe("pass")}
+                  onLike={() => void handleSwipe("like")}
+                  onRemoveLike={() => void discovery.removeLike()}
+                  onFavorite={() => void handleFavorite()}
+                  onStartChat={() => void startChat()}
+                  onViewProfile={() =>
+                    void navigate({
+                      to: "/app/characters/$characterId",
+                      params: { characterId: character.id },
+                    })
+                  }
+                />
               )}
             </div>
-          )}
 
-          {showCharacter && character && (
-            <DiscoveryDeck
-              character={character}
-              isFavorite={discovery.isFavorite}
-              isLiked={character.is_liked}
-              conversationId={character.conversation_id || null}
-              disabled={deckBusy || discovery.isRefreshing}
-              startingChat={startingId === character.id}
-              onPass={() => void handleSwipe("pass")}
-              onLike={() => void handleSwipe("like")}
-              onRemoveLike={() => void discovery.removeLike()}
-              onFavorite={() => void handleFavorite()}
-              onStartChat={() => void startChat()}
-              onViewProfile={() =>
-                void navigate({
-                  to: "/app/characters/$characterId",
-                  params: { characterId: character.id },
-                })
-              }
-            />
-          )}
+            {discovery.removeLikeError && (
+              <p role="alert" className="pt-3 text-center text-sm text-destructive">
+                {discovery.removeLikeError}
+              </p>
+            )}
+            {showCharacter && discovery.isFavorite && (
+              <p className="pt-4 text-center text-xs text-muted-foreground">
+                <Heart className="ml-1 inline h-3.5 w-3.5 fill-current text-rose-600" />
+                הדמות שמורה במועדפים
+              </p>
+            )}
+          </div>
         </div>
-
-        {discovery.removeLikeError && (
-          <p role="alert" className="pt-3 text-center text-sm text-destructive">
-            {discovery.removeLikeError}
-          </p>
-        )}
-        {showCharacter && discovery.isFavorite && (
-          <p className="pt-4 text-center text-xs text-muted-foreground">
-            <Heart className="ml-1 inline h-3.5 w-3.5 fill-current text-rose-600" />
-            הדמות שמורה במועדפים
-          </p>
-        )}
       </div>
     </TooltipProvider>
   );

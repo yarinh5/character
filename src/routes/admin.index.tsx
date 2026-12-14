@@ -196,7 +196,7 @@ function AdminDashboardWorkspace({ adminId }: { adminId: string }) {
 
   return (
     <div className="max-w-7xl mx-auto p-4 md:p-8">
-      <PageHeader title="דשבורד" description="סקירת מערכת בזמן אמת" />
+      <PageHeader title="סקירת המערכת" description="לקוחות, שיחות ופעילות בזמן אמת" />
 
       {statsError && (
         <ReadAlert
@@ -225,8 +225,8 @@ function AdminDashboardWorkspace({ adminId }: { adminId: string }) {
         />
       )}
 
-      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3 mb-6">
-        <Stat label="סך לקוחות" value={data?.clients} icon={Users} loading={isLoading} />
+      <div className="mb-7 grid grid-cols-2 gap-2.5 lg:grid-cols-[1.22fr_repeat(3,minmax(0,1fr))] lg:gap-3">
+        <Stat label="סך לקוחות" value={data?.clients} icon={Users} loading={isLoading} featured />
         <Stat
           label="פרופילים שנוצרו היום"
           value={data?.clientsToday}
@@ -457,23 +457,45 @@ function Stat({
   value,
   icon: Icon,
   loading,
+  featured = false,
 }: {
   label: string;
   value: number | undefined;
   icon: LucideIcon;
   loading?: boolean;
+  featured?: boolean;
 }) {
   return (
-    <Card>
-      <CardContent className="p-4">
-        <div className="flex items-center justify-between mb-2">
-          <span className="text-xs text-muted-foreground">{label}</span>
-          <Icon className="h-4 w-4 text-muted-foreground" />
+    <Card
+      className={
+        featured ? "admin-kpi-lead col-span-2 border-0 text-white lg:col-span-1 lg:row-span-2" : ""
+      }
+    >
+      <CardContent
+        className={`relative flex h-full min-w-0 flex-col justify-between gap-2 ${featured ? "p-5 md:p-6" : "p-3.5 md:p-4"}`}
+      >
+        <div className="flex items-center justify-between gap-2">
+          <span
+            className={featured ? "font-semibold" : "text-sm font-medium text-muted-foreground"}
+          >
+            {label}
+          </span>
+          <span
+            className={
+              featured ? "panel-icon bg-white/15 text-white" : "panel-icon size-7 rounded-lg"
+            }
+          >
+            <Icon className="size-4" aria-hidden="true" />
+          </span>
         </div>
         {loading ? (
-          <Skeleton className="h-7 w-12" />
+          <Skeleton className={featured ? "h-12 w-24 bg-white/25" : "h-8 w-16"} />
         ) : (
-          <div className="text-2xl font-bold">{value ?? "—"}</div>
+          <div
+            className={`leading-none font-bold tabular-nums ${featured ? "text-5xl md:text-6xl" : "text-3xl"}`}
+          >
+            <bdi>{value?.toLocaleString("he-IL") ?? "—"}</bdi>
+          </div>
         )}
       </CardContent>
     </Card>

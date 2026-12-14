@@ -19,6 +19,8 @@ import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { supabase } from "@/integrations/supabase/client";
 import { SkipLink } from "@/components/common/SkipLink";
+import { PanelBrand } from "@/components/common/PanelBrand";
+import { PanelLoading } from "@/components/common/PanelLoading";
 import { toast } from "sonner";
 import {
   DropdownMenu,
@@ -124,16 +126,16 @@ export function ClientLayout({
   };
 
   return (
-    <div className="min-h-screen bg-background flex" dir="rtl">
+    <div className="panel-shell panel-client flex min-h-screen" dir="rtl">
       <SkipLink />
       {/* Desktop sidebar */}
-      <aside className="hidden md:flex w-64 shrink-0 flex-col border-l border-border bg-card">
-        <div className="h-16 px-6 flex items-center border-b border-border">
-          <Link to="/app/characters" className="font-bold text-lg text-foreground">
-            Character Chat
+      <aside className="panel-sidebar">
+        <div className="panel-brand">
+          <Link to="/app/characters">
+            <PanelBrand />
           </Link>
         </div>
-        <nav className="flex-1 p-4 space-y-1">
+        <nav className="panel-rail-nav" aria-label="ניווט לקוח">
           {NAV.map(({ to, label, icon: Icon }) => (
             <Link
               key={to}
@@ -141,12 +143,8 @@ export function ClientLayout({
               onPointerEnter={() => prepareDestination(to)}
               onPointerDown={() => prepareDestination(to)}
               onFocus={() => prepareDestination(to)}
-              className={cn(
-                "flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors",
-                isActive(to)
-                  ? "bg-primary text-primary-foreground"
-                  : "text-muted-foreground hover:bg-accent hover:text-foreground",
-              )}
+              aria-current={isActive(to) ? "page" : undefined}
+              className="panel-rail-link"
             >
               <Icon className="h-4 w-4" />
               {label}
@@ -162,16 +160,13 @@ export function ClientLayout({
       </aside>
 
       {/* Main */}
-      <main id="main-content" tabIndex={-1} className="flex-1 min-w-0 pb-20 md:pb-0">
+      <main id="main-content" tabIndex={-1} className="panel-main flex-1 min-w-0">
         <ImpersonationBanner />
         {children}
       </main>
 
       {/* Mobile bottom nav */}
-      <nav
-        aria-label="ניווט לקוח במובייל"
-        className="md:hidden fixed bottom-0 inset-x-0 bg-card border-t border-border z-40"
-      >
+      <nav aria-label="ניווט לקוח במובייל" className="panel-mobile-nav">
         <div className="grid grid-cols-5">
           {NAV.slice(0, 4).map(({ to, label, icon: Icon }) => (
             <Link
@@ -180,6 +175,7 @@ export function ClientLayout({
               onPointerEnter={() => prepareDestination(to)}
               onPointerDown={() => prepareDestination(to)}
               onFocus={() => prepareDestination(to)}
+              aria-current={isActive(to) ? "page" : undefined}
               className={cn(
                 "flex min-h-14 min-w-0 flex-col items-center justify-center gap-1 text-xs",
                 isActive(to) ? "text-primary" : "text-muted-foreground",
@@ -193,6 +189,7 @@ export function ClientLayout({
             <DropdownMenuTrigger asChild>
               <button
                 type="button"
+                data-active={NAV.slice(4).some(({ to }) => isActive(to))}
                 className={cn(
                   "flex min-h-14 min-w-0 flex-col items-center justify-center gap-1 text-xs",
                   NAV.slice(4).some(({ to }) => isActive(to))
@@ -419,18 +416,7 @@ export function RequireClient({
       clientStatus === "active" &&
       checkedStatusUserId === sessionUserId &&
       admittedUserId === sessionUserId;
-    const progress = (
-      <div
-        role="status"
-        aria-label="טוען דף"
-        className={cn(
-          "flex items-center justify-center bg-background",
-          keepFrame ? "min-h-48" : "min-h-screen",
-        )}
-      >
-        <div className="h-8 w-8 rounded-full border-2 border-primary border-t-transparent animate-spin" />
-      </div>
-    );
+    const progress = <PanelLoading label="טוען דף" contained={Boolean(keepFrame)} />;
     return keepFrame ? <Layout pending>{progress}</Layout> : progress;
   }
 
