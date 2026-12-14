@@ -63,6 +63,7 @@ import {
 } from "@/lib/admin-clients.functions";
 import { adminPromoteClientToOperator } from "@/lib/admin-operators.functions";
 import { adminSendPasswordReset } from "@/lib/impersonation.functions";
+import { clientsQuery } from "@/lib/admin-directory-queries";
 import { useAuth } from "@/lib/auth";
 import {
   createClientCreditAdjustmentRequests,
@@ -187,27 +188,9 @@ function ClientWorkspace({ adminId }: { adminId: string }) {
     end.setDate(end.getDate() + 1);
     return { from: start.toISOString(), before: end.toISOString() };
   }, [filter]);
-  const listQuery = useInfiniteQuery({
-    queryKey: ["admin-clients", adminId, showArchived, committedSearch, filter, todayWindow],
-    initialPageParam: null as { created_at: string; user_id: string } | null,
-    queryFn: ({ pageParam }) =>
-      listClients({
-        data: {
-          include_archived: showArchived,
-          search: committedSearch,
-          status: filter === "today" ? "all" : filter,
-          created_from: todayWindow?.from ?? null,
-          created_before: todayWindow?.before ?? null,
-          before_created_at: pageParam?.created_at ?? null,
-          before_user_id: pageParam?.user_id ?? null,
-          page_size: 101,
-        },
-      }),
-    getNextPageParam: (page) =>
-      page.length > 100
-        ? { created_at: page[99].created_at, user_id: page[99].user_id }
-        : undefined,
-  });
+  const listQuery = useInfiniteQuery(
+    clientsQuery(listClients, adminId, showArchived, committedSearch, filter, todayWindow),
+  );
   const rows = listQuery.data?.pages.flatMap((page) => page.slice(0, 100)) ?? [];
   const searchPending = search.trim() !== committedSearch;
 
