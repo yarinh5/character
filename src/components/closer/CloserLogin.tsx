@@ -46,13 +46,7 @@ export function CloserLogin({ onClose, onRegister }: { onClose(): void; onRegist
   }
 
   return (
-    <div
-      className="modal-backdrop open"
-      id="loginModal"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-    >
+    <div className="modal-backdrop open" id="loginModal">
       <section className="login-card" role="dialog" aria-modal="true" aria-labelledby="loginTitle">
         <button
           className="circle-button login-close"
@@ -67,7 +61,9 @@ export function CloserLogin({ onClose, onRegister }: { onClose(): void; onRegist
           <span>Closer</span>
         </div>
         <span className="eyebrow static">ברוכים השבים</span>
-        <h1 id="loginTitle">התחברות לחשבון</h1>
+        <h1 id="loginTitle" tabIndex={-1}>
+          התחברות לחשבון
+        </h1>
         <form method="post" onSubmit={signIn}>
           <label htmlFor="loginEmail">
             אימייל

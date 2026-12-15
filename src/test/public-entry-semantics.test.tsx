@@ -78,6 +78,19 @@ describe("public entry-page semantics", () => {
     expect(io.navigate).toHaveBeenCalledWith({ to: "/", resetScroll: false });
   });
 
+  it("keeps login open after a backdrop click and focuses a non-actionable heading on entry", () => {
+    render(<LoginPage />);
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).getByRole("heading")).toHaveFocus();
+    const email = within(dialog).getByLabelText("אימייל");
+    fireEvent.change(email, { target: { value: "draft@example.test" } });
+    fireEvent.click(dialog.parentElement!);
+    expect(io.navigate).not.toHaveBeenCalled();
+    expect(email).toHaveValue("draft@example.test");
+    fireEvent.click(within(dialog).getByRole("button", { name: "סגירה" }));
+    expect(io.navigate).toHaveBeenCalledWith({ to: "/", resetScroll: false });
+  });
+
   it("does not permit a credential submission before hydration", () => {
     const root = document.createElement("div");
     root.innerHTML = renderToStaticMarkup(<LoginPage />);

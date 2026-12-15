@@ -37,7 +37,8 @@ export function CloserEntry({ mode }: { mode: Mode }) {
     }
     const previous = document.body.style.overflow;
     document.body.style.overflow = "hidden";
-    modal.current?.querySelector<HTMLElement>(".circle-button")?.focus({ preventScroll: true });
+    const initialFocus = mode === "login" ? "#loginTitle" : ".circle-button";
+    modal.current?.querySelector<HTMLElement>(initialFocus)?.focus({ preventScroll: true });
     const keys = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
