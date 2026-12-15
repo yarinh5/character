@@ -46,7 +46,13 @@ export function CloserLogin({ onClose, onRegister }: { onClose(): void; onRegist
   }
 
   return (
-    <div className="modal-backdrop open" id="loginModal">
+    <div
+      className="modal-backdrop open"
+      id="loginModal"
+      onClick={(event) => {
+        if (event.target === event.currentTarget) onClose();
+      }}
+    >
       <section className="login-card" role="dialog" aria-modal="true" aria-labelledby="loginTitle">
         <button
           className="circle-button login-close"
