@@ -24,11 +24,11 @@ The visual update gives the three RTL workspaces shared navigation, loading stat
 
 The login dialog closes on a backdrop click, its close button or Escape. Initial keyboard focus lands on the heading. After password acceptance the dialog shows a transition message while the existing role check resolves and the router opens the appropriate panel.
 
-| Local browser check | Desktop (1440 × 900) | Mobile emulation (390 × 844) |
-| --- | --- | --- |
-| Client password login, discovery data and direct reload | Passed | Passed |
-| Operator password login, dashboard data and direct reload | Passed | Passed |
-| Admin password login, dashboard data, direct reload and directory rows | Passed | Passed |
+| Local browser check                                                    | Desktop (1440 × 900) | Mobile emulation (390 × 844) |
+| ---------------------------------------------------------------------- | -------------------- | ---------------------------- |
+| Client password login, discovery data and direct reload                | Passed               | Passed                       |
+| Operator password login, dashboard data and direct reload              | Passed               | Passed                       |
+| Admin password login, dashboard data, direct reload and directory rows | Passed               | Passed                       |
 
 Each run started in a fresh Chromium context and read data from the local Supabase stack. All six reached their role's panel without the page-load error or a horizontal scrollbar. The visual comparison below uses fixed demonstration data for comparable screenshots.
 
