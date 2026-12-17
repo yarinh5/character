@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { assertConcurrencyMigrationVersions } from "./migration-inventory.mjs";
 import { discoverConcurrencyTarget, resolveConcurrencyBinding } from "./local-target.mjs";
+import { acquireWorkerWindow } from "./operator-work-window.mjs";
 
 const binding = resolveConcurrencyBinding();
 let dbContainer;
@@ -93,15 +94,6 @@ class Session {
     );
     this.pid = Number((await this.ok("SELECT pg_backend_pid();"))[0]);
     assert.ok(Number.isInteger(this.pid));
-  }
-  async beginAs(userId) {
-    await this.ok(
-      `BEGIN; SET LOCAL ROLE authenticated; SET LOCAL "request.jwt.claim.role"='authenticated'; SET LOCAL "request.jwt.claim.sub"=${quote(userId)};`,
-    );
-    assert.deepEqual(
-      await this.json("SELECT json_build_object('role',current_user,'uid',auth.uid());"),
-      { role: "authenticated", uid: userId },
-    );
   }
   async close() {
     if (this.closing) return this.closed;
@@ -206,8 +198,10 @@ async function scenario(observer, label, reverse) {
     const ledgerBefore = await observer.json(
       "SELECT to_json(count(*)) FROM public.credit_transactions;",
     );
-    await a.beginAs(firstUser);
-    await b.beginAs(secondUser);
+    const firstWorker = await acquireWorkerWindow(a, firstUser);
+    const secondWorker = await acquireWorkerWindow(b, secondUser);
+    await firstWorker.begin(a);
+    await secondWorker.begin(b);
     const firstIdentity = await a.json(
       "SELECT json_build_object('uid', auth.uid(), 'operator', public.get_my_operator_id(), 'visible', (SELECT id FROM public.operators WHERE user_id = auth.uid()));",
     );
@@ -240,7 +234,7 @@ async function scenario(observer, label, reverse) {
     assert.equal(loser.sqlstate, "P0001");
     assert.equal(loser.message, "handling_cycle_token_invalid");
     await b.ok("ROLLBACK;");
-    await a.beginAs(firstUser);
+    await firstWorker.begin(a);
     const retry = await a.json(
       `SELECT public.send_operator_message(${quote(ids.conversation)},${quote(`${run}_${label}_follow_up`)},${quote(winnerCycleId)}::uuid);`,
     );

@@ -19,6 +19,8 @@ import { Button } from "@/components/ui/button";
 import { NotificationBell } from "@/components/common/NotificationBell";
 import { ImpersonationBanner } from "@/components/common/ImpersonationBanner";
 import { useOperatorNewSlaSummary } from "@/hooks/useOperatorNewQueue";
+import { createGiftAlerts } from "./giftAlerts";
+import { useOperatorWorkWindow } from "@/hooks/useOperatorWorkWindow";
 import { SkipLink } from "@/components/common/SkipLink";
 import { PanelBrand } from "@/components/common/PanelBrand";
 import { PanelLoading } from "@/components/common/PanelLoading";
@@ -94,6 +96,12 @@ export function RequireOperator({ children }: { children: ReactNode }) {
   const [refreshFailed, setRefreshFailed] = useState(false);
 
   const isAdmin = role === "admin";
+  const worker =
+    role === "operator" && operator?.is_active && operator.user_id === session?.user.id
+      ? operator
+      : null;
+  const workWindow = useOperatorWorkWindow(worker?.user_id, worker?.id, !loading && !session);
+  const admitted = isAdmin || (worker !== null && workWindow.phase === "active");
 
   const refresh = async () => {
     if (!session?.user) return;
@@ -106,13 +114,15 @@ export function RequireOperator({ children }: { children: ReactNode }) {
       if (operatorResult.error) throw operatorResult.error;
 
       const operatorData = operatorResult.data as OperatorRecord | null;
-      const walletResult = operatorData
-        ? await supabase
-            .from("operator_point_wallets")
-            .select("balance")
-            .eq("operator_id", operatorData.id)
-            .maybeSingle()
-        : { data: null, error: null };
+      // Only the worker identity is needed to request a lease.
+      const walletResult =
+        operatorData && admitted
+          ? await supabase
+              .from("operator_point_wallets")
+              .select("balance")
+              .eq("operator_id", operatorData.id)
+              .maybeSingle()
+          : { data: null, error: null };
       if (walletResult.error) throw walletResult.error;
 
       setOperator(operatorData ?? null);
@@ -133,21 +143,18 @@ export function RequireOperator({ children }: { children: ReactNode }) {
       navigate({ to: "/app/characters" });
       return;
     }
+    if (worker && !admitted) return;
     (async () => {
       await refresh();
       setOpLoading(false);
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [loading, session, role]);
+  }, [loading, session, role, admitted]);
 
   useEffect(() => {
-    if (
-      !session?.user ||
-      role === "client" ||
-      !operator?.id ||
-      operator.user_id !== session.user.id
-    )
+    if (!session?.user || !admitted || !operator?.id || operator.user_id !== session.user.id)
       return;
+    const gifts = role === "operator" ? createGiftAlerts(operator.id) : null;
     const channel = supabase
       .channel(`operator-points-${session.user.id}`)
       .on(
@@ -158,29 +165,21 @@ export function RequireOperator({ children }: { children: ReactNode }) {
           table: "operator_point_wallets",
           filter: `operator_id=eq.${operator.id}`,
         },
-        () => {
+        (event) => {
+          void gifts?.walletUpdated(event.new.updated_at);
           void refresh();
         },
       )
-      .subscribe();
+      .subscribe((status) => {
+        if (status === "SUBSCRIBED") void gifts?.joined();
+      });
 
     return () => {
+      gifts?.close();
       void supabase.removeChannel(channel);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [session?.user?.id, role, operator?.id, operator?.user_id]);
-
-  useEffect(() => {
-    if (role !== "operator" || !operator?.id) return;
-
-    const heartbeat = async () => {
-      await supabase.rpc("operator_heartbeat");
-    };
-
-    void heartbeat();
-    const interval = window.setInterval(() => void heartbeat(), 45_000);
-    return () => window.clearInterval(interval);
-  }, [operator?.id, role]);
+  }, [session?.user?.id, role, admitted, operator?.id, operator?.user_id]);
 
   if (loading || opLoading) return <PanelLoading label="טוען את עמדת העבודה" />;
   if (!session) return null;
@@ -219,34 +218,73 @@ export function RequireOperator({ children }: { children: ReactNode }) {
   if (role === "operator" && operator && !operator.is_active) {
     return <Forbidden title="חשבון לא פעיל" message="חשבון העובד שלך אינו פעיל." />;
   }
+  const handleLogout = async () => {
+    if (isAdmin) {
+      await signOut();
+    } else {
+      if (!(await workWindow.close())) return;
+      try {
+        await signOut();
+      } catch {
+        workWindow.logoutFailed();
+        return;
+      }
+    }
+    navigate({ to: "/login" });
+  };
+
+  if (!admitted) {
+    if (!worker || workWindow.phase === "checking") {
+      return <PanelLoading label="מאמת את חלון העבודה" />;
+    }
+    const displaced = workWindow.phase === "displaced";
+    const logoutFailed = workWindow.phase === "logoutFailed";
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-background px-4" dir="rtl">
+        <div role="alert" className="max-w-md space-y-4 text-center">
+          <h1 className="text-xl font-bold">
+            {logoutFailed
+              ? "ההתנתקות נכשלה"
+              : displaced
+                ? "עמדת העבודה הועברה לחלון אחר"
+                : "החיבור לעמדת העבודה הופסק"}
+          </h1>
+          <p className="text-sm text-muted-foreground">
+            {logoutFailed
+              ? "החשבון עדיין מחובר. נסו להתנתק שוב."
+              : displaced
+                ? "העבודה נמשכת בחלון או במכשיר אחר. העברתה לכאן תפסיק את העבודה שם."
+                : "לא ניתן לאמת את חלון העבודה. בדקו את החיבור ונסו שוב."}
+          </p>
+          <Button type="button" onClick={logoutFailed ? handleLogout : workWindow.retry}>
+            {displaced ? "העברת העבודה לכאן" : "נסה שוב"}
+          </Button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <OperatorCtx.Provider value={{ operator, isAdmin, walletBalance, refreshFailed, refresh }}>
-      <OperatorShell signOut={signOut}>{children}</OperatorShell>
+      <OperatorShell handleLogout={handleLogout}>{children}</OperatorShell>
     </OperatorCtx.Provider>
   );
 }
 
 function OperatorShell({
   children,
-  signOut,
+  handleLogout,
 }: {
   children: ReactNode;
-  signOut: () => Promise<void>;
+  handleLogout: () => Promise<void>;
 }) {
   const pathname = useRouterState({ select: (s) => s.location.pathname });
-  const navigate = useNavigate();
   const { operator, isAdmin, walletBalance, refreshFailed, refresh } = useOperator();
   const newSla = useOperatorNewSlaSummary(operator?.id);
 
   const isChatWorkspace = pathname.startsWith("/operator/chat/");
   const isActive = (to: string, exact?: boolean) =>
     exact ? pathname === to : pathname.startsWith(to);
-
-  const handleLogout = async () => {
-    await signOut();
-    navigate({ to: "/login" });
-  };
 
   const statusColor =
     operator?.availability_status === "available"

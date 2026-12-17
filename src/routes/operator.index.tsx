@@ -267,11 +267,11 @@ function OperatorDashboard() {
 
   const updateStatus = async (status: "available" | "busy" | "offline") => {
     if (!operator) return;
-    const { error } = await supabase
+    const { count, error } = await supabase
       .from("operators")
-      .update({ availability_status: status })
+      .update({ availability_status: status }, { count: "exact" })
       .eq("id", operator.id);
-    if (error) {
+    if (error || count !== 1) {
       toast.error("עדכון סטטוס נכשל");
       return;
     }

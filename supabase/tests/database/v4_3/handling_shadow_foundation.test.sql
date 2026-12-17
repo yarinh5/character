@@ -192,6 +192,16 @@ CREATE TEMP TABLE wp01_handling_writer_inventory (
 
 INSERT INTO wp01_handling_writer_inventory (signature, classification, justification)
 VALUES
+  ('private.assert_admin_media_owner(uuid)', 'relevant_guard', 'validates current documented takeover under the shared writer barrier'),
+  ('private.conversation_media_catalog(uuid, boolean)', 'cutover_safe_non_handling', 'reads catalog and expires media reservations only; takeover check delegates to the barrier guard'),
+  ('private.reserve_character_media_for_delivery(uuid, uuid, text, boolean)', 'cutover_safe_non_handling', 'records media reservations, never claims or modifies handling ownership'),
+  ('private.reserve_character_media_for_delivery(uuid, uuid, text)', 'delegated_writer', 'uses the worker guard in the shared reservation core'),
+  ('public.reserve_character_media_for_delivery(uuid, uuid, text)', 'delegated_writer', 'delegates to the worker reservation entry point'),
+  ('public.reserve_character_media_asset(uuid, uuid)', 'delegated_writer', 'standard worker reservation delegates to the same delivery core'),
+  ('public.get_operator_media_catalog(uuid)', 'delegated_writer', 'selects the worker catalog guard, never takes ownership'),
+  ('public.get_admin_media_catalog(uuid)', 'delegated_writer', 'selects the live admin owner guard in the catalog core'),
+  ('public.reserve_admin_character_media_asset(uuid, uuid)', 'delegated_writer', 'delegates to the owner-checked reservation core and audits the actor'),
+  ('public.release_admin_character_media_reservation(uuid)', 'delegated_writer', 'validates ownership through the admin barrier guard before cancellation'),
   ('public.send_client_message(uuid, text)', 'delegated_writer', 'legacy entry point delegates to the barrier-protected text writer'),
   ('public.send_client_message(uuid, text, uuid)', 'delegated_writer', 'requires a request key and delegates to the barrier-protected text writer'),
   ('private.send_client_text_message(uuid, text, uuid)', 'relevant_writer', 'writes messages, handling projections and text send receipts'),
@@ -211,6 +221,7 @@ VALUES
   ('public.admin_set_conversation_status(uuid, public.conversation_status)', 'relevant_writer', 'changes conversation lifecycle'),
   ('public.admin_reassign_conversation(uuid, uuid)', 'rejected_compatibility', 'rejects transfers without a reason before any write'),
   ('public.admin_reassign_conversation(uuid, uuid, text)', 'relevant_writer', 'transfers ownership with a required reason'),
+  ('public.admin_reassign_conversation_once(uuid, uuid, text, uuid)', 'relevant_writer', 'locks the conversation and records a receipt for a reasoned transfer'),
   ('public.admin_take_conversation(uuid)', 'delegated_writer', 'the Admin self-takeover delegates to the authorized transfer writer'),
   ('private.queue_held_client_message_point()', 'cutover_safe_non_handling', 'queues independent internal accounting only'),
   ('private.queue_waiting_client_message_points()', 'cutover_safe_non_handling', 'queues independent internal accounting only'),
@@ -743,6 +754,7 @@ WHERE key = 'concurrency_mode';
 
 SET LOCAL "request.jwt.claim.role" = 'authenticated';
 SET LOCAL "request.jwt.claim.sub" = '00000000-0000-4000-8000-0000000a0102';
+SELECT set_config('request.headers', set_config('fixture.worker_1', jsonb_build_object('x-operator-window', public.acquire_operator_work_window()->>'window_token')::text, true), true) IS NOT NULL;
 
 SELECT is(
   (
@@ -976,6 +988,7 @@ SELECT set_config(
   true
 );
 SET LOCAL "request.jwt.claim.sub" = '00000000-0000-4000-8000-0000000a0104';
+SELECT set_config('request.headers', jsonb_build_object('x-operator-window', public.acquire_operator_work_window()->>'window_token')::text, true) IS NOT NULL;
 SET LOCAL ROLE authenticated;
 SELECT throws_like(
   $$SELECT public.send_operator_message(
@@ -1022,6 +1035,7 @@ SELECT is((
 ), 1::bigint, 'Owner send prerequisites retain the active token and a valid 180-second window');
 
 SET LOCAL "request.jwt.claim.sub" = '00000000-0000-4000-8000-0000000a0102';
+SELECT set_config('request.headers', current_setting('fixture.worker_1'), true) IS NOT NULL;
 SET LOCAL ROLE authenticated;
 SELECT lives_ok(
   $$SELECT public.send_operator_message(
@@ -2665,6 +2679,7 @@ SELECT set_config(
 );
 SET LOCAL "request.jwt.claim.role" = 'authenticated';
 SET LOCAL "request.jwt.claim.sub" = '00000000-0000-4000-8000-0000000a0105';
+SET LOCAL request.headers = '{}';
 SET LOCAL ROLE authenticated;
 SELECT throws_like(
   $$SELECT public.send_client_message(
@@ -2769,6 +2784,7 @@ SELECT is((
 ), 1::bigint, 'Legacy atomic prerequisites: eligible NEW work and a valid foreign lock');
 SET LOCAL "request.jwt.claim.role" = 'authenticated';
 SET LOCAL "request.jwt.claim.sub" = '00000000-0000-4000-8000-0000000a0204';
+SELECT set_config('request.headers', set_config('fixture.worker_3', jsonb_build_object('x-operator-window', public.acquire_operator_work_window()->>'window_token')::text, true), true) IS NOT NULL;
 SET LOCAL ROLE authenticated;
 SELECT lives_ok(
   $$SELECT public.send_operator_message('00000000-0000-4000-8000-0000000a3201'::uuid, 'Legacy lock atomic response', NULL::uuid)$$,
@@ -2810,6 +2826,7 @@ SELECT is(
 SELECT set_config('wp01.legacy_active_cycle_id', (SELECT id::text FROM public.conversation_handling_cycles WHERE conversation_id = '00000000-0000-4000-8000-0000000a3201' AND ended_at IS NULL), true);
 SELECT set_config('wp01.legacy_foreign_owner_before', pg_temp.wp01_conversation_state('00000000-0000-4000-8000-0000000a3201', '00000000-0000-4000-8000-0000000a0201')::text, true);
 SET LOCAL "request.jwt.claim.sub" = '00000000-0000-4000-8000-0000000a0205';
+SELECT set_config('request.headers', jsonb_build_object('x-operator-window', public.acquire_operator_work_window()->>'window_token')::text, true) IS NOT NULL;
 SET LOCAL ROLE authenticated;
 SELECT throws_like(
   $$SELECT public.send_operator_message('00000000-0000-4000-8000-0000000a3201'::uuid, 'Legacy holder cannot bypass the active cycle', current_setting('wp01.legacy_active_cycle_id')::uuid)$$,
@@ -2859,6 +2876,7 @@ SELECT is((
 SELECT set_config('wp01.legacy_explicit_item_id', (SELECT work_item_id::text FROM wp01_legacy_contract_targets WHERE conversation_id = '00000000-0000-4000-8000-0000000a3202'), true);
 SET LOCAL "request.jwt.claim.role" = 'authenticated';
 SET LOCAL "request.jwt.claim.sub" = '00000000-0000-4000-8000-0000000a0204';
+SELECT set_config('request.headers', current_setting('fixture.worker_3'), true) IS NOT NULL;
 SET LOCAL ROLE authenticated;
 SELECT lives_ok(
   $$SELECT public.claim_new_conversation(current_setting('wp01.legacy_explicit_item_id')::uuid)$$,
@@ -2923,6 +2941,7 @@ SELECT is((
 ), 1::bigint, 'Legacy automatic prerequisites: eligible NEW work and a valid foreign lock');
 SET LOCAL "request.jwt.claim.role" = 'authenticated';
 SET LOCAL "request.jwt.claim.sub" = '00000000-0000-4000-8000-0000000a0206';
+SET LOCAL request.headers = '{}';
 SET LOCAL ROLE authenticated;
 SELECT lives_ok(
   $$SELECT public.run_handling_allocation(500)$$,

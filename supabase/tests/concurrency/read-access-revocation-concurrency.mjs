@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { resolveConcurrencyBinding } from "./local-target.mjs";
+import { acquireWorkerWindow } from "./operator-work-window.mjs";
 import {
   assertFrozenReadAccessTarget,
   discoverReadAccessTarget,
@@ -307,6 +308,9 @@ class Session {
     assert.equal(result.failed, "false", `${this.label}: ${result.sqlstate} ${result.message}`);
     return result;
   }
+  async json(sql) {
+    return JSON.parse((await this.ok(sql)).lines.at(-1));
+  }
   async close() {
     this.child.stdin.end("\\q\n");
     await Promise.race([new Promise((resolve) => this.child.once("close", resolve)), delay(2000)]);
@@ -473,11 +477,23 @@ async function runFixtureScenario(operation, { seedOwned = false } = {}) {
     sessions.push(session);
     return session;
   };
+  const openWorkerRequest = async (label) => {
+    const session = openSession(label);
+    const worker = await acquireWorkerWindow(session, fixture.user);
+    if (seedOwned) {
+      await worker.begin(session);
+      await session.ok(
+        `SELECT public.send_operator_message(${q(fixture.conversation)},'claim',NULL);`,
+      );
+      await session.ok("COMMIT;");
+    }
+    await worker.begin(session);
+    return session;
+  };
   return runOperationWithCleanup({
     operation: async () => {
-      if (seedOwned) seedOwnedFixture(fixture);
-      else mutateDatabase(fixtureSql(fixture));
-      return operation(fixture, openSession);
+      mutateDatabase(fixtureSql(fixture));
+      return operation(fixture, openSession, openWorkerRequest);
     },
     cleanup: () => closeSessionsAndCleanup(sessions, fixture),
   });
@@ -497,15 +513,15 @@ async function waitBlocked(pid) {
 }
 
 async function scenarioRevokeWins() {
-  return runFixtureScenario(async (fixture, openSession) => {
+  return runFixtureScenario(async (fixture, openSession, openWorkerRequest) => {
     const revoke = openSession("revoke_first");
-    const send = openSession("send_second");
+    const send = await openWorkerRequest("send_second");
     await revoke.ok(
       `BEGIN; DELETE FROM public.character_operator_assignments WHERE character_id=${q(fixture.character)} AND operator_id=${q(fixture.operator)}; SELECT pg_backend_pid();`,
     );
     const sendPid = Number((await send.ok("SELECT pg_backend_pid();")).lines.at(-1));
     const pending = send.query(
-      `BEGIN; SET LOCAL ROLE authenticated; SET LOCAL request.jwt.claims='{"sub":"${fixture.user}","role":"authenticated"}'; SELECT public.send_operator_message(${q(fixture.conversation)},'must not commit',NULL);`,
+      `SELECT public.send_operator_message(${q(fixture.conversation)},'must not commit',NULL);`,
     );
     await waitBlocked(sendPid);
     await revoke.ok("COMMIT;");
@@ -521,12 +537,9 @@ async function scenarioRevokeWins() {
 }
 
 async function scenarioSendWins() {
-  return runFixtureScenario(async (fixture, openSession) => {
-    const send = openSession("send_first");
+  return runFixtureScenario(async (fixture, openSession, openWorkerRequest) => {
+    const send = await openWorkerRequest("send_first");
     const revoke = openSession("revoke_second");
-    await send.ok(
-      `BEGIN; SET LOCAL ROLE authenticated; SET LOCAL request.jwt.claims='{"sub":"${fixture.user}","role":"authenticated"}';`,
-    );
     await send.ok(
       `SELECT public.send_operator_message(${q(fixture.conversation)},'authorized before revoke',NULL);`,
     );
@@ -569,17 +582,10 @@ const contentMutations = [
   },
 ];
 
-function seedOwnedFixture(fixture) {
-  mutateDatabase(fixtureSql(fixture));
-  mutateDatabase(
-    `BEGIN; SET LOCAL ROLE authenticated; SET LOCAL request.jwt.claims='{"sub":"${fixture.user}","role":"authenticated"}'; SELECT public.send_operator_message(${q(fixture.conversation)},'claim',NULL); COMMIT;`,
-  );
-}
-
 async function scenarioContentMutationRevokeRace(operation, revokeFirst) {
   return runFixtureScenario(
-    async (fixture, openSession) => {
-      const mutation = openSession(
+    async (fixture, openSession, openWorkerRequest) => {
+      const mutation = await openWorkerRequest(
         `${operation.label}_${revokeFirst ? "revoke_first" : "write_first"}`,
       );
       const revoke = openSession(`${operation.label}_${revokeFirst ? "revoke" : "revoke_second"}`);
@@ -588,9 +594,7 @@ async function scenarioContentMutationRevokeRace(operation, revokeFirst) {
           `BEGIN; DELETE FROM public.character_operator_assignments WHERE character_id=${q(fixture.character)} AND operator_id=${q(fixture.operator)};`,
         );
         const mutationPid = Number((await mutation.ok("SELECT pg_backend_pid();")).lines.at(-1));
-        const pending = mutation.query(
-          `BEGIN; SET LOCAL ROLE authenticated; SET LOCAL request.jwt.claims='{"sub":"${fixture.user}","role":"authenticated"}'; ${operation.sql(fixture)}`,
-        );
+        const pending = mutation.query(operation.sql(fixture));
         await waitBlocked(mutationPid);
         await revoke.ok("COMMIT;");
         const result = await pending;
@@ -599,9 +603,7 @@ async function scenarioContentMutationRevokeRace(operation, revokeFirst) {
         await mutation.ok("ROLLBACK;");
         assert.equal(Number(json(`SELECT ${operation.count(fixture)};`)), 0);
       } else {
-        await mutation.ok(
-          `BEGIN; SET LOCAL ROLE authenticated; SET LOCAL request.jwt.claims='{"sub":"${fixture.user}","role":"authenticated"}'; ${operation.sql(fixture)}`,
-        );
+        await mutation.ok(operation.sql(fixture));
         const revokePid = Number((await revoke.ok("SELECT pg_backend_pid();")).lines.at(-1));
         const pending = revoke.query(
           `BEGIN; DELETE FROM public.character_operator_assignments WHERE character_id=${q(fixture.character)} AND operator_id=${q(fixture.operator)}; COMMIT;`,
@@ -618,8 +620,8 @@ async function scenarioContentMutationRevokeRace(operation, revokeFirst) {
 }
 
 async function scenarioAuthorityRevokeVsSend(kind, revokeFirst) {
-  return runFixtureScenario(async (fixture, openSession) => {
-    const send = openSession(`${kind}_${revokeFirst ? "revoke_first" : "send_first"}`);
+  return runFixtureScenario(async (fixture, openSession, openWorkerRequest) => {
+    const send = await openWorkerRequest(`${kind}_${revokeFirst ? "revoke_first" : "send_first"}`);
     const revoke = openSession(`${kind}_revoke`);
     const revokeSql =
       kind === "role"
@@ -629,7 +631,7 @@ async function scenarioAuthorityRevokeVsSend(kind, revokeFirst) {
       await revoke.ok(`BEGIN; ${revokeSql}`);
       const sendPid = Number((await send.ok("SELECT pg_backend_pid();")).lines.at(-1));
       const pending = send.query(
-        `BEGIN; SET LOCAL ROLE authenticated; SET LOCAL request.jwt.claims='{"sub":"${fixture.user}","role":"authenticated"}'; SELECT public.send_operator_message(${q(fixture.conversation)},'must fail',NULL);`,
+        `SELECT public.send_operator_message(${q(fixture.conversation)},'must fail',NULL);`,
       );
       await waitBlocked(sendPid);
       await revoke.ok("COMMIT;");
@@ -647,7 +649,7 @@ async function scenarioAuthorityRevokeVsSend(kind, revokeFirst) {
       );
     } else {
       await send.ok(
-        `BEGIN; SET LOCAL ROLE authenticated; SET LOCAL request.jwt.claims='{"sub":"${fixture.user}","role":"authenticated"}'; SELECT public.send_operator_message(${q(fixture.conversation)},'commits first',NULL);`,
+        `SELECT public.send_operator_message(${q(fixture.conversation)},'commits first',NULL);`,
       );
       const revokePid = Number((await revoke.ok("SELECT pg_backend_pid();")).lines.at(-1));
       const pending = revoke.query(`BEGIN; ${revokeSql} COMMIT;`);

@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
+  acquireOperatorWindow,
   assertSafeBusinessError,
   assertNoFixtureEvents,
   createServiceClient,
@@ -18,6 +19,7 @@ import {
   signInSyntheticUser,
   runCleanupSteps,
   type HttpClient,
+  type OperatorWindowRpc,
 } from "./v4_3_http_fixtures";
 
 const ids = {
@@ -48,10 +50,12 @@ suite("V4-3-C HTTP NEW authorization", () => {
   const users: Array<{ id: string; email: string }> = [];
   let ownerClient: HttpClient;
   let otherClient: HttpClient;
-  let assigned: HttpClient;
-  let unassigned: HttpClient;
-  let blocked: HttpClient;
-  let competing: HttpClient;
+  let separateTab: HttpClient;
+  let displacedWrite: OperatorWindowRpc;
+  let assignedWrite: OperatorWindowRpc;
+  let competingWrite: OperatorWindowRpc;
+  let unassignedRead: OperatorWindowRpc;
+  let blockedRead: OperatorWindowRpc;
 
   beforeAll(async () => {
     admin = createServiceClient();
@@ -116,10 +120,20 @@ suite("V4-3-C HTTP NEW authorization", () => {
         created_by_operator_id: ids.blockedOperator,
       }),
     ]);
-    assigned = await signInSyntheticUser(emails.assigned, assignedUser.password);
-    unassigned = await signInSyntheticUser(emails.unassigned, unassignedUser.password);
-    blocked = await signInSyntheticUser(emails.blocked, blockedUser.password);
-    competing = await signInSyntheticUser(emails.competing, competingUser.password);
+    const assigned = await signInSyntheticUser(emails.assigned, assignedUser.password);
+    const unassigned = await signInSyntheticUser(emails.unassigned, unassignedUser.password);
+    const blocked = await signInSyntheticUser(emails.blocked, blockedUser.password);
+    const competing = await signInSyntheticUser(emails.competing, competingUser.password);
+    unassignedRead = await acquireOperatorWindow(unassigned, unassignedUser.user.id);
+    blockedRead = await acquireOperatorWindow(blocked, blockedUser.user.id);
+    competingWrite = await acquireOperatorWindow(competing, competingUser.user.id);
+    displacedWrite = await acquireOperatorWindow(assigned, assignedUser.user.id);
+    expect(await displacedWrite("operator_work_window_current", {})).toMatchObject({
+      data: true,
+      error: null,
+    });
+    separateTab = await signInSyntheticUser(emails.assigned, assignedUser.password);
+    assignedWrite = await acquireOperatorWindow(separateTab, assignedUser.user.id);
     ownerClient = await signInSyntheticUser(emails.owner, owner.password);
     otherClient = await signInSyntheticUser(emails.other, other.password);
   });
@@ -219,26 +233,61 @@ suite("V4-3-C HTTP NEW authorization", () => {
   });
 
   it("filters NEW queue by assignment and operator block", async () => {
-    const assignedResult = await assigned.rpc("get_operator_new_queue");
+    const assignedResult = await assignedWrite("get_operator_new_queue", {});
     expect(assignedResult.error).toBeNull();
     expect(assignedResult.data).toHaveLength(1);
     expect(assignedResult.data?.[0]?.work_item_id).toBe(ids.workItem);
 
-    const unassignedResult = await unassigned.rpc("get_operator_new_queue");
+    const unassignedResult = await unassignedRead("get_operator_new_queue", {});
     expect(unassignedResult.error).toBeNull();
     expect(unassignedResult.data).toHaveLength(0);
 
-    const blockedResult = await blocked.rpc("get_operator_new_queue");
+    const blockedResult = await blockedRead("get_operator_new_queue", {});
     expect(blockedResult.error).toBeNull();
     expect(blockedResult.data).toHaveLength(0);
   });
 
+  it("replaces the old grant, rejecting stale and headerless claims without losing the winner", async () => {
+    expect(await displacedWrite("operator_work_window_current", {})).toMatchObject({
+      data: false,
+      error: null,
+    });
+    for (const result of [
+      await displacedWrite("claim_new_conversation", { _work_item_id: ids.workItem }),
+      await displacedWrite("operator_heartbeat", {}),
+    ]) {
+      expect(result.error?.code).toBe("42501");
+      expect(result.error?.message).toContain("operator_work_window_required");
+    }
+    const denied = await separateTab.rpc("claim_new_conversation", { _work_item_id: ids.workItem });
+    expect(denied.error?.code).toBe("42501");
+    expect(denied.error?.message).toContain("operator_work_window_required");
+    expect(await displacedWrite("release_operator_work_window", {})).toMatchObject({
+      data: false,
+      error: null,
+    });
+    expect(await assignedWrite("operator_work_window_current", {})).toMatchObject({
+      data: true,
+      error: null,
+    });
+  });
+
+  it("does not return fresh queue data to the displaced worker window", async () => {
+    const stale = await displacedWrite("get_operator_new_queue", {});
+    if (stale.error) {
+      expect(stale.error.code).toBe("42501");
+      expect(stale.data).toBeNull();
+    } else {
+      expect(stale.data).toEqual([]);
+    }
+  });
+
   it("allows one assigned claim and rejects a competing operator", async () => {
-    const claim = await assigned.rpc("claim_new_conversation", { _work_item_id: ids.workItem });
+    const claim = await assignedWrite("claim_new_conversation", { _work_item_id: ids.workItem });
     expect(claim.error).toBeNull();
     expect(claim.data).toMatchObject({ claimed: true, already_claimed: false });
 
-    const competingClaim = await competing.rpc("claim_new_conversation", {
+    const competingClaim = await competingWrite("claim_new_conversation", {
       _work_item_id: ids.workItem,
     });
     assertSafeBusinessError(competingClaim.error, "conversation_already_claimed");

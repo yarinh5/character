@@ -170,6 +170,79 @@ afterEach(() => {
 });
 
 describe("admin character media read states", () => {
+  it("filters the unique global and character union together with tags and search", async () => {
+    const shared = mediaAsset("asset-shared", "Shared Portrait", "tag-two", {
+      is_global: true,
+      character_ids: ["character-b", "character-a"],
+    });
+    const general = mediaAsset("asset-global", "Global Only", "tag-one", {
+      is_global: true,
+      character_ids: ["character-b"],
+      media_tags: [],
+    });
+    const unrelated = mediaAsset("other", "Other only", "tag-one", {
+      character_ids: ["character-b"],
+    });
+    setDefaultReads([alpha, shared, general, unrelated]);
+    renderMedia();
+    await loadedAsset();
+    expect(screen.getByRole("radio", { name: "כל התיקיות" })).toBeChecked();
+    expect(screen.getAllByText("Shared Portrait")).toHaveLength(1);
+    expect(screen.getByText("Global Only")).toBeInTheDocument();
+    expect(screen.queryByText("Other only")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("radio", { name: "תיקיית הדמות" }));
+    expect(screen.getByText("Alpha Portrait")).toBeInTheDocument();
+    expect(screen.getByText("Shared Portrait")).toBeInTheDocument();
+    expect(screen.queryByText("Global Only")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("radio", { name: "תיקייה כללית" }));
+    expect(screen.queryByText("Alpha Portrait")).not.toBeInTheDocument();
+    expect(screen.getByText("Global Only")).toBeInTheDocument();
+    expect(screen.getByText("Shared Portrait")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "portrait" } });
+    expect(screen.queryByText("Global Only")).not.toBeInTheDocument();
+    expect(screen.queryByText("Alpha Portrait")).not.toBeInTheDocument();
+    expect(screen.getByText("Shared Portrait")).toBeInTheDocument();
+    const tagFilter = screen.getByRole("combobox", { name: "סינון לפי תגית" });
+    fireEvent.keyDown(tagFilter, { key: "ArrowDown" });
+    fireEvent.click(await screen.findByRole("option", { name: "תגית אחת" }));
+    expect(screen.getByText("לא נמצאו נכסים התואמים למסננים.")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "איפוס מסננים" }));
+    expect(screen.getByRole("radio", { name: "כל התיקיות" })).toBeChecked();
+    expect(screen.getByText("Alpha Portrait")).toBeInTheDocument();
+    expect(screen.getByText("Global Only")).toBeInTheDocument();
+    expect(mutationCalls()).toEqual([]);
+    expect(io.invoke).not.toHaveBeenCalled();
+  });
+
+  it("leaves a shared asset in the general folder after removing the current assignment", async () => {
+    const shared = { ...alpha, is_global: true, character_ids: ["character-a", "character-b"] };
+    setDefaultReads([shared]);
+    renderMedia();
+    await loadedAsset();
+    fireEvent.click(screen.getByRole("radio", { name: "תיקיית הדמות" }));
+    setDefaultReads([{ ...shared, character_ids: ["character-b"], media_tags: [] }]);
+    fireEvent.click(screen.getByRole("button", { name: "הסר מהדמות" }));
+    expect(await screen.findByText("לא נמצאו נכסים התואמים למסננים.")).toBeInTheDocument();
+    expect(screen.queryByText("Alpha Portrait")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("radio", { name: "תיקייה כללית" }));
+    expect(screen.getByText("Alpha Portrait")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "שייך לדמות" })).toBeEnabled();
+    expect(mutationCalls()).toEqual([
+      [
+        "set_admin_media_asset_assignments",
+        {
+          _asset_id: "asset-alpha",
+          _character_ids: ["character-b"],
+          _media_tag_ids: [],
+          _is_global: true,
+        },
+      ],
+    ]);
+    expect(io.invoke).not.toHaveBeenCalled();
+  });
+
   it("uploads through the configured gateway before processing the signed asset", async () => {
     vi.stubEnv("VITE_SUPABASE_URL", "http://127.0.0.1:62021");
     const put = vi.fn().mockResolvedValue({ ok: true });
@@ -367,6 +440,10 @@ describe("admin character media read states", () => {
   it("does not let a late read from the previous character replace the current view", async () => {
     const oldAssets = deferred<RpcReply>();
     const oldTags = deferred<RpcReply>();
+    const assetB = mediaAsset("asset-b", "דמות ב בלבד", tagOne.id, {
+      character_ids: ["character-b"],
+      media_tags: [{ character_id: "character-b", id: tagOne.id, name: tagOne.name }],
+    });
     io.rpc.mockImplementation((name, args) => {
       const characterId = args?._character_id;
       if (characterId === "character-a") {
@@ -374,7 +451,7 @@ describe("admin character media read states", () => {
       }
       return Promise.resolve(
         name === "get_admin_character_media_assets"
-          ? { data: [mediaAsset("asset-b", "דמות ב בלבד")], error: null }
+          ? { data: [assetB], error: null }
           : { data: [tagOne], error: null },
       );
     });
@@ -393,7 +470,7 @@ describe("admin character media read states", () => {
     );
     expect(await screen.findByText("דמות ב בלבד")).toBeInTheDocument();
     await act(async () => {
-      oldAssets.resolve({ data: [alpha], error: null });
+      oldAssets.resolve({ data: [{ ...alpha, is_global: true }], error: null });
       oldTags.resolve({ data: [tagTwo], error: null });
     });
     expect(screen.getByText("דמות ב בלבד")).toBeInTheDocument();

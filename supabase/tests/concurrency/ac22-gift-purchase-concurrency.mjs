@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { assertConcurrencyMigrationVersions } from "./migration-inventory.mjs";
 import { discoverConcurrencyTarget, resolveConcurrencyBinding } from "./local-target.mjs";
+import { exerciseWorkerHeartbeats } from "./operator-work-window.mjs";
 
 const binding = resolveConcurrencyBinding();
 assert.ok(
@@ -221,14 +222,6 @@ async function authenticate(session, userId = ids.client) {
   );
 }
 
-async function heartbeatFromTab(session) {
-  await authenticate(session, ids.operatorUser1);
-  const presence = await session.json("SELECT public.operator_heartbeat();");
-  assert.equal(presence.operator_id, ids.operator1);
-  assert.equal(presence.presence_status, "online");
-  await session.ok("COMMIT;");
-}
-
 const purchaseSql = (key) =>
   `SELECT public.purchase_attachment_gift(${quote(ids.attachment)},${quote(ids.gift)},${quote(key)});`;
 
@@ -415,7 +408,7 @@ try {
   await observer.ok(
     `UPDATE public.operators SET presence_status='offline' WHERE id=${quote(ids.operator1)};`,
   );
-  await Promise.all([heartbeatFromTab(first), heartbeatFromTab(second)]);
+  await exerciseWorkerHeartbeats(first, second, ids.operatorUser1, ids.operator1);
   await authenticate(first);
   await authenticate(second);
   const firstReceipt = await first.json(purchaseSql(ids.purchaseKey));

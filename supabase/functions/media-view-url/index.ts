@@ -1,7 +1,7 @@
 import { browserPostHeaders } from "../_shared/browser-post.ts";
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
-import { signTimedMedia } from "../_shared/timed-media-signing.ts";
+import { finalGiftFrame, signTimedMedia } from "../_shared/timed-media-signing.ts";
 
 type CharacterMediaTarget =
   | { targetKind: "message_attachment"; targetId: string; ttlSeconds: 60 }
@@ -23,14 +23,14 @@ type StickerConversationTarget = {
   ttlSeconds: 60;
 };
 
-type AdminStickerTarget = {
-  targetKind: "admin_sticker_preview";
+type CatalogStickerTarget = {
+  targetKind: "admin_sticker_preview" | "reward_sticker";
   stickerId: string;
   ttlSeconds: 60;
 };
 
 type Target =
-  CharacterMediaTarget | StickerMessageTarget | StickerConversationTarget | AdminStickerTarget;
+  CharacterMediaTarget | StickerMessageTarget | StickerConversationTarget | CatalogStickerTarget;
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -82,11 +82,11 @@ function parseTarget(body: unknown): Target | null {
   }
 
   if (
-    value.kind === "admin_sticker_preview" &&
+    (value.kind === "admin_sticker_preview" || value.kind === "reward_sticker") &&
     typeof value.sticker_id === "string" &&
     UUID_PATTERN.test(value.sticker_id)
   ) {
-    return { targetKind: "admin_sticker_preview", stickerId: value.sticker_id, ttlSeconds: 60 };
+    return { targetKind: value.kind, stickerId: value.sticker_id, ttlSeconds: 60 };
   }
 
   if (
@@ -211,7 +211,36 @@ Deno.serve(async (request) => {
     if (accessExpiry !== undefined) {
       if (typeof accessExpiry !== "string")
         return errorResponse(404, "media_not_available", headers);
-      const signed = await signTimedMedia(Date.parse(accessExpiry), ttl, sign);
+      const deadline = Date.parse(accessExpiry);
+      if (resolved.gift_session === true && deadline - Date.now() < 1000) {
+        const frame = await finalGiftFrame(
+          deadline,
+          async () => {
+            const result = await trusted.storage.from(bucket).download(path);
+            return result.error ? null : result.data;
+          },
+          async () => {
+            const check = await trusted.rpc("resolve_message_attachment_media_for_server", {
+              _actor_user_id: userData.user.id,
+              _attachment_id: target.targetId,
+            });
+            const current = check.data;
+            return (
+              !check.error &&
+              current?.gift_session === true &&
+              current.bucket === bucket &&
+              current.path === path &&
+              current.access_expires_at === accessExpiry
+            );
+          },
+        );
+        if (!frame) return errorResponse(404, "media_not_available", headers);
+        headers.set("Content-Type", "application/octet-stream");
+        headers.set("Cache-Control", "private, no-store");
+        headers.set("X-Content-Type-Options", "nosniff");
+        return new Response(frame, { headers });
+      }
+      const signed = await signTimedMedia(deadline, ttl, sign);
       if (!signed) return errorResponse(404, "media_not_available", headers);
       return new Response(JSON.stringify(signed), {
         status: 200,
@@ -242,11 +271,16 @@ Deno.serve(async (request) => {
             _conversation_id: target.conversationId,
             _sticker_id: target.stickerId,
           })
-        : target.targetKind === "admin_sticker_preview"
-          ? await trusted.rpc("resolve_admin_sticker_object_path_for_server", {
-              _actor_user_id: userData.user.id,
-              _sticker_id: target.stickerId,
-            })
+        : target.targetKind === "admin_sticker_preview" || target.targetKind === "reward_sticker"
+          ? await trusted.rpc(
+              target.targetKind === "reward_sticker"
+                ? "resolve_reward_sticker_for_server"
+                : "resolve_admin_sticker_object_path_for_server",
+              {
+                _actor_user_id: userData.user.id,
+                _sticker_id: target.stickerId,
+              },
+            )
           : await trusted.rpc("resolve_character_media_preview_path_for_server", {
               _actor_user_id: userData.user.id,
               _target_kind: target.targetKind,
@@ -260,7 +294,8 @@ Deno.serve(async (request) => {
   const bucket =
     target.targetKind === "message_sticker" ||
     target.targetKind === "conversation_sticker" ||
-    target.targetKind === "admin_sticker_preview"
+    target.targetKind === "admin_sticker_preview" ||
+    target.targetKind === "reward_sticker"
       ? "sticker-media"
       : "character-media";
   const { data: signedUrl, error: signError } = await trusted.storage

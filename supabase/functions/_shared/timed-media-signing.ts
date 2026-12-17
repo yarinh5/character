@@ -33,3 +33,18 @@ export async function signTimedMedia(
   }
   return null;
 }
+
+// Storage signs whole seconds only. Never round the last fraction up or hand
+// out a reusable URL. Recheck authorization before releasing the derivative.
+export async function finalGiftFrame(
+  deadline: number,
+  load: () => Promise<Blob | null>,
+  authorized: () => Promise<boolean>,
+  now = Date.now,
+): Promise<Blob | null> {
+  const left = deadline - now();
+  if (!(left > 0 && left < 1000)) return null;
+  const image = await load();
+  if (!image?.size || now() >= deadline || !(await authorized())) return null;
+  return now() < deadline ? image : null;
+}

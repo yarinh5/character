@@ -83,10 +83,13 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllEnvs());
 
 describe("client media upload", () => {
-  it("shows the one-credit price before the client chooses an image", () => {
+  it("shows the ten-credit price before the client chooses an image", async () => {
     renderUpload();
 
-    expect(screen.getByRole("button", { name: "שליחת תמונה (קרדיט אחד)" })).toBeEnabled();
+    const button = screen.getByRole("button", { name: "שליחת תמונה (10 קרדיטים)" });
+    expect(button).toBeEnabled();
+    fireEvent.focus(button);
+    expect(await screen.findByRole("tooltip")).toHaveTextContent("שליחת תמונה (10 קרדיטים)");
   });
 
   it("uploads and finalizes once before publishing the returned message", async () => {
@@ -252,7 +255,7 @@ describe("client media upload", () => {
         "העלאת התמונה נכשלה. אפשר לבחור אותה שוב.",
       ),
     );
-    expect(screen.getByRole("button", { name: "שליחת תמונה (קרדיט אחד)" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "שליחת תמונה (10 קרדיטים)" })).toBeEnabled();
     expect(io.invoke).toHaveBeenCalledTimes(1);
     expect(onSent).not.toHaveBeenCalled();
   });

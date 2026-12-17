@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
+  acquireOperatorWindow,
   assertSafeBusinessError,
   assertNoFixtureEvents,
   createAnonymousClient,
@@ -20,6 +21,7 @@ import {
   setRole,
   signInSyntheticUser,
   type HttpClient,
+  type OperatorWindowRpc,
 } from "./v4_3_http_fixtures";
 
 const ids = {
@@ -61,6 +63,9 @@ suite("V4-3-E1 HTTP active NEW responsibility", () => {
   let other: HttpClient;
   let adminWorker: HttpClient;
   let unassigned: HttpClient;
+  let ownerWrite: OperatorWindowRpc;
+  let otherWrite: OperatorWindowRpc;
+  let unassignedWrite: OperatorWindowRpc;
   let anonymous: HttpClient;
   const successfulMessageIds: string[] = [];
 
@@ -255,6 +260,11 @@ suite("V4-3-E1 HTTP active NEW responsibility", () => {
       signInSyntheticUser(emails.adminWorker, adminUser.password),
       signInSyntheticUser(emails.unassigned, unassignedUser.password),
     ]);
+    [ownerWrite, otherWrite, unassignedWrite] = await Promise.all([
+      acquireOperatorWindow(owner, ownerUser.user.id),
+      acquireOperatorWindow(other, otherUser.user.id),
+      acquireOperatorWindow(unassigned, unassignedUser.user.id),
+    ]);
     anonymous = createAnonymousClient();
   });
 
@@ -426,21 +436,21 @@ suite("V4-3-E1 HTTP active NEW responsibility", () => {
       .select("status");
     expect(directStatus.error?.code).toBe("42501");
 
-    const assignedStatus = await owner.rpc("update_operator_conversation_status", {
+    const assignedStatus = await ownerWrite("update_operator_conversation_status", {
       _conversation_id: ids.ownedConversation,
       _status: "waiting",
     });
     expect(assignedStatus.error).toBeNull();
     expect(assignedStatus.data).toMatchObject({ status: "waiting" });
 
-    const assignedRestore = await owner.rpc("update_operator_conversation_status", {
+    const assignedRestore = await ownerWrite("update_operator_conversation_status", {
       _conversation_id: ids.ownedConversation,
       _status: "open",
     });
     expect(assignedRestore.error).toBeNull();
     expect(assignedRestore.data).toMatchObject({ status: "open" });
 
-    const unassignedStatus = await unassigned.rpc("update_operator_conversation_status", {
+    const unassignedStatus = await unassignedWrite("update_operator_conversation_status", {
       _conversation_id: ids.ownedConversation,
       _status: "waiting",
     });
@@ -494,7 +504,7 @@ suite("V4-3-E1 HTTP active NEW responsibility", () => {
   it("rejects another assigned Operator and an Admin Worker without side effects", async () => {
     const expectedCycleId = await activeCycleId(ids.ownedConversation);
     const beforeOther = await sideEffectCounts();
-    const missingToken = await other.rpc("send_operator_message", {
+    const missingToken = await otherWrite("send_operator_message", {
       _conversation_id: ids.ownedConversation,
       _content: "v4_3_e1_other_missing_token",
       _expected_cycle_id: null,
@@ -502,7 +512,7 @@ suite("V4-3-E1 HTTP active NEW responsibility", () => {
     assertSafeBusinessError(missingToken.error, "handling_cycle_token_invalid");
     expect(await sideEffectCounts()).toEqual(beforeOther);
 
-    const otherResult = await other.rpc("send_operator_message", {
+    const otherResult = await otherWrite("send_operator_message", {
       _conversation_id: ids.ownedConversation,
       _content: "v4_3_e1_other_blocked",
       _expected_cycle_id: expectedCycleId,
@@ -521,7 +531,7 @@ suite("V4-3-E1 HTTP active NEW responsibility", () => {
   }, 15_000);
 
   it("allows the active-cycle owner to send", async () => {
-    const result = await owner.rpc("send_operator_message", {
+    const result = await ownerWrite("send_operator_message", {
       _conversation_id: ids.ownedConversation,
       _content: "v4_3_e1_owner_allowed",
       _expected_cycle_id: await activeCycleId(ids.ownedConversation),
@@ -543,14 +553,14 @@ suite("V4-3-E1 HTTP active NEW responsibility", () => {
     expect(shadow.handling_sequence).toBeGreaterThan(0);
     expect(await activeCycleId(ids.ownedConversation)).toBe(shadow.handling_cycle_id);
 
-    const staleToken = await owner.rpc("send_operator_message", {
+    const staleToken = await ownerWrite("send_operator_message", {
       _conversation_id: ids.ownedConversation,
       _content: "v4_3_e1_owner_stale_token",
       _expected_cycle_id: "00000000-0000-4000-8000-000000070799",
     });
     assertSafeBusinessError(staleToken.error, "handling_cycle_token_invalid");
 
-    const secondOwnerResult = await owner.rpc("send_operator_message", {
+    const secondOwnerResult = await ownerWrite("send_operator_message", {
       _conversation_id: ids.ownedConversation,
       _content: "v4_3_e1_owner_second_allowed",
       _expected_cycle_id: shadow.handling_cycle_id,
@@ -578,7 +588,7 @@ suite("V4-3-E1 HTTP active NEW responsibility", () => {
   });
 
   it("returns the authoritative cycle token and replays the same claim", async () => {
-    const first = await owner.rpc("claim_new_conversation", {
+    const first = await ownerWrite("claim_new_conversation", {
       _work_item_id: ids.claimWorkItem,
     });
     expect(first.error).toBeNull();
@@ -586,7 +596,7 @@ suite("V4-3-E1 HTTP active NEW responsibility", () => {
     const firstCycleId = String((first.data as { cycle_id: string }).cycle_id);
     expect(firstCycleId).toMatch(/^[0-9a-f-]{36}$/i);
 
-    const retry = await owner.rpc("claim_new_conversation", {
+    const retry = await ownerWrite("claim_new_conversation", {
       _work_item_id: ids.claimWorkItem,
     });
     expect(retry.error).toBeNull();
@@ -615,21 +625,21 @@ suite("V4-3-E1 HTTP active NEW responsibility", () => {
 
   it("allows an assigned Operator to send after the owner explicitly releases responsibility", async () => {
     const releasedCycleId = await activeCycleId(ids.releasedConversation);
-    const released = await owner.rpc("release_operator_conversation", {
+    const released = await ownerWrite("release_operator_conversation", {
       _conversation_id: ids.releasedConversation,
       _reason: "released",
     });
     expect(released.error).toBeNull();
     expect(released.data).toMatchObject({ released: true });
 
-    const staleResult = await other.rpc("send_operator_message", {
+    const staleResult = await otherWrite("send_operator_message", {
       _conversation_id: ids.releasedConversation,
       _content: "v4_3_e1_post_release_stale_token",
       _expected_cycle_id: releasedCycleId,
     });
     assertSafeBusinessError(staleResult.error, "handling_cycle_token_invalid");
 
-    const result = await other.rpc("send_operator_message", {
+    const result = await otherWrite("send_operator_message", {
       _conversation_id: ids.releasedConversation,
       _content: "v4_3_e1_post_release_allowed",
       _expected_cycle_id: null,

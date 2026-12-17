@@ -146,6 +146,7 @@ SELECT is(
 );
 
 SET LOCAL "request.jwt.claim.sub" = '00000000-0000-4000-8000-000000000201';
+SELECT set_config('request.headers', set_config('fixture.worker_1', jsonb_build_object('x-operator-window', public.acquire_operator_work_window()->>'window_token')::text, true), true) IS NOT NULL;
 SELECT is(auth.uid(), '00000000-0000-4000-8000-000000000201'::uuid, 'Assigned Operator JWT resolves to auth.uid');
 SELECT is(
   (SELECT count(*) FROM public.get_operator_new_queue()),
@@ -154,6 +155,7 @@ SELECT is(
 );
 
 SET LOCAL "request.jwt.claim.sub" = '00000000-0000-4000-8000-000000000202';
+SELECT set_config('request.headers', jsonb_build_object('x-operator-window', public.acquire_operator_work_window()->>'window_token')::text, true) IS NOT NULL;
 SELECT is(
   (SELECT count(*) FROM public.get_operator_new_queue()),
   0::bigint,
@@ -161,6 +163,7 @@ SELECT is(
 );
 
 SET LOCAL "request.jwt.claim.sub" = '00000000-0000-4000-8000-000000000203';
+SELECT set_config('request.headers', jsonb_build_object('x-operator-window', public.acquire_operator_work_window()->>'window_token')::text, true) IS NOT NULL;
 SELECT is(
   (SELECT count(*) FROM public.get_operator_new_queue()),
   0::bigint,
@@ -168,6 +171,7 @@ SELECT is(
 );
 
 SET LOCAL "request.jwt.claim.sub" = '00000000-0000-4000-8000-000000000201';
+SELECT set_config('request.headers', current_setting('fixture.worker_1'), true) IS NOT NULL;
 SELECT is(
   (public.claim_new_conversation(
     '00000000-0000-4000-8000-000000006001'::uuid
@@ -185,6 +189,7 @@ SELECT is(
 SET LOCAL ROLE authenticated;
 SET LOCAL "request.jwt.claim.role" = 'authenticated';
 SET LOCAL "request.jwt.claim.sub" = '00000000-0000-4000-8000-000000000204';
+SELECT set_config('request.headers', set_config('fixture.worker_4', jsonb_build_object('x-operator-window', public.acquire_operator_work_window()->>'window_token')::text, true), true) IS NOT NULL;
 SELECT throws_like(
   $$SELECT public.claim_new_conversation('00000000-0000-4000-8000-000000006001'::uuid)$$,
   'conversation_already_claimed',

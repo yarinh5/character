@@ -36,7 +36,8 @@ export const adminCreateInvite = createServerFn({ method: "POST" })
       .object({
         email: z.string().email().max(255),
         full_name: z.string().trim().min(1).max(120),
-        character_ids: z.array(z.string().uuid()).max(50).default([]),
+        character_ids: z.array(z.string().uuid()).default([]),
+        excluded_character_ids: z.array(z.string().uuid()).optional(),
       })
       .parse(d),
   )
@@ -56,12 +57,14 @@ export const adminCreateInvite = createServerFn({ method: "POST" })
         email: data.email.toLowerCase(),
         full_name: data.full_name,
         character_ids: data.character_ids,
+        ...(data.excluded_character_ids && { excluded_character_ids: data.excluded_character_ids }),
         token_hash,
         invited_by: context.userId,
       })
       .select("id")
       .single();
     if (error) throw new Error(error.message);
+    if (!row?.id) throw new Error("invite_creation_not_confirmed");
 
     await confirm(row.id);
 

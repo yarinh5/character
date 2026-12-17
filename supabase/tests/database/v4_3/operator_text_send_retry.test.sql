@@ -85,6 +85,7 @@ $$;
 
 SET LOCAL ROLE authenticated;
 SET LOCAL request.jwt.claims = '{"role":"authenticated","sub":"00000000-0000-4000-8000-0000000d0102"}';
+SELECT set_config('request.headers', set_config('fixture.worker_1', jsonb_build_object('x-operator-window', public.acquire_operator_work_window()->>'window_token')::text, true), true) IS NOT NULL;
 SELECT throws_ok(
   $$SELECT public.send_operator_message('00000000-0000-4000-8000-0000000d3101', 'legacy text')$$,
   'P0001', 'handling_cycle_token_required', 'The two-argument compatibility rejection is preserved'
@@ -116,6 +117,7 @@ SELECT throws_ok(
   'P0001', 'handling_cycle_token_invalid', 'An active-cycle request cannot be replayed without its token'
 );
 SET LOCAL request.jwt.claims = '{"role":"authenticated","sub":"00000000-0000-4000-8000-0000000d0103"}';
+SELECT set_config('request.headers', set_config('fixture.worker_2', jsonb_build_object('x-operator-window', public.acquire_operator_work_window()->>'window_token')::text, true), true) IS NOT NULL;
 SELECT throws_ok(
   $$SELECT public.send_operator_message('00000000-0000-4000-8000-0000000d3101', 'Synthetic recovery send', '00000000-0000-4000-8000-0000000d6101', '00000000-0000-4000-8000-0000000d9101')$$,
   'P0001', 'operator_text_send_idempotency_conflict', 'A second assigned operator cannot use the receipt'
@@ -141,6 +143,7 @@ SELECT is((SELECT count(*) FROM public.conversation_handling_cycles WHERE conver
 
 SET LOCAL ROLE authenticated;
 SET LOCAL request.jwt.claims = '{"role":"authenticated","sub":"00000000-0000-4000-8000-0000000d0104"}';
+SET LOCAL request.headers = '{}';
 INSERT INTO operator_retry_response VALUES ('transfer', public.admin_reassign_conversation(
   '00000000-0000-4000-8000-0000000d3101', '00000000-0000-4000-8000-0000000d1103', 'Synthetic clock regression handoff'
 ));
@@ -148,6 +151,7 @@ RESET ROLE;
 
 SET LOCAL ROLE authenticated;
 SET LOCAL request.jwt.claims = '{"role":"authenticated","sub":"00000000-0000-4000-8000-0000000d0102"}';
+SELECT set_config('request.headers', current_setting('fixture.worker_1'), true) IS NOT NULL;
 SELECT throws_ok(
   $$SELECT public.send_operator_message('00000000-0000-4000-8000-0000000d3101', 'Synthetic recovery send', '00000000-0000-4000-8000-0000000d6101', '00000000-0000-4000-8000-0000000d9101')$$,
   'P0001', 'handling_cycle_token_invalid', 'An ended cycle cannot read a receipt or create another message'
@@ -170,6 +174,7 @@ SELECT throws_ok(
   'P0001', 'conversation_not_responsible_operator', 'A backwards clock does not allow the former worker to send'
 );
 SET LOCAL request.jwt.claims = '{"role":"authenticated","sub":"00000000-0000-4000-8000-0000000d0103"}';
+SELECT set_config('request.headers', current_setting('fixture.worker_2'), true) IS NOT NULL;
 SELECT lives_ok(
   $$INSERT INTO operator_retry_response VALUES ('after-transfer', public.send_operator_message(
     '00000000-0000-4000-8000-0000000d3101', 'New owner after a backwards clock step',
@@ -198,6 +203,7 @@ SELECT is((SELECT count(*) FROM public.messages
 
 SET LOCAL ROLE authenticated;
 SET LOCAL request.jwt.claims = '{"role":"authenticated","sub":"00000000-0000-4000-8000-0000000d0104"}';
+SET LOCAL request.headers = '{}';
 INSERT INTO operator_retry_response VALUES ('transfer-back', public.admin_reassign_conversation(
   '00000000-0000-4000-8000-0000000d3101', '00000000-0000-4000-8000-0000000d1102', 'Synthetic second handoff during clock regression'
 ));
@@ -221,6 +227,7 @@ SELECT ok(EXISTS (
 ), 'The successor starts after the preserved end of the previous cycle');
 SET LOCAL ROLE authenticated;
 SET LOCAL request.jwt.claims = '{"role":"authenticated","sub":"00000000-0000-4000-8000-0000000d0102"}';
+SELECT set_config('request.headers', current_setting('fixture.worker_1'), true) IS NOT NULL;
 SELECT lives_ok(
   $$INSERT INTO operator_retry_response VALUES ('after-transfer-back', public.send_operator_message(
     '00000000-0000-4000-8000-0000000d3101', 'Returned owner during a backwards clock step',
@@ -232,6 +239,7 @@ RESET ROLE;
 
 SET LOCAL ROLE service_role;
 SET LOCAL request.jwt.claims = '{"role":"service_role"}';
+SET LOCAL request.headers = '{}';
 SELECT results_eq(
   $$SELECT status FROM public.begin_restore_recovery_for_server(
     '00000000-0000-4000-8000-0000000d9301', 'operator-text-retry-drill', 'fixture-authority',
@@ -241,6 +249,7 @@ SELECT results_eq(
 RESET ROLE;
 SET LOCAL ROLE authenticated;
 SET LOCAL request.jwt.claims = '{"role":"authenticated","sub":"00000000-0000-4000-8000-0000000d0103"}';
+SELECT set_config('request.headers', current_setting('fixture.worker_2'), true) IS NOT NULL;
 SELECT throws_ok(
   $$SELECT public.send_operator_message('00000000-0000-4000-8000-0000000d3102', 'Atomic recovery send', NULL::uuid, '00000000-0000-4000-8000-0000000d9102')$$,
   '42501', 'system_recovery_blocked', 'An existing receipt cannot be read after recovery closes access'

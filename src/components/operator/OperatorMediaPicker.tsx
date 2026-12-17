@@ -1,5 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
-import { Clock3, Eye, Image, LoaderCircle, LockKeyhole, RefreshCw, Send, X } from "lucide-react";
+import {
+  Clock3,
+  Eye,
+  Gift,
+  Image,
+  LoaderCircle,
+  LockKeyhole,
+  RefreshCw,
+  Send,
+  X,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -16,6 +26,7 @@ import {
   SheetTitle,
 } from "@/components/ui/sheet";
 import { Textarea } from "@/components/ui/textarea";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { useMediaViewUrl } from "@/hooks/useMediaViewUrl";
 import {
@@ -36,6 +47,13 @@ type CatalogAsset = OperatorCatalogAsset | AdminCatalogAsset;
 type DeliveryMode = "standard" | "locked";
 type ViewMode = "permanent" | "view_once" | "paid_open";
 type MediaPickerActor = "operator" | "admin";
+
+const mediaFolders = [
+  { id: "all", label: "כל התיקיות" },
+  { id: "global", label: "תיקייה כללית" },
+  { id: "character", label: "תיקיית הדמות" },
+] as const;
+export type MediaFolder = (typeof mediaFolders)[number]["id"];
 
 type ReservationRequest = {
   requestId: number;
@@ -174,8 +192,43 @@ function formatRemaining(milliseconds: number) {
   return `${minutes}:${String(seconds).padStart(2, "0")}`;
 }
 
+export function MediaFolderFilter({
+  value,
+  onChange,
+}: {
+  value: MediaFolder;
+  onChange: (folder: MediaFolder) => void;
+}) {
+  return (
+    <ToggleGroup
+      type="single"
+      dir="rtl"
+      role="radiogroup"
+      aria-label="תיקיות מדיה"
+      className="flex-wrap justify-start"
+      variant="outline"
+      value={value}
+      onValueChange={(next) => {
+        const folder = mediaFolders.find(({ id }) => id === next);
+        if (folder) onChange(folder.id);
+      }}
+    >
+      {mediaFolders.map(({ id, label }) => (
+        <ToggleGroupItem
+          key={id}
+          value={id}
+          className="text-xs data-[state=on]:bg-primary data-[state=on]:text-primary-foreground"
+        >
+          {label}
+        </ToggleGroupItem>
+      ))}
+    </ToggleGroup>
+  );
+}
+
 export function OperatorMediaPicker({
   actor = "operator",
+  characterId,
   conversationId,
   expectedCycleId,
   operatorSendGeneration = 0,
@@ -186,6 +239,7 @@ export function OperatorMediaPicker({
   onSent,
 }: {
   actor?: MediaPickerActor;
+  characterId?: string | null;
   conversationId: string;
   expectedCycleId?: string | null;
   operatorSendGeneration?: number;
@@ -200,15 +254,20 @@ export function OperatorMediaPicker({
   ) => boolean | void;
 }) {
   const isMobile = useIsMobile();
-  const [catalog, setCatalog] = useState<CatalogAsset[]>([]);
+  const [conversationCatalog, setCatalog] = useState<CatalogAsset[]>([]);
   const [catalogState, setCatalogState] = useState<"idle" | "loading" | "error" | "ready">("idle");
   const [selectedTagId, setSelectedTagId] = useState("all");
+  const [folder, setFolder] = useState<MediaFolder>("all");
   const [reservation, setReservation] = useState<SelectedReservation | null>(null);
   const [caption, setCaption] = useState("");
   const [viewMode, setViewMode] = useState<ViewMode>("permanent");
   const [gifts, setGifts] = useState<GiftOption[]>([]);
   const [giftState, setGiftState] = useState<"idle" | "loading" | "error" | "ready">("idle");
   const [selectedGiftId, setSelectedGiftId] = useState<string | null>(null);
+  const selectedGift =
+    viewMode === "paid_open" && giftState === "ready"
+      ? gifts.find((gift) => gift.gift_id === selectedGiftId)
+      : undefined;
   const [pendingReservation, setPendingReservation] = useState<ReservationRequest | null>(null);
   const [sending, setSending] = useState(false);
   const [clock, setClock] = useState(Date.now());
@@ -290,27 +349,29 @@ export function OperatorMediaPicker({
   }, [actor, clearReservation, conversationId]);
 
   const loadGifts = useCallback(async () => {
-    if (actor !== "operator" || giftState === "loading") return;
+    if (giftState === "loading") return;
     setGiftState("loading");
     try {
       const { data, error } = await supabase.rpc("get_conversation_gifts", {
         _conversation_id: conversationId,
       });
+      if (requestScopeRef.current !== requestScope) return;
       if (error) throw error;
       const nextGifts = (data ?? []).filter(
         (gift): gift is GiftOption =>
           typeof gift.gift_id === "string" &&
           typeof gift.name === "string" &&
-          typeof gift.price_credits === "number" &&
+          Number.isSafeInteger(gift.price_credits) &&
           gift.price_credits > 0,
       );
       setGifts(nextGifts);
       setGiftState("ready");
     } catch {
+      if (requestScopeRef.current !== requestScope) return;
       setGifts([]);
       setGiftState("error");
     }
-  }, [actor, conversationId, giftState]);
+  }, [conversationId, giftState, requestScope]);
 
   const releaseReservation = useCallback(
     async (reservationId: string, notify: boolean, detached = false) => {
@@ -360,6 +421,7 @@ export function OperatorMediaPicker({
     setGiftState("idle");
     setCatalogState("idle");
     setSelectedTagId("all");
+    setFolder("all");
     clearReservation();
     setSending(false);
   }, [actor, clearReservation, conversationId, operatorSendGeneration]);
@@ -403,6 +465,16 @@ export function OperatorMediaPicker({
     [clock, reservation],
   );
 
+  const catalog = useMemo(
+    () =>
+      characterId
+        ? conversationCatalog.filter(
+            (asset) => asset.is_global || asset.character_ids.includes(characterId),
+          )
+        : conversationCatalog,
+    [characterId, conversationCatalog],
+  );
+
   const availableTags = useMemo(() => {
     if (actor !== "operator") return [];
     const tags = new Map<string, CatalogTag>();
@@ -415,10 +487,20 @@ export function OperatorMediaPicker({
 
   const visibleCatalog = useMemo(
     () =>
-      selectedTagId === "all"
-        ? catalog
-        : catalog.filter((asset) => getCatalogTags(asset).some((tag) => tag.id === selectedTagId)),
-    [catalog, selectedTagId],
+      catalog.filter((asset) => {
+        if (folder === "global" && !asset.is_global) return false;
+        if (folder === "character") {
+          // The conversation RPC guarantees membership only for non-global rows.
+          const assigned = characterId
+            ? asset.character_ids.includes(characterId)
+            : !asset.is_global;
+          if (!assigned) return false;
+        }
+        return (
+          selectedTagId === "all" || getCatalogTags(asset).some((tag) => tag.id === selectedTagId)
+        );
+      }),
+    [catalog, characterId, folder, selectedTagId],
   );
 
   useEffect(() => {
@@ -563,7 +645,7 @@ export function OperatorMediaPicker({
       toast.error("אי אפשר לשלוח לפני שהתצוגה המקדימה נטענת בהצלחה");
       return;
     }
-    if (viewMode === "paid_open" && !selectedGiftId) {
+    if (viewMode === "paid_open" && !selectedGift) {
       toast.error("יש לבחור מתנה מדויקת לפתיחת התמונה");
       return;
     }
@@ -575,42 +657,24 @@ export function OperatorMediaPicker({
     );
     activeSendRequestRef.current = ticket.requestId;
     setSending(true);
+    const mediaArgs = buildOperatorMediaSendArgs({
+      accessMode: reservation.accessMode,
+      caption,
+      expectedCycleId,
+      reservationId: reservation.reservationId,
+      viewMode,
+    });
     const { data, error } =
-      actor === "admin"
-        ? await supabase.rpc("send_operator_media_message", {
-            _reservation_id: reservation.reservationId,
-            _caption: caption.trim(),
-            _view_mode: "permanent",
-            _expected_cycle_id: expectedCycleId ?? null,
-          })
-        : reservation.accessMode === "locked"
-          ? await supabase.rpc(
-              "send_operator_locked_media_message",
-              buildOperatorMediaSendArgs({
-                accessMode: reservation.accessMode,
-                caption,
-                expectedCycleId,
-                reservationId: reservation.reservationId,
-                viewMode,
-              }),
-            )
-          : viewMode === "paid_open"
-            ? await supabase.rpc("send_operator_gift_media_message", {
-                _reservation_id: reservation.reservationId,
-                _gift_id: selectedGiftId ?? "",
-                _caption: caption.trim(),
-                _expected_cycle_id: expectedCycleId ?? null,
-              })
-            : await supabase.rpc(
-                "send_operator_media_message",
-                buildOperatorMediaSendArgs({
-                  accessMode: reservation.accessMode,
-                  caption,
-                  expectedCycleId,
-                  reservationId: reservation.reservationId,
-                  viewMode,
-                }),
-              );
+      reservation.accessMode === "locked"
+        ? await supabase.rpc("send_operator_locked_media_message", mediaArgs)
+        : selectedGift
+          ? await supabase.rpc("send_operator_gift_media_message", {
+              _reservation_id: reservation.reservationId,
+              _gift_id: selectedGift.gift_id,
+              _caption: caption.trim(),
+              _expected_cycle_id: expectedCycleId ?? null,
+            })
+          : await supabase.rpc("send_operator_media_message", mediaArgs);
     if (actor === "operator" && readOnlyRef.current) {
       if (
         activeSendRequestRef.current === ticket.requestId &&
@@ -655,7 +719,7 @@ export function OperatorMediaPicker({
     <div className="mt-4 flex min-h-0 flex-1 flex-col gap-4">
       {reservation ? (
         <section
-          className="space-y-3 rounded-md border border-border bg-muted/30 p-3"
+          className="min-h-0 space-y-3 overflow-y-auto rounded-md border border-border bg-muted/30 p-3"
           aria-live="polite"
         >
           <div className="flex items-start justify-between gap-3">
@@ -695,42 +759,48 @@ export function OperatorMediaPicker({
               התצוגה המקדימה אינה זמינה. אי אפשר לשלוח עד לטעינה תקינה או לבחירה חדשה.
             </div>
           )}
-          {actor === "operator" && reservation.accessMode === "standard" && (
+          {reservation.accessMode === "standard" && (
             <div className="space-y-2">
               <p className="text-xs font-medium text-muted-foreground">אופן צפייה</p>
-              <div className="grid grid-cols-3 gap-2" role="group" aria-label="אופן צפייה במדיה">
+              <div className="flex flex-wrap gap-2" role="group" aria-label="אופן צפייה במדיה">
                 <Button
                   type="button"
                   variant={viewMode === "permanent" ? "default" : "outline"}
-                  className="shrink-0"
+                  aria-pressed={viewMode === "permanent"}
+                  className="grow"
                   onClick={() => setViewMode("permanent")}
                   disabled={sending || operatorReadOnly}
                 >
-                  קבוע
-                </Button>
-                <Button
-                  type="button"
-                  variant={viewMode === "view_once" ? "default" : "outline"}
-                  className="shrink-0"
-                  onClick={() => setViewMode("view_once")}
-                  disabled={sending || operatorReadOnly}
-                >
-                  <Eye className="h-4 w-4" />
-                  צפייה חד-פעמית
+                  <Image className="size-4" />
+                  תמונה פתוחה
                 </Button>
                 <Button
                   type="button"
                   variant={viewMode === "paid_open" ? "default" : "outline"}
-                  className="shrink-0"
+                  aria-pressed={viewMode === "paid_open"}
+                  className="grow"
                   onClick={() => {
                     setViewMode("paid_open");
                     if (giftState === "idle" || giftState === "error") void loadGifts();
                   }}
                   disabled={sending || operatorReadOnly}
                 >
-                  <LockKeyhole className="h-4 w-4" />
+                  <Gift className="size-4" />
                   במתנה
                 </Button>
+                {actor === "operator" && (
+                  <Button
+                    type="button"
+                    variant={viewMode === "view_once" ? "default" : "outline"}
+                    aria-pressed={viewMode === "view_once"}
+                    className="grow"
+                    onClick={() => setViewMode("view_once")}
+                    disabled={sending || operatorReadOnly}
+                  >
+                    <Eye className="size-4" />
+                    צפייה חד-פעמית
+                  </Button>
+                )}
               </div>
               {viewMode === "view_once" && (
                 <p className="text-xs text-muted-foreground">התמונה זמינה ללקוח לפתיחה אחת בלבד.</p>
@@ -777,7 +847,8 @@ export function OperatorMediaPicker({
                     ))}
                   </select>
                   <p className="text-xs text-muted-foreground">
-                    רק המתנה שנבחרה תאפשר רכישה ופתיחה של התמונה ל-60 שניות.
+                    רק המתנה שנבחרה תפתח את התמונה. אפשר לצפות ברצף ולפתוח שוב עד דקה מהפתיחה
+                    הראשונה.
                   </p>
                 </div>
               )}
@@ -812,7 +883,7 @@ export function OperatorMediaPicker({
                 remainingMilliseconds <= 0 ||
                 preview.status !== "ready" ||
                 !preview.url ||
-                (viewMode === "paid_open" && !selectedGiftId)
+                (viewMode === "paid_open" && !selectedGift)
               }
             >
               {sending ? (
@@ -858,6 +929,7 @@ export function OperatorMediaPicker({
           )}
           {catalog.length > 0 && (
             <div className="space-y-3">
+              <MediaFolderFilter value={folder} onChange={setFolder} />
               {availableTags.length > 1 && (
                 <div className="flex gap-2 overflow-x-auto pb-1" aria-label="סינון מדיה לפי תגית">
                   <Button
@@ -885,7 +957,7 @@ export function OperatorMediaPicker({
               )}
               {visibleCatalog.length === 0 ? (
                 <div className="flex h-32 items-center justify-center text-center text-sm text-muted-foreground">
-                  אין מדיה זמינה בתגית שנבחרה.
+                  לא נמצאה מדיה התואמת למסננים.
                 </div>
               ) : (
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">

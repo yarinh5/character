@@ -36,11 +36,13 @@ VALUES
 
 SET LOCAL ROLE authenticated;
 SET LOCAL request.jwt.claims = '{"role":"authenticated","sub":"00000000-0000-4000-8000-000000be0002"}';
+SELECT set_config('request.headers', set_config('fixture.worker_1', jsonb_build_object('x-operator-window', public.acquire_operator_work_window()->>'window_token')::text, true), true) IS NOT NULL;
 SELECT is(public.expire_conversation_lock('00000000-0000-4000-8000-000000be0006'), FALSE,
           'an assigned operator preserves a current lock');
 SELECT throws_ok($$ SELECT public.expire_conversation_lock('00000000-0000-4000-8000-000000be0007') $$,
                  '42501', 'conversation_access_denied', 'assignment is required to expire a lock');
 SET LOCAL request.jwt.claims = '{"role":"authenticated","sub":"00000000-0000-4000-8000-000000be0001"}';
+SET LOCAL request.headers = '{}';
 SELECT throws_ok($$ SELECT public.expire_conversation_lock('00000000-0000-4000-8000-000000be0006') $$,
                  '42501', 'conversation_access_denied', 'a client cannot maintain a conversation lock');
 RESET ROLE;
@@ -49,6 +51,7 @@ UPDATE public.conversation_locks SET expires_at = now() - interval '1 hour'
 WHERE conversation_id = '00000000-0000-4000-8000-000000be0006';
 SET LOCAL ROLE authenticated;
 SET LOCAL request.jwt.claims = '{"role":"authenticated","sub":"00000000-0000-4000-8000-000000be0002"}';
+SELECT set_config('request.headers', current_setting('fixture.worker_1'), true) IS NOT NULL;
 SELECT is(public.expire_conversation_lock('00000000-0000-4000-8000-000000be0006'), TRUE,
           'an assigned operator expires the selected conversation lock');
 SELECT is(public.expire_conversation_lock('00000000-0000-4000-8000-000000be0006'), FALSE,

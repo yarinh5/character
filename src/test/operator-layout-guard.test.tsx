@@ -46,8 +46,13 @@ vi.mock("@/hooks/useOperatorNewQueue", () => ({
     },
   }),
 }));
-vi.mock("@/integrations/supabase/client", () => ({
+vi.mock("@/integrations/supabase/client", async () => ({
   supabase: {
+    ...(await import("./operator-work-window-mock")).operatorWindowRpcMock(
+      io.auth.session.user.id,
+      "operator-a",
+      io.rpcAwaited,
+    ),
     from: (table: string) => {
       const builder = {
         select: () => builder,
@@ -65,15 +70,6 @@ vi.mock("@/integrations/supabase/client", () => ({
       },
     }),
     removeChannel: io.removeChannel,
-    rpc: vi.fn((name: string) => ({
-      then: (
-        onFulfilled?: (value: { data: null; error: null }) => unknown,
-        onRejected?: (reason: unknown) => unknown,
-      ) => {
-        io.rpcAwaited(name);
-        return Promise.resolve({ data: null, error: null }).then(onFulfilled, onRejected);
-      },
-    })),
   },
 }));
 

@@ -201,7 +201,7 @@ export const adminCreateOperatorUser = createServerFn({ method: "POST" })
         password: z.string().min(8).max(128),
         full_name: z.string().trim().min(1).max(120),
         is_active: z.boolean().default(true),
-        character_ids: z.array(z.string().uuid()).max(50).default([]),
+        character_ids: z.array(z.string().uuid()).default([]),
         operation_id: z.string().uuid(),
       })
       .parse(d),
@@ -264,7 +264,7 @@ export const adminPromoteClientToOperator = createServerFn({ method: "POST" })
         email: z.string().email().max(255),
         full_name: z.string().trim().min(1).max(120),
         is_active: z.boolean().default(true),
-        character_ids: z.array(z.string().uuid()).max(50).default([]),
+        character_ids: z.array(z.string().uuid()).default([]),
       })
       .parse(d),
   )

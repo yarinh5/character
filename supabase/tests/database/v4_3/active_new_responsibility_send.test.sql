@@ -184,6 +184,7 @@ SELECT set_config('v4_3_e1.before_other', pg_temp.v4_3_e1_counts()::text, true);
 SET LOCAL ROLE authenticated;
 SET LOCAL "request.jwt.claim.role" = 'authenticated';
 SET LOCAL "request.jwt.claim.sub" = '00000000-0000-4000-8000-000000090103';
+SELECT set_config('request.headers', set_config('fixture.worker_1', jsonb_build_object('x-operator-window', public.acquire_operator_work_window()->>'window_token')::text, true), true) IS NOT NULL;
 SELECT is(current_user::text, 'authenticated'::text, 'Other assigned operator runs as authenticated');
 SELECT is(auth.uid(), '00000000-0000-4000-8000-000000090103'::uuid, 'Other assigned operator JWT resolves');
 SELECT throws_like(
@@ -203,6 +204,7 @@ SELECT set_config('v4_3_e1.owner_cycle', (SELECT id::text FROM public.conversati
 SET LOCAL ROLE authenticated;
 SET LOCAL "request.jwt.claim.role" = 'authenticated';
 SET LOCAL "request.jwt.claim.sub" = '00000000-0000-4000-8000-000000090102';
+SELECT set_config('request.headers', set_config('fixture.worker_2', jsonb_build_object('x-operator-window', public.acquire_operator_work_window()->>'window_token')::text, true), true) IS NOT NULL;
 SELECT lives_ok(
   $$SELECT public.send_operator_message('00000000-0000-4000-8000-000000093102'::uuid, 'owner response', current_setting('v4_3_e1.owner_cycle')::uuid)$$,
   'Cycle owner can send an operator message'
@@ -219,6 +221,7 @@ SELECT set_config('v4_3_e1.admin_cycle', (SELECT id::text FROM public.conversati
 SET LOCAL ROLE authenticated;
 SET LOCAL "request.jwt.claim.role" = 'authenticated';
 SET LOCAL "request.jwt.claim.sub" = '00000000-0000-4000-8000-000000090104';
+SET LOCAL request.headers = '{}';
 SELECT is(auth.uid(), '00000000-0000-4000-8000-000000090104'::uuid, 'Admin worker JWT resolves');
 SELECT throws_like(
   $$SELECT public.send_operator_message('00000000-0000-4000-8000-000000093103'::uuid, 'blocked admin worker', current_setting('v4_3_e1.admin_cycle')::uuid)$$,
@@ -246,6 +249,7 @@ SELECT is(
 SET LOCAL ROLE authenticated;
 SET LOCAL "request.jwt.claim.role" = 'authenticated';
 SET LOCAL "request.jwt.claim.sub" = '00000000-0000-4000-8000-000000090102';
+SELECT set_config('request.headers', current_setting('fixture.worker_2'), true) IS NOT NULL;
 SELECT lives_ok(
   $$SELECT public.release_operator_conversation('00000000-0000-4000-8000-000000093101'::uuid, 'released')$$,
   'Cycle owner can explicitly release pending responsibility'
@@ -277,6 +281,7 @@ SELECT is(
 SET LOCAL ROLE authenticated;
 SET LOCAL "request.jwt.claim.role" = 'authenticated';
 SET LOCAL "request.jwt.claim.sub" = '00000000-0000-4000-8000-000000090103';
+SELECT set_config('request.headers', current_setting('fixture.worker_1'), true) IS NOT NULL;
 SELECT lives_ok(
   $$SELECT public.send_operator_message('00000000-0000-4000-8000-000000093101'::uuid, 'post release response', NULL)$$,
   'Assigned Operator can claim and send after pending work is released'
@@ -329,6 +334,7 @@ SELECT is(
 SET LOCAL ROLE authenticated;
 SET LOCAL "request.jwt.claim.role" = 'authenticated';
 SET LOCAL "request.jwt.claim.sub" = '00000000-0000-4000-8000-000000090102';
+SELECT set_config('request.headers', current_setting('fixture.worker_2'), true) IS NOT NULL;
 SELECT lives_ok(
   $$SELECT public.release_operator_conversation('00000000-0000-4000-8000-000000093104'::uuid, 'released')$$,
   'Cycle owner can release a conversation with no pending work'
@@ -359,6 +365,7 @@ SELECT is(
 SET LOCAL ROLE authenticated;
 SET LOCAL "request.jwt.claim.role" = 'authenticated';
 SET LOCAL "request.jwt.claim.sub" = '00000000-0000-4000-8000-000000090103';
+SELECT set_config('request.headers', current_setting('fixture.worker_1'), true) IS NOT NULL;
 SELECT throws_like(
   $$SELECT public.send_operator_message('00000000-0000-4000-8000-000000093104'::uuid, 'rejected non-pending response', NULL)$$,
   'conversation_not_available_for_claim',
@@ -415,6 +422,7 @@ SET LOCAL "request.jwt.claim.sub" = '00000000-0000-4000-8000-000000090103';
 SELECT lives_ok($$SELECT public.block_client_for_operator('00000000-0000-4000-8000-000000090101',
   'operator local block',NULL,'00000000-0000-4000-8000-000000093103','chat')$$,'New target records a local block');
 SET LOCAL "request.jwt.claim.sub" = '00000000-0000-4000-8000-000000090104';
+SET LOCAL request.headers = '{}';
 SELECT throws_like($$SELECT public.admin_reassign_conversation('00000000-0000-4000-8000-000000093103',
   '00000000-0000-4000-8000-000000091103','reviewed transfer to blocked worker')$$,'client_blocked_by_operator',
   'Admin cannot transfer the conversation to a worker who has blocked its client');
@@ -466,6 +474,7 @@ INSERT INTO public.messages (conversation_id,sender_type,sender_id,content)
 VALUES ('00000000-0000-4000-8000-000000093103','client','00000000-0000-4000-8000-000000090101','New client message for worker');
 SET LOCAL ROLE authenticated;
 SET LOCAL "request.jwt.claim.sub" = '00000000-0000-4000-8000-000000090102';
+SELECT set_config('request.headers', current_setting('fixture.worker_2'), true) IS NOT NULL;
 SELECT lives_ok($$SELECT public.send_operator_message('00000000-0000-4000-8000-000000093103','worker reply after Admin',current_setting('m208.worker_cycle')::uuid)$$,
   'A regular worker can send after the transfer');
 RESET ROLE;

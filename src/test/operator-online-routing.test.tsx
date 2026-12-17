@@ -3,6 +3,7 @@ import { render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const state = vi.hoisted(() => ({
+  session: { user: { id: "user-a" } },
   pathname: "/operator/conversations",
   outreachCandidates: vi.fn(),
   outreachSend: vi.fn(),
@@ -86,17 +87,20 @@ vi.mock("@/lib/auth", () => ({
   useAuth: () => ({
     loading: false,
     role: "operator",
-    session: { user: { id: "user-a" } },
+    session: state.session,
     signOut: vi.fn(async () => undefined),
   }),
 }));
 
-vi.mock("@/integrations/supabase/client", () => ({
+vi.mock("@/integrations/supabase/client", async () => ({
   supabase: {
+    ...(await import("./operator-work-window-mock")).operatorWindowRpcMock(
+      state.session.user.id,
+      "operator-a",
+    ),
     channel: vi.fn(() => channel),
     from: vi.fn((table: string) => queryFor(table)),
     removeChannel: vi.fn(),
-    rpc: vi.fn(async () => ({ data: null, error: null })),
   },
 }));
 

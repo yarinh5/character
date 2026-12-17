@@ -74,10 +74,11 @@ async function updateUserDb(
 }
 
 async function setAuthBan(userId: string, blocked: boolean) {
-  const { error } = await supabaseAdmin.auth.admin.updateUserById(userId, {
+  const { data, error } = await supabaseAdmin.auth.admin.updateUserById(userId, {
     ban_duration: blocked ? "876000h" : "none",
   });
   if (error) throw new Error(error.message);
+  return data?.user?.id;
 }
 
 async function ensureReactivatable(userId: string) {
@@ -233,7 +234,19 @@ export const adminUpdateUser = createServerFn({ method: "POST" })
     }
 
     await updateUserDb(context.supabase, data);
-    if (data.status === "active") await setAuthBan(data.user_id, false);
+    if (data.status === "active") {
+      const unbanned = await setAuthBan(data.user_id, false);
+      // Promotion may have run while Auth still excluded this worker.
+      if (data.role === "operator") {
+        if (unbanned !== data.user_id) throw new Error("operator_unban_not_confirmed");
+        const { data: completed, error } = await context.supabase.rpc(
+          "admin_complete_operator_activation",
+          { _user_id: data.user_id },
+        );
+        if (error) throw new Error(error.message);
+        if (completed !== true) throw new Error("operator_activation_not_confirmed");
+      }
+    }
     if (identityOperationId) {
       const { data: completed, error } = await supabaseAdmin.rpc(
         "complete_admin_identity_change_for_server",

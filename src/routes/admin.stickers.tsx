@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRef, useState } from "react";
 import { ImagePlus, LoaderCircle, Power, RefreshCw, Sticker, Trash2 } from "lucide-react";
 import { toast } from "sonner";
+import { createChatUuid } from "@/lib/chatUuid";
 import { supabase } from "@/integrations/supabase/client";
 import type { Database } from "@/integrations/supabase/types";
 import { PageHeader } from "@/components/admin/AdminLayout";
@@ -11,13 +12,6 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import { useMediaViewUrl } from "@/hooks/useMediaViewUrl";
 import { signedMediaUploadUrl } from "@/lib/signed-browser-storage-url";
 import {
@@ -144,9 +138,7 @@ function AdminStickersPage() {
   const inputRef = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<StickerRow | null>(null);
-  const [collectionName, setCollectionName] = useState("");
   const [stickerName, setStickerName] = useState("");
-  const [characterId, setCharacterId] = useState("global");
   const [priceDrafts, setPriceDrafts] = useState<Record<string, string>>({});
 
   const catalog = useQuery({
@@ -167,14 +159,6 @@ function AdminStickersPage() {
       })) as StickerRow[];
     },
   });
-  const characters = useQuery({
-    queryKey: ["admin-sticker-characters"],
-    queryFn: async () => {
-      const { data, error } = await supabase.from("characters").select("id, name").order("name");
-      if (error) throw error;
-      return data;
-    },
-  });
 
   const refresh = () => queryClient.invalidateQueries({ queryKey: ["admin-stickers"] });
 
@@ -183,10 +167,9 @@ function AdminStickersPage() {
       !isSupportedStickerSource(file) ||
       file.size < 1 ||
       file.size > SOURCE_LIMIT_BYTES ||
-      !collectionName.trim() ||
       !stickerName.trim()
     ) {
-      toast.error("Choose WebP, PNG, or JPEG up to 10 MB and enter names.");
+      toast.error("יש לבחור תמונה מסוג WebP, PNG או JPEG עד 10 מגה ולמלא שם.");
       return;
     }
 
@@ -195,10 +178,10 @@ function AdminStickersPage() {
       const render = await createRenderReadySticker(file);
       const { data, error } = await supabase.functions.invoke("admin-sticker-upload-intent", {
         body: {
-          collection_slug: slug(collectionName),
-          collection_name: collectionName.trim(),
-          character_id: characterId === "global" ? null : characterId,
-          sticker_slug: slug(stickerName),
+          collection_slug: "character-gifts",
+          collection_name: "מתנות",
+          character_id: null,
+          sticker_slug: slug(stickerName) || `gift-${createChatUuid()}`,
           sticker_name: stickerName.trim(),
           content_type: "image/webp",
         },
@@ -253,8 +236,8 @@ function AdminStickersPage() {
   const savePrice = async (row: StickerRow) => {
     const rawValue = priceDrafts[row.id] ?? String(row.price_credits);
     const price = Number(rawValue);
-    if (!Number.isInteger(price) || price < 0) {
-      toast.error("Enter a whole number of credits, or 0 for Free.");
+    if (!Number.isInteger(price) || price <= 0) {
+      toast.error("יש להזין מחיר של קרדיט אחד לפחות במספר שלם.");
       return;
     }
 
@@ -276,7 +259,11 @@ function AdminStickersPage() {
   };
 
   const toggleGift = async (row: StickerRow) => {
-    if (!row.is_gift && Number(priceDrafts[row.id] ?? row.price_credits) <= 0) {
+    if (
+      !row.is_gift &&
+      (row.price_credits <= 0 ||
+        Number(priceDrafts[row.id] ?? row.price_credits) !== row.price_credits)
+    ) {
       toast.error("יש לשמור מחיר חיובי לפני סימון כמתנה.");
       return;
     }
@@ -346,43 +333,16 @@ function AdminStickersPage() {
 
   return (
     <div className="max-w-7xl mx-auto p-4 md:p-8" dir="rtl">
-      <PageHeader
-        title="Sticker catalog"
-        description="Admin-only sticker ingest, activation, and pricing."
-      />
+      <PageHeader title="קטלוג מתנות" description="ניהול פריטים ומחירי מתנות ללקוחות" />
       <Card className="mb-6">
-        <CardContent className="grid gap-3 p-4 md:grid-cols-4">
+        <CardContent className="grid gap-3 p-4 md:grid-cols-2">
           <div>
-            <Label htmlFor="sticker-collection">Collection</Label>
-            <Input
-              id="sticker-collection"
-              value={collectionName}
-              onChange={(event) => setCollectionName(event.target.value)}
-            />
-          </div>
-          <div>
-            <Label htmlFor="sticker-name">Sticker</Label>
+            <Label htmlFor="sticker-name">שם הפריט</Label>
             <Input
               id="sticker-name"
               value={stickerName}
               onChange={(event) => setStickerName(event.target.value)}
             />
-          </div>
-          <div>
-            <Label htmlFor="sticker-scope">Scope</Label>
-            <Select value={characterId} onValueChange={setCharacterId}>
-              <SelectTrigger id="sticker-scope">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="global">Global</SelectItem>
-                {(characters.data ?? []).map((character) => (
-                  <SelectItem key={character.id} value={character.id}>
-                    {character.name}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
           </div>
           <div className="flex items-end">
             <input
@@ -419,7 +379,11 @@ function AdminStickersPage() {
             <CardContent className="space-y-2 p-3">
               <div className="font-medium truncate">{row.name}</div>
               <div className="text-xs text-muted-foreground truncate">
-                {row.collection_name} - {row.character_id ? "Character" : "Global"}
+                {row.is_gift
+                  ? "מתנה לכל הדמויות"
+                  : row.character_id
+                    ? "פריט ותיק המוגבל לדמות"
+                    : row.collection_name}
               </div>
               <div className="text-xs">
                 {row.ingest_status}
@@ -427,7 +391,7 @@ function AdminStickersPage() {
               </div>
               <div className="space-y-2 border-t pt-2">
                 <div className="flex items-center justify-between gap-2 text-xs">
-                  <Label htmlFor={`sticker-gift-${row.id}`}>Gift</Label>
+                  <Label htmlFor={`sticker-gift-${row.id}`}>מתנה ללקוחות</Label>
                   <Switch
                     id={`sticker-gift-${row.id}`}
                     checked={row.is_gift}
@@ -435,28 +399,18 @@ function AdminStickersPage() {
                     onCheckedChange={() => void toggleGift(row)}
                   />
                 </div>
-                <div className="flex items-center justify-between gap-2 text-xs">
-                  <Label htmlFor={`sticker-paid-${row.id}`}>Paid</Label>
-                  <Switch
-                    id={`sticker-paid-${row.id}`}
-                    checked={Number(priceDrafts[row.id] ?? row.price_credits) > 0}
-                    disabled={busy}
-                    onCheckedChange={(paid) =>
-                      setPriceDrafts((current) => ({
-                        ...current,
-                        [row.id]: paid ? String(Math.max(1, row.price_credits)) : "0",
-                      }))
-                    }
-                  />
-                </div>
                 <div className="flex gap-2">
                   <Input
-                    aria-label={`Price for ${row.name}`}
+                    aria-label={`מחיר בקרדיטים עבור ${row.name}`}
                     type="number"
-                    min="0"
+                    min="1"
                     step="1"
-                    value={priceDrafts[row.id] ?? String(row.price_credits)}
-                    disabled={busy || Number(priceDrafts[row.id] ?? row.price_credits) === 0}
+                    placeholder="מחיר בקרדיטים"
+                    value={
+                      priceDrafts[row.id] ??
+                      (row.price_credits > 0 ? String(row.price_credits) : "")
+                    }
+                    disabled={busy}
                     onChange={(event) =>
                       setPriceDrafts((current) => ({ ...current, [row.id]: event.target.value }))
                     }
@@ -467,13 +421,13 @@ function AdminStickersPage() {
                     disabled={busy}
                     onClick={() => void savePrice(row)}
                   >
-                    Save
+                    שמירה
                   </Button>
                 </div>
                 <p className="text-xs text-muted-foreground">
-                  {Number(priceDrafts[row.id] ?? row.price_credits) > 0
-                    ? `${priceDrafts[row.id] ?? row.price_credits} credits per client send`
-                    : "Free for clients"}
+                  {row.is_gift && row.price_credits > 0
+                    ? `${row.price_credits} קרדיטים למתנה`
+                    : "לא זמין לרכישה על ידי לקוחות"}
                 </p>
               </div>
               {row.is_processing_stuck && (
@@ -525,7 +479,7 @@ function AdminStickersPage() {
       {!catalog.isLoading && (catalog.data?.length ?? 0) === 0 && (
         <div className="py-12 text-center text-muted-foreground">
           <Sticker className="mx-auto mb-2" />
-          No QA stickers yet.
+          אין פריטים בקטלוג.
         </div>
       )}
 

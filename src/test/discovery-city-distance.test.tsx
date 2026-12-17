@@ -18,24 +18,20 @@ vi.mock("@/integrations/supabase/client", () => ({
     from: (table: string) => {
       const query = {
         select: () => query,
-        eq: (column: string) =>
-          column === "is_visible"
-            ? Promise.resolve({
-                data: [
-                  { discovery_city_id: "unknown", interests: [] },
-                  { discovery_city_id: "known", interests: [] },
-                ],
-                error: null,
-              })
-            : query,
-        order: async () => ({
+        eq: () => query,
+        order: () => query,
+        range: async () => ({
+          count: 2,
           data:
             table === "discovery_cities"
               ? [
                   { id: "unknown", display_name_he: "עיר א", latitude: null, longitude: 31 },
                   { id: "known", display_name_he: "עיר ב", latitude: 0, longitude: 31 },
                 ]
-              : [],
+              : [
+                  { discovery_city_id: "unknown", interests: [] },
+                  { discovery_city_id: "known", interests: [] },
+                ],
           error: null,
         }),
       };
@@ -61,5 +57,20 @@ it.each([
   await waitFor(() =>
     expect(screen.getByRole("combobox", { name: "עיר" }).textContent).toBe(label),
   );
+  expect(onChange).not.toHaveBeenCalled();
+});
+
+it("keeps unavailable selections removable instead of silently broadening a search", async () => {
+  const onChange = vi.fn();
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <DiscoveryFilters
+        filters={{ ...EMPTY_DISCOVERY_FILTERS, city_id: "removed", interest: "old" }}
+        onChange={onChange}
+      />
+    </QueryClientProvider>,
+  );
+  expect(await screen.findByRole("checkbox", { name: "old" })).toBeChecked();
+  expect(screen.getByRole("combobox", { name: "עיר" })).toHaveTextContent("העיר שנבחרה");
   expect(onChange).not.toHaveBeenCalled();
 });

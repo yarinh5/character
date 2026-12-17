@@ -80,6 +80,7 @@ SELECT set_config('wp01_4.before_rejected', pg_temp.wp01_4_send_counts()::text, 
 SET LOCAL ROLE authenticated;
 SET LOCAL "request.jwt.claim.role" = 'authenticated';
 SET LOCAL "request.jwt.claim.sub" = '00000000-0000-4000-8000-0000000b0103';
+SELECT set_config('request.headers', set_config('fixture.worker_1', jsonb_build_object('x-operator-window', public.acquire_operator_work_window()->>'window_token')::text, true), true) IS NOT NULL;
 SELECT throws_like(
   $$SELECT public.send_operator_message('00000000-0000-4000-8000-0000000b3101'::uuid, 'missing token', NULL::uuid)$$,
   'handling_cycle_token_invalid',
@@ -103,6 +104,7 @@ SELECT ok(EXISTS (
 SET LOCAL ROLE authenticated;
 SET LOCAL "request.jwt.claim.role" = 'authenticated';
 SET LOCAL "request.jwt.claim.sub" = '00000000-0000-4000-8000-0000000b0102';
+SELECT set_config('request.headers', jsonb_build_object('x-operator-window', public.acquire_operator_work_window()->>'window_token')::text, true) IS NOT NULL;
 SELECT throws_like(
   $$SELECT public.send_operator_message('00000000-0000-4000-8000-0000000b3101'::uuid, 'legacy endpoint', NULL::uuid)$$,
   'handling_cycle_token_invalid',
@@ -143,6 +145,7 @@ SELECT is((
 SET LOCAL ROLE authenticated;
 SET LOCAL "request.jwt.claim.role" = 'authenticated';
 SET LOCAL "request.jwt.claim.sub" = '00000000-0000-4000-8000-0000000b0103';
+SELECT set_config('request.headers', current_setting('fixture.worker_1'), true) IS NOT NULL;
 SELECT lives_ok(
   $$SELECT public.send_operator_message('00000000-0000-4000-8000-0000000b3102'::uuid, 'atomic first response', NULL::uuid)$$,
   'Assigned operator atomically claims pending NEW work and sends without a prior cycle'

@@ -107,6 +107,7 @@ SELECT set_config('claim_expiry.item_id', (SELECT work_item_id::text FROM claim_
 SELECT set_config('claim_expiry.before', pg_temp.claim_expiry_state('00000000-0000-4000-8000-0000000e3101')::text, true);
 SET LOCAL "request.jwt.claim.role" = 'authenticated';
 SET LOCAL "request.jwt.claim.sub" = '00000000-0000-4000-8000-0000000e0101';
+SELECT set_config('request.headers', set_config('fixture.worker_1', jsonb_build_object('x-operator-window', public.acquire_operator_work_window()->>'window_token')::text, true), true) IS NOT NULL;
 SET LOCAL ROLE authenticated;
 SELECT throws_ok(
   $$SELECT public.claim_new_conversation(current_setting('claim_expiry.item_id')::uuid)$$,
@@ -199,6 +200,7 @@ SELECT is((SELECT to_jsonb(l) FROM public.conversation_locks l WHERE l.conversat
 SELECT set_config('claim_expiry.cycle_id', (SELECT id::text FROM public.conversation_handling_cycles WHERE conversation_id = '00000000-0000-4000-8000-0000000e3104' AND ended_at IS NULL), true);
 SELECT set_config('claim_expiry.before', pg_temp.claim_expiry_state('00000000-0000-4000-8000-0000000e3104')::text, true);
 SET LOCAL "request.jwt.claim.sub" = '00000000-0000-4000-8000-0000000e0102';
+SELECT set_config('request.headers', set_config('fixture.worker_2', jsonb_build_object('x-operator-window', public.acquire_operator_work_window()->>'window_token')::text, true), true) IS NOT NULL;
 SET LOCAL ROLE authenticated;
 SELECT throws_ok(
   $$SELECT public.claim_new_conversation(current_setting('claim_expiry.item_id')::uuid)$$,
@@ -212,6 +214,7 @@ SELECT is(pg_temp.claim_expiry_state('00000000-0000-4000-8000-0000000e3104'), cu
 UPDATE public.conversations SET inactivity_expires_at = NULL WHERE id = '00000000-0000-4000-8000-0000000e3104';
 SELECT set_config('claim_expiry.before', pg_temp.claim_expiry_state('00000000-0000-4000-8000-0000000e3104')::text, true);
 SET LOCAL "request.jwt.claim.sub" = '00000000-0000-4000-8000-0000000e0101';
+SELECT set_config('request.headers', current_setting('fixture.worker_1'), true) IS NOT NULL;
 SET LOCAL ROLE authenticated;
 SELECT is(
   public.claim_new_conversation(current_setting('claim_expiry.item_id')::uuid),
@@ -267,6 +270,7 @@ SELECT ok(
   'Claim-only scenarios do not manufacture messages or send-authority evidence'
 );
 SET LOCAL "request.jwt.claim.sub" = '00000000-0000-4000-8000-0000000e0103';
+SET LOCAL request.headers = '{}';
 SET LOCAL ROLE authenticated;
 SELECT lives_ok($$SELECT public.run_handling_allocation(500)$$, 'Admin wrapper performs its normal stale cleanup');
 RESET ROLE;
@@ -286,6 +290,7 @@ SELECT is((
 ), 2::bigint, 'Admin wrapper preserves invalid NEW rows independently of cleanup effects');
 SELECT set_config('claim_expiry.before', pg_temp.claim_expiry_state('00000000-0000-4000-8000-0000000e3104')::text, true);
 SET LOCAL "request.jwt.claim.sub" = '00000000-0000-4000-8000-0000000e0101';
+SELECT set_config('request.headers', current_setting('fixture.worker_1'), true) IS NOT NULL;
 SET LOCAL ROLE authenticated;
 SELECT lives_ok($$SELECT public.operator_heartbeat()$$, 'Heartbeat leaves the active replacement window intact');
 RESET ROLE;
@@ -323,6 +328,7 @@ SELECT ok((SELECT w.status='new' AND c.assigned_operator_id IS NULL AND c.late_c
   JOIN public.messages m ON m.id=w.last_client_message_id WHERE c.id='00000000-0000-4000-8000-0000000e3120'),
   'Without an eligible worker the original request stays unowned in NEW');
 SET LOCAL "request.jwt.claim.sub"='00000000-0000-4000-8000-0000000e0102';
+SELECT set_config('request.headers', current_setting('fixture.worker_2'), true) IS NOT NULL;
 SET LOCAL ROLE authenticated;
 SELECT lives_ok($$SELECT public.operator_heartbeat()$$,'The first eligible heartbeat allocates the waiting request');
 SELECT ok(EXISTS (SELECT 1 FROM public.get_operator_new_queue() WHERE conversation_id='00000000-0000-4000-8000-0000000e3120'
@@ -348,6 +354,7 @@ INSERT INTO public.messages (id,conversation_id,sender_type,sender_id,content,cr
 VALUES ('00000000-0000-4000-8000-0000000e4121','00000000-0000-4000-8000-0000000e3121','client','00000000-0000-4000-8000-0000000e0112',
   'A waiting request for Admin assignment',clock_timestamp()-interval '10 minutes');
 SET LOCAL "request.jwt.claim.sub"='00000000-0000-4000-8000-0000000e0103';
+SET LOCAL request.headers = '{}';
 SET LOCAL ROLE authenticated;
 SELECT lives_ok($$SELECT public.admin_reassign_conversation('00000000-0000-4000-8000-0000000e3121','00000000-0000-4000-8000-0000000e1102',
   'First assignment after waiting')$$,'Admin can allocate genuinely waiting work after the old window');

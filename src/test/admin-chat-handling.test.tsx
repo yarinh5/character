@@ -275,6 +275,7 @@ it("lets an admin without a worker profile take over from another worker and bin
   render(<Page />);
   expect(screen.getByRole("button", { name: "שליחת הודעה" })).toBeDisabled();
   expect(screen.getByPlaceholderText("לדוגמה: העברה לפי החלטת מנהל")).toHaveValue("");
+  expect(screen.getByRole("button", { name: "בחירת מדיה" })).toBeDisabled();
   const takeover = screen.getByRole("button", { name: "לקיחת טיפול" });
   expect(takeover).toBeEnabled();
   fireEvent.click(takeover);
@@ -293,13 +294,18 @@ it("lets an admin without a worker profile take over from another worker and bin
       _idempotency_key: expect.any(String),
     }),
   );
-  expect(screen.getByRole("button", { name: "בחירת מדיה" })).toBeDisabled();
+  const media = screen.getByRole("button", { name: "בחירת מדיה" });
+  expect(media).toBeEnabled();
+  fireEvent.click(media);
+  expect(screen.getByText(`media cycle ${cycle}`)).toBeVisible();
   expect(screen.getByRole("button", { name: "בחירת סטיקר" })).toBeDisabled();
   await act(async () => {
     details = { ...details, ownedCycleId: null };
     subscribeDetails?.();
   });
   expect(screen.getByRole("button", { name: "שליחת הודעה" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "בחירת מדיה" })).toBeDisabled();
+  expect(screen.queryByText(`media cycle ${cycle}`)).toBeNull();
   expect(screen.queryByText(`sticker cycle ${cycle}`)).toBeNull();
 });
 

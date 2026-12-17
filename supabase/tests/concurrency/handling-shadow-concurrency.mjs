@@ -3,6 +3,7 @@ import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { discoverConcurrencyTarget, resolveConcurrencyBinding } from "./local-target.mjs";
+import { acquireWorkerWindow } from "./operator-work-window.mjs";
 
 const container = discoverConcurrencyTarget(resolveConcurrencyBinding()).dbId;
 const run = `wp01_handling_${randomUUID().replaceAll("-", "")}`;
@@ -225,10 +226,13 @@ async function messageRace(observer, label, firstActor, secondActor) {
     actor === "client"
       ? `SELECT public.send_client_message(${quote(ids.conversation)},${quote(`${run}_${label}_client_${suffix}`)});`
       : `SELECT public.send_operator_message(${quote(ids.conversation)},${quote(`${run}_${label}_operator_${suffix}`)},${quote(ids.cycle)}::uuid);`;
-  const actorUser = (actor) => (actor === "client" ? ids.client : ids.operatorUser);
-
-  await first.beginAs(actorUser(firstActor));
-  await second.beginAs(actorUser(secondActor));
+  const beginActor = async (session, actor) => {
+    if (actor === "client") return session.beginAs(ids.client);
+    const worker = await acquireWorkerWindow(session, ids.operatorUser);
+    await worker.begin(session);
+  };
+  await beginActor(first, firstActor);
+  await beginActor(second, secondActor);
   const firstResult = await first.json(rpc(firstActor, "first"));
   assert.ok(firstResult.message?.id, `${label} first RPC returned a message`);
   const pendingSecond = second.query(rpc(secondActor, "second"));

@@ -533,6 +533,7 @@ export type Database = {
           name: string;
           personality: string | null;
           short_description: string | null;
+          short_description_generated: boolean;
           updated_at: string;
         };
         Insert: {
@@ -551,6 +552,7 @@ export type Database = {
           name: string;
           personality?: string | null;
           short_description?: string | null;
+          short_description_generated?: boolean;
           updated_at?: string;
         };
         Update: {
@@ -569,6 +571,7 @@ export type Database = {
           name?: string;
           personality?: string | null;
           short_description?: string | null;
+          short_description_generated?: boolean;
           updated_at?: string;
         };
         Relationships: [
@@ -1601,6 +1604,9 @@ export type Database = {
       };
       customer_info_entries: {
         Row: {
+          is_shared: boolean;
+          updated_by: string | null;
+          version: number;
           client_id: string;
           content: string;
           conversation_id: string | null;
@@ -1612,6 +1618,9 @@ export type Database = {
           updated_at: string;
         };
         Insert: {
+          is_shared?: boolean;
+          updated_by?: string | null;
+          version?: number;
           client_id: string;
           content: string;
           conversation_id?: string | null;
@@ -1623,6 +1632,9 @@ export type Database = {
           updated_at?: string;
         };
         Update: {
+          is_shared?: boolean;
+          updated_by?: string | null;
+          version?: number;
           client_id?: string;
           content?: string;
           conversation_id?: string | null;
@@ -1813,6 +1825,7 @@ export type Database = {
           character_ids: string[];
           created_at: string;
           email: string;
+          excluded_character_ids: string[] | null;
           expires_at: string;
           full_name: string;
           id: string;
@@ -1827,6 +1840,7 @@ export type Database = {
           character_ids?: string[];
           created_at?: string;
           email: string;
+          excluded_character_ids?: string[] | null;
           expires_at?: string;
           full_name: string;
           id?: string;
@@ -1841,6 +1855,7 @@ export type Database = {
           character_ids?: string[];
           created_at?: string;
           email?: string;
+          excluded_character_ids?: string[] | null;
           expires_at?: string;
           full_name?: string;
           id?: string;
@@ -3241,6 +3256,8 @@ export type Database = {
       add_operator_customer_info: {
         Args: { _content: string; _conversation_id: string };
         Returns: {
+          updated_by: string | null;
+          version: number;
           client_id: string;
           content: string;
           conversation_id: string | null;
@@ -3397,6 +3414,60 @@ export type Database = {
       accept_client_consent: {
         Args: { _document_id: string };
         Returns: { accepted_at: string; document_id: string }[];
+      };
+      admin_create_character: {
+        Args: { _character: Json; _assign_active_operators: boolean };
+        Returns: { id: string }[];
+      };
+      store_gift_preview_for_server: {
+        Args: {
+          _actor_user_id: string;
+          _asset_id: string;
+          _sha256: string;
+          _preview_webp_base64: string;
+        };
+        Returns: undefined;
+      };
+      get_operator_gift_sales: { Args: { _operator_id: string }; Returns: Json };
+      admin_change_operator_character_assignments: {
+        Args: { _operator_id: string; _add: string[]; _remove: string[] };
+        Returns: number;
+      };
+      get_my_gift_alerts: { Args: { _wallet_update: string }; Returns: Json };
+      acquire_operator_work_window: { Args: never; Returns: Json };
+      operator_work_window_current: { Args: never; Returns: boolean };
+      get_shared_customer_info: {
+        Args: { _conversation_id: string };
+        Returns: {
+          id: string;
+          client_id: string;
+          content: string;
+          created_by_user_id: string;
+          created_at: string;
+          updated_by: string | null;
+          updated_at: string;
+          version: number;
+        }[];
+      };
+      save_shared_customer_info: {
+        Args: {
+          _conversation_id: string;
+          _content: string;
+          _entry_id?: string;
+          _expected_version: number;
+        };
+        Returns: string;
+      };
+      release_operator_work_window: { Args: never; Returns: boolean };
+      get_gift_attachment_preview: { Args: { _attachment_id: string }; Returns: string | null };
+      update_customer_info_entry: {
+        Args: {
+          _conversation_id: string;
+          _entry_id: string;
+          _expected_version: number;
+          _content: string;
+        };
+        Returns: string;
       };
       acquire_conversation_lock: {
         Args: { _conversation_id: string };
@@ -3627,6 +3698,19 @@ export type Database = {
       lookup_operator_invite_account_for_server: {
         Args: { _email: string };
         Returns: { user_id: string; is_admin: boolean }[];
+      };
+      admin_complete_operator_activation: {
+        Args: { _user_id: string };
+        Returns: boolean;
+      };
+      admin_reassign_conversation_once: {
+        Args: {
+          _conversation_id: string;
+          _operator_id: string;
+          _reason: string;
+          _idempotency_key: string;
+        };
+        Returns: Json;
       };
       admin_reassign_conversation: {
         Args: { _conversation_id: string; _operator_id: string; _reason: string };
@@ -4300,6 +4384,25 @@ export type Database = {
         Returns: {
           access_version: number;
           allowed: boolean;
+        }[];
+      };
+      get_discovery_card: {
+        Args: { _filters: Json; _suggestion_radius_km?: number | null };
+        Returns: {
+          availability_status: Database["public"]["Enums"]["availability_status"];
+          avatar_url: string | null;
+          category: string | null;
+          conversation_id: string | null;
+          created_at: string;
+          cycle_id: string;
+          fictional_age: number;
+          id: string;
+          interests: string[];
+          is_favorite: boolean;
+          is_liked: boolean;
+          name: string;
+          radius_status: "within" | "outside" | "not_selected" | "unknown";
+          short_description: string | null;
         }[];
       };
       get_discovery_characters: {

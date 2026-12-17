@@ -1,11 +1,8 @@
 import type { RefObject } from "react";
 import { Card, CardContent } from "@/components/ui/card";
-import type { Database } from "@/integrations/supabase/types";
+import type { DiscoveryCharacter } from "@/hooks/useDiscovery";
 import { useSwipeGesture } from "@/hooks/useSwipeGesture";
 import { DiscoveryActionBar } from "@/components/discovery/DiscoveryActionBar";
-
-type DiscoveryCharacter =
-  Database["public"]["Functions"]["get_discovery_characters"]["Returns"][number];
 
 type DiscoveryCardProps = {
   character: DiscoveryCharacter;
@@ -44,6 +41,8 @@ export function DiscoveryCard({
     onSwipeRight: onLike,
   });
   const dragProgress = Math.min(1, Math.abs(dragX) / 96);
+  const interests = character.interests ?? [];
+  const preview = character.short_description?.trim();
 
   return (
     <Card
@@ -98,9 +97,14 @@ export function DiscoveryCard({
           </span>
         )}
         <div className="absolute inset-x-0 bottom-0 px-5 pb-5 text-white md:px-7 md:pb-6">
-          <p className="mb-1 text-xs font-medium text-white" aria-live="polite">
-            {character.is_recycled ? "דמות ממחזור קודם" : `מחזור גילוי ${character.cycle_number}`}
-          </p>
+          {(character.radius_status === "outside" || character.radius_status === "unknown") && (
+            <p
+              className="mb-2 w-fit rounded-md bg-black/75 px-2 py-1 text-sm font-semibold text-white"
+              role="status"
+            >
+              {character.radius_status === "outside" ? "מחוץ לטווח המרחק שנבחר" : "המרחק אינו ידוע"}
+            </p>
+          )}
           <div className="flex flex-wrap items-baseline gap-x-3">
             <h2
               ref={headingRef}
@@ -109,7 +113,7 @@ export function DiscoveryCard({
             >
               {character.name}
             </h2>
-            {character.fictional_age && (
+            {character.fictional_age != null && (
               <span className="text-base font-medium">גיל {character.fictional_age}</span>
             )}
           </div>
@@ -117,17 +121,17 @@ export function DiscoveryCard({
         </div>
       </div>
       <CardContent className="space-y-4 p-4 sm:p-6">
-        {character.short_description && (
-          <p className="text-base leading-relaxed text-card-foreground">
-            {character.short_description}
+        {preview && (
+          <p className="line-clamp-3 text-base leading-relaxed text-card-foreground [overflow-wrap:anywhere]">
+            {preview}
           </p>
         )}
-        {character.interests.length > 0 && (
+        {interests.length > 0 && (
           <div className="flex flex-wrap gap-1.5">
-            {character.interests.slice(0, 3).map((interest) => (
+            {interests.slice(0, 3).map((interest) => (
               <span
                 key={interest}
-                className="rounded-full bg-accent/70 px-3 py-1 text-xs font-medium text-accent-foreground"
+                className="max-w-full break-words rounded-full bg-accent/70 px-3 py-1 text-xs font-medium text-accent-foreground"
               >
                 {interest}
               </span>

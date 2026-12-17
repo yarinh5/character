@@ -11,6 +11,7 @@ import { createChatUuid } from "@/lib/chatUuid";
 
 const ACCEPTED_MEDIA_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
 const MAX_SOURCE_BYTES = 10 * 1024 * 1024;
+const SEND_IMAGE_LABEL = "שליחת תמונה (10 קרדיטים)";
 
 type ClientMediaMessage = {
   id: string;
@@ -199,9 +200,7 @@ export function ClientMediaUploadButton({
             disabled={disabled || busy}
             aria-busy={busy}
             onClick={() => (pendingFinalize ? void retryFinalize() : inputRef.current?.click())}
-            aria-label={
-              pendingFinalize ? "ניסיון נוסף להשלמת שליחת התמונה" : "שליחת תמונה (קרדיט אחד)"
-            }
+            aria-label={pendingFinalize ? "ניסיון נוסף להשלמת שליחת התמונה" : SEND_IMAGE_LABEL}
           >
             {busy ? (
               <LoaderCircle className="h-4 w-4 animate-spin" />
@@ -215,9 +214,7 @@ export function ClientMediaUploadButton({
             )}
           </Button>
         </TooltipTrigger>
-        <TooltipContent>
-          {pendingFinalize ? "השלמת שליחה קודמת" : "שליחת תמונה (קרדיט אחד)"}
-        </TooltipContent>
+        <TooltipContent>{pendingFinalize ? "השלמת שליחה קודמת" : SEND_IMAGE_LABEL}</TooltipContent>
       </Tooltip>
       <p role="status" className="order-last w-full text-xs text-muted-foreground empty:sr-only">
         {busy ? (pendingFinalize ? "ממתינים לאישור השליחה…" : "התמונה עולה…") : feedback}

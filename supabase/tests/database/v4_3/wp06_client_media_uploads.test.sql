@@ -1,7 +1,7 @@
 BEGIN;
 CREATE EXTENSION IF NOT EXISTS pgtap WITH SCHEMA extensions;
 SET LOCAL search_path = extensions, public, pg_catalog;
-SELECT plan(41);
+SELECT plan(46);
 
 SELECT has_table('public', 'client_media_uploads', 'WP06 client uploads have a durable lifecycle table');
 SELECT has_column('public', 'message_attachments', 'client_upload_id', 'Attachments can reference a client upload');
@@ -30,7 +30,7 @@ VALUES (
   '00000000-0000-4000-8000-000000060201'
 );
 INSERT INTO public.credit_wallets (user_id, balance, lifetime_earned)
-VALUES ('00000000-0000-4000-8000-000000060001', 20, 20);
+VALUES ('00000000-0000-4000-8000-000000060001', 9, 9);
 
 SET LOCAL ROLE authenticated;
 SET LOCAL "request.jwt.claim.role" = 'authenticated';
@@ -60,6 +60,38 @@ SELECT set_config(
   )),
   true
 );
+SELECT throws_ok(
+  $$ SELECT public.finalize_client_media_upload_for_server(
+    '00000000-0000-4000-8000-000000060001', current_setting('wp06.upload_id')::uuid,
+    'wp06-finalize-1', 'image/webp', 2048, current_setting('wp06.finalize_claim_token')::uuid
+  ) $$,
+  'P0001', 'insufficient_credits', 'Nine credits cannot finalize a client image'
+);
+RESET ROLE;
+SELECT results_eq(
+  $$ SELECT w.balance, w.lifetime_spent, u.finalized_at IS NULL, u.message_id IS NULL,
+            u.message_attachment_id IS NULL,
+            (SELECT count(*) FROM public.credit_transactions WHERE user_id = w.user_id),
+            (SELECT count(*) FROM public.messages WHERE conversation_id = u.conversation_id)
+     FROM public.client_media_uploads u JOIN public.credit_wallets w ON w.user_id = u.client_id
+     WHERE u.id = current_setting('wp06.upload_id')::uuid $$,
+  $$ VALUES (9, 0, true, true, true, 0::bigint, 0::bigint) $$,
+  'Neither intent nor rejected finalize creates a message, receipt or debit'
+);
+UPDATE public.credit_wallets SET balance = 10, lifetime_earned = 10
+WHERE user_id = '00000000-0000-4000-8000-000000060001';
+UPDATE public.system_settings SET value = 'false'::jsonb WHERE key = 'credits_enabled';
+SET LOCAL ROLE service_role;
+SELECT throws_ok(
+  $$ SELECT public.finalize_client_media_upload_for_server(
+    '00000000-0000-4000-8000-000000060001', current_setting('wp06.upload_id')::uuid,
+    'wp06-finalize-1', 'image/webp', 2048, current_setting('wp06.finalize_claim_token')::uuid
+  ) $$,
+  'P0001', 'credits_disabled', 'Disabled billing cannot finalize a new image even when funded'
+);
+RESET ROLE;
+UPDATE public.system_settings SET value = 'true'::jsonb WHERE key = 'credits_enabled';
+SET LOCAL ROLE service_role;
 SELECT set_config(
   'wp06.finalize',
   public.finalize_client_media_upload_for_server(
@@ -94,11 +126,16 @@ SELECT is(
 );
 RESET ROLE;
 
-SELECT is((SELECT balance FROM public.credit_wallets WHERE user_id = '00000000-0000-4000-8000-000000060001'), 19, 'Finalize charges exactly one credit once');
+SELECT is((current_setting('wp06.finalize')::jsonb->>'balance')::integer, 0,
+  'The same upload and key can finalize with exactly ten credits');
 SELECT results_eq(
-  $$SELECT amount, reason, message_id, message_attachment_id
+  $$ SELECT balance, lifetime_earned, lifetime_spent FROM public.credit_wallets
+     WHERE user_id = '00000000-0000-4000-8000-000000060001' $$,
+  $$ VALUES (0, 10, 10) $$, 'Finalize and replay charge ten credits once');
+SELECT results_eq(
+  $$SELECT amount, balance_after, metadata->>'price_version', reason, message_id, message_attachment_id
     FROM public.credit_transactions WHERE user_id = '00000000-0000-4000-8000-000000060001'$$,
-  $$SELECT -1, 'Client image spend'::text,
+  $$SELECT -10, 0, 'wp07-v3'::text, 'Client image spend'::text,
       (current_setting('wp06.finalize')::jsonb->'message'->>'id')::uuid,
       (current_setting('wp06.finalize')::jsonb->'attachment'->>'id')::uuid$$,
   'Finalize creates exactly one linked credit transaction for the client'
@@ -109,6 +146,14 @@ SELECT results_eq(
   $$SELECT (current_setting('wp06.finalize')::jsonb->'message'->>'id')::uuid, 'client'::text,
       '00000000-0000-4000-8000-000000060001'::uuid, '[image]'::text$$,
   'Finalize creates exactly one client image message in the conversation'
+);
+SELECT results_eq(
+  $$ SELECT m.handling_effect, c.needs_handling, c.pending_since = m.created_at, e.source_kind
+     FROM public.messages m JOIN public.conversations c ON c.id = m.conversation_id
+     JOIN private.client_level_message_events e ON e.message_id = m.id
+     WHERE m.id = (current_setting('wp06.finalize')::jsonb->'message'->>'id')::uuid $$,
+  $$ VALUES ('client_request'::text, true, true, 'image'::text) $$,
+  'The image still starts handling and counts once for client levels'
 );
 SELECT ok(
   (current_setting('wp06.finalize')::jsonb->>'access_expires_at')::timestamptz

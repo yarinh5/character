@@ -13,6 +13,7 @@ const io = vi.hoisted(() => ({
   legacyReport: vi.fn(),
   executedRead: vi.fn(),
   tableRead: vi.fn(),
+  wallet: vi.fn(),
 }));
 const realtime = vi.hoisted(() => ({
   messages: [] as unknown[],
@@ -66,7 +67,30 @@ vi.mock("@/components/chat/MessageSticker", () => ({
   MessageSticker: () => null,
   StickerHydrationPlaceholder: () => null,
 }));
-vi.mock("@/components/chat/StickerPicker", () => ({ StickerPicker: () => null }));
+vi.mock("@/components/chat/StickerPicker", () => ({
+  StickerPicker: ({ open, onSent }: { open: boolean; onSent: (result: unknown) => void }) =>
+    open ? (
+      <button
+        onClick={() =>
+          onSent({
+            already_sent: true,
+            balance: 30,
+            message: {
+              id: "paid-gift",
+              conversation_id: "conversation-a",
+              sender_id: "client-a",
+              sender_type: "client",
+              content: "[sticker]",
+              is_read: false,
+              created_at: "2026-11-27T10:00:00.000Z",
+            },
+          })
+        }
+      >
+        Replay gift
+      </button>
+    ) : null,
+}));
 vi.mock("@/components/ui/tooltip", () => ({
   Tooltip: ({ children }: { children: React.ReactNode }) => <>{children}</>,
   TooltipTrigger: ({ children }: { children: React.ReactNode }) => <>{children}</>,
@@ -166,7 +190,7 @@ vi.mock("@/integrations/supabase/client", () => {
       return { select: () => query };
     }
     if (table === "credit_wallets") {
-      return { select: () => ({ maybeSingle: () => Promise.resolve({ data: { balance: 10 } }) }) };
+      return { select: () => ({ maybeSingle: io.wallet }) };
     }
     if (table === "profiles") {
       return {
@@ -212,6 +236,7 @@ const Page = (Route as unknown as { component: ComponentType }).component;
 
 beforeEach(() => {
   io.send.mockReset();
+  io.wallet.mockReset().mockResolvedValue({ data: { balance: 30 }, error: null });
   io.executedRead.mockClear();
   io.hide.mockReset().mockResolvedValue({ data: null, error: null, status: 204 });
   io.report.mockReset();
@@ -346,7 +371,31 @@ describe("client chat accessibility regressions", () => {
       view.unmount();
     }
   });
+  it.each([20, 0, null])(
+    "refreshes a replayed gift from the wallet (%s), not its old receipt",
+    async (balance) => {
+      // A 20-credit gift from 50 committed without confirmation. A later text cost another 10.
+      io.wallet
+        .mockResolvedValueOnce({ data: { balance: 20 }, error: null })
+        .mockResolvedValueOnce(
+          balance === null
+            ? { data: null, error: { message: "offline" } }
+            : { data: { balance }, error: null },
+        );
+      const user = userEvent.setup();
+      renderChat();
+      expect(await screen.findByText("יתרת קרדיטים: 20")).toBeVisible();
+      await user.click(screen.getByRole("button", { name: "בחירת מתנה לשליחה" }));
+      await user.click(screen.getByRole("button", { name: "Replay gift" }));
+      await waitFor(() => expect(io.wallet).toHaveBeenCalledTimes(2));
+      if (balance === null) expect(screen.queryByText(/יתרת קרדיטים:/)).toBeNull();
+      else expect(await screen.findByText(`יתרת קרדיטים: ${balance}`)).toBeVisible();
+      expect(screen.queryByText("יתרת קרדיטים: 30")).toBeNull();
+    },
+  );
+
   it("shows the balance after a text message and a separate emoji-only message", async () => {
+    io.wallet.mockResolvedValue({ data: { balance: 20 }, error: null });
     const emoji = String.fromCodePoint(0x1f642);
     const message = {
       id: "text-send",
@@ -358,22 +407,22 @@ describe("client chat accessibility regressions", () => {
       is_read: false,
     };
     io.send
-      .mockResolvedValueOnce({ data: { message, balance: 9 }, error: null })
+      .mockResolvedValueOnce({ data: { message, balance: 10 }, error: null })
       .mockResolvedValueOnce({
-        data: { message: { ...message, id: "emoji-send", content: emoji }, balance: 8 },
+        data: { message: { ...message, id: "emoji-send", content: emoji }, balance: 0 },
         error: null,
       });
     const user = userEvent.setup();
     renderChat();
     const draft = await screen.findByRole("textbox", { name: "הודעה" });
     const send = screen.getByRole("button", { name: "שליחת הודעה" });
-    expect(await screen.findByText("יתרת קרדיטים: 10")).toBeInTheDocument();
+    expect(await screen.findByText("יתרת קרדיטים: 20")).toBeInTheDocument();
     fireEvent.change(draft, { target: { value: message.content } });
     await user.click(send);
-    expect(await screen.findByText("יתרת קרדיטים: 9")).toBeInTheDocument();
+    expect(await screen.findByText("יתרת קרדיטים: 10")).toBeInTheDocument();
     fireEvent.change(draft, { target: { value: emoji } });
     await user.click(send);
-    expect(await screen.findByText("יתרת קרדיטים: 8")).toBeInTheDocument();
+    expect(await screen.findByText("יתרת קרדיטים: 0")).toBeInTheDocument();
     expect(screen.getAllByText(emoji)).toHaveLength(1);
     const [first, second] = io.send.mock.calls.map(([args]) => args);
     expect(io.send).toHaveBeenCalledTimes(2);
@@ -593,7 +642,7 @@ describe("client chat accessibility regressions", () => {
     expect(await screen.findByRole("button", { name: "חזרה לרשימת השיחות" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "דיווח על השיחה" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "הסרת השיחה מהרשימה" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "בחירת סטיקר לשליחה" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "בחירת מתנה לשליחה" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "שליחת הודעה" })).toBeInTheDocument();
   });
 

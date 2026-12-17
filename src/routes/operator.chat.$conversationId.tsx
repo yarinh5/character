@@ -19,6 +19,7 @@ import { useOperator, ConversationStatusBadge } from "@/components/operator/Oper
 import { OperatorMediaPicker } from "@/components/operator/OperatorMediaPicker";
 import { OperatorNewQueuePanel } from "@/components/operator/OperatorNewQueueList";
 import { ChatAvatar } from "@/components/common/ChatAvatar";
+import { CustomerInfoPanel, useCustomerInfo } from "@/components/chat/CustomerInfoPanel";
 import { MessageAttachment, type ChatMessageAttachment } from "@/components/chat/MessageAttachment";
 import {
   MessageSticker,
@@ -121,15 +122,6 @@ type Note = {
   operators?: { full_name: string } | null;
 };
 
-type CustomerInfoEntry = {
-  id: string;
-  content: string;
-  created_at: string;
-  operator_id: string;
-  created_by_user_id: string;
-  operators?: { full_name: string } | null;
-};
-
 type ConcurrencyMode = "open" | "warning" | "lock";
 
 type ConversationLock = {
@@ -184,17 +176,14 @@ export function OperatorChatPage() {
   const [adminOperatorUserIds, setAdminOperatorUserIds] = useState<string[]>([]);
   const [client, setClient] = useState<ClientInfo | null>(null);
   const [notes, setNotes] = useState<Note[]>([]);
-  const [customerInfoEntries, setCustomerInfoEntries] = useState<CustomerInfoEntry[]>([]);
   const [input, setInput] = useState("");
   const [noteInput, setNoteInput] = useState("");
-  const [customerInfoInput, setCustomerInfoInput] = useState("");
   const [sending, setSending] = useState(false);
   const [mediaPickerOpen, setMediaPickerOpen] = useState(false);
   const mediaPickerOpener = useRef<HTMLButtonElement>(null);
   const [stickerPickerOpen, setStickerPickerOpen] = useState(false);
   const [newQueueSheetOpen, setNewQueueSheetOpen] = useState(false);
   const [savingNote, setSavingNote] = useState(false);
-  const [savingCustomerInfo, setSavingCustomerInfo] = useState(false);
   const [concurrencyMode, setConcurrencyMode] = useState<ConcurrencyMode>("open");
   const [lockTimeoutMinutes, setLockTimeoutMinutes] = useState(10);
   const [conversationLock, setConversationLock] = useState<ConversationLock | null>(null);
@@ -207,6 +196,16 @@ export function OperatorChatPage() {
     applySuccessfulSendCycle,
     releaseOwnership,
   } = useOperatorSendOwnership(conversationId, isAdmin, operator?.id);
+  const customerInfo = useCustomerInfo({
+    conversationId,
+    clientId: readAllowed && conv?.id === conversationId ? conv.client_id : undefined,
+    userId: user?.id,
+    generation: readAccess.generation,
+    revalidating: readAccess.state === "checking" || (readAllowed && !conv),
+    cycleId: isAdmin ? null : responsibilityCycleId,
+    checking: !isAdmin && checkingResponsibility,
+    canEdit: !!operator?.is_active && (isAdmin || responsibility === "mine"),
+  });
   const invalidateSendScope = sendScope.invalidate;
   const responsibilityRef = useRef(responsibility);
   responsibilityRef.current = responsibility;
@@ -290,7 +289,6 @@ export function OperatorChatPage() {
     setAdminOperatorUserIds([]);
     setClient(null);
     setNotes([]);
-    setCustomerInfoEntries([]);
     setConversationLock(null);
     if (scopeChanged || readAccess.state === "denied") {
       pendingText.current = null;
@@ -300,7 +298,6 @@ export function OperatorChatPage() {
       setInput((latest) => (latest.trim() === unconfirmedContent ? "" : latest));
     }
     setNoteInput("");
-    setCustomerInfoInput("");
     setLoading(true);
   }, [
     conversationId,
@@ -472,7 +469,6 @@ export function OperatorChatPage() {
       const [
         { data: m, error: me },
         { data: n },
-        { data: info },
         { data: prof },
         { data: cp },
         { count },
@@ -493,11 +489,6 @@ export function OperatorChatPage() {
           .from("internal_notes")
           .select("id, note, created_at, operator_id, operators(full_name)")
           .eq("conversation_id", conversationId)
-          .order("created_at", { ascending: false }),
-        supabase
-          .from("customer_info_entries")
-          .select("id, content, created_at, operator_id, created_by_user_id, operators(full_name)")
-          .eq("client_id", c.client_id)
           .order("created_at", { ascending: false }),
         supabase
           .from("profiles")
@@ -547,7 +538,6 @@ export function OperatorChatPage() {
         setHasOlderMessages(loadedMessages.length === MESSAGE_PAGE_SIZE);
       }
       setNotes((n ?? []) as unknown as Note[]);
-      setCustomerInfoEntries((info ?? []) as unknown as CustomerInfoEntry[]);
       const settingsMap = new Map((settings ?? []).map((setting) => [setting.key, setting.value]));
       const mode = settingsMap.get("concurrency_mode");
       const timeout = settingsMap.get("lock_timeout_minutes");
@@ -698,27 +688,6 @@ export function OperatorChatPage() {
             .order("created_at", { ascending: false });
           if (isStale()) return;
           setNotes((data ?? []) as unknown as Note[]);
-        },
-      )
-      .on(
-        "postgres_changes",
-        {
-          event: "INSERT",
-          schema: "public",
-          table: "customer_info_entries",
-          filter: conv?.client_id ? `client_id=eq.${conv.client_id}` : undefined,
-        },
-        async () => {
-          if (!conv?.client_id) return;
-          const { data } = await supabase
-            .from("customer_info_entries")
-            .select(
-              "id, content, created_at, operator_id, created_by_user_id, operators(full_name)",
-            )
-            .eq("client_id", conv.client_id)
-            .order("created_at", { ascending: false });
-          if (isStale()) return;
-          setCustomerInfoEntries((data ?? []) as unknown as CustomerInfoEntry[]);
         },
       )
       .on(
@@ -1164,32 +1133,6 @@ export function OperatorChatPage() {
     toast.success("הערה נשמרה");
   };
 
-  const saveCustomerInfo = async () => {
-    const text = customerInfoInput.trim();
-    if (
-      !readAllowed ||
-      (!isAdmin && responsibility !== "mine") ||
-      !text ||
-      !operator ||
-      !user ||
-      !conv ||
-      savingCustomerInfo
-    )
-      return;
-    setSavingCustomerInfo(true);
-    const { error } = await supabase.rpc("add_operator_customer_info", {
-      _conversation_id: conversationId,
-      _content: text.slice(0, 2000),
-    });
-    setSavingCustomerInfo(false);
-    if (error) {
-      toast.error("שמירת מידע לקוח נכשלה");
-      return;
-    }
-    setCustomerInfoInput("");
-    toast.success("מידע הלקוח נשמר");
-  };
-
   const updateStatus = async (status: "open" | "waiting" | "answered" | "closed") => {
     if (!readAllowed || (!isAdmin && responsibility !== "mine") || !conv) return;
     const { error } = await supabase.rpc("update_operator_conversation_status", {
@@ -1442,14 +1385,7 @@ export function OperatorChatPage() {
                   savingNote={savingNote}
                   canEdit={!!operator}
                 />
-                <CustomerInfoPanel
-                  entries={customerInfoEntries}
-                  input={customerInfoInput}
-                  setInput={setCustomerInfoInput}
-                  save={saveCustomerInfo}
-                  saving={savingCustomerInfo}
-                  canEdit={!!operator}
-                />
+                <CustomerInfoPanel info={customerInfo} />
                 <StatusActions status={conv?.status ?? "open"} updateStatus={updateStatus} />
                 {!closed && operator && !isAdmin && canReleaseConversation && (
                   <Button
@@ -1782,14 +1718,7 @@ export function OperatorChatPage() {
               savingNote={savingNote}
               canEdit={!!operator && canMutateContent}
             />
-            <CustomerInfoPanel
-              entries={customerInfoEntries}
-              input={customerInfoInput}
-              setInput={setCustomerInfoInput}
-              save={saveCustomerInfo}
-              saving={savingCustomerInfo}
-              canEdit={!!operator && canMutateContent}
-            />
+            <CustomerInfoPanel info={customerInfo} />
             {canMutateContent && (
               <StatusActions status={conv?.status ?? "open"} updateStatus={updateStatus} />
             )}
@@ -1798,6 +1727,7 @@ export function OperatorChatPage() {
       </div>
       <OperatorMediaPicker
         conversationId={conversationId}
+        characterId={conv?.character_id}
         expectedCycleId={responsibilityCycleId}
         operatorSendGeneration={pickerSendGeneration}
         readOnly={composerReadOnly}
@@ -2077,62 +2007,6 @@ function InternalNotesPanel({
             <p className="text-muted-foreground mt-1 text-[10px]">
               {n.operators?.full_name ?? "עובד"} ·{" "}
               {new Date(n.created_at).toLocaleString("he-IL", {
-                dateStyle: "short",
-                timeStyle: "short",
-              })}
-            </p>
-          </div>
-        ))}
-      </div>
-    </Card>
-  );
-}
-
-function CustomerInfoPanel({
-  entries,
-  input,
-  setInput,
-  save,
-  saving,
-  canEdit,
-}: {
-  entries: CustomerInfoEntry[];
-  input: string;
-  setInput: (s: string) => void;
-  save: () => Promise<void>;
-  saving: boolean;
-  canEdit: boolean;
-}) {
-  return (
-    <Card className="p-4">
-      <h3 className="font-semibold mb-3 flex items-center gap-2">
-        <Info className="h-4 w-4" /> מידע פנימי על הלקוח
-      </h3>
-      {canEdit && (
-        <div className="space-y-2 mb-3">
-          <Textarea
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            placeholder="לדוגמה: רווק, עובד בהייטק, אוהב ספורט..."
-            rows={2}
-            maxLength={2000}
-            className="resize-none text-sm"
-          />
-          <Button onClick={save} disabled={saving || !input.trim()} size="sm" className="w-full">
-            {saving ? "שומר..." : "שמור מידע"}
-          </Button>
-        </div>
-      )}
-      <div className="space-y-2 max-h-64 overflow-y-auto">
-        {entries.length === 0 && (
-          <p className="text-xs text-muted-foreground text-center py-2">אין מידע פנימי עדיין</p>
-        )}
-        {entries.map((entry) => (
-          <div key={entry.id} className="text-xs p-2 rounded bg-muted">
-            <p className="whitespace-pre-wrap break-words">{entry.content}</p>
-            <p className="text-muted-foreground mt-1 text-[10px]">
-              {entry.operators?.full_name ?? "עובד"} ·{" "}
-              {new Date(entry.created_at).toLocaleString("he-IL", {
                 dateStyle: "short",
                 timeStyle: "short",
               })}

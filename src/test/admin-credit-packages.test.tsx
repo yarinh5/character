@@ -187,6 +187,20 @@ beforeEach(() => {
   io.error.mockReset();
 });
 
+it("shows the fixed three-reply rule even if a legacy limit exists", async () => {
+  renderAdmin();
+  await loaded();
+  io.read.mockResolvedValue({
+    data: [{ key: "consecutive_message_limit", value: 8 }],
+    error: null,
+  });
+  fireEvent.mouseDown(screen.getByRole("tab", { name: "הגדרות" }), { button: 0, ctrlKey: false });
+  expect(await screen.findByText("מספר תגובות מזכות לכל עובד בסבב")).toBeVisible();
+  expect(screen.getByRole("definition")).toHaveTextContent("3");
+  expect(screen.queryByLabelText("מגבלת הודעות רצופות לניקוד")).toBeNull();
+  await waitFor(() => expect(screen.getByLabelText("קרדיטים בהרשמה")).toHaveValue(50));
+});
+
 it("keeps the exact manual adjustment key after an unconfirmed response", async () => {
   io.read.mockImplementation(async ({ table }) => ({
     data:

@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
+  acquireOperatorWindow,
   assertSafeBusinessError,
   assertNoFixtureEvents,
   cleanupPrivateMediaOpenState,
@@ -25,6 +26,7 @@ import {
   signInSyntheticUser,
   verifiedLocalFixtureDbContainer,
   type HttpClient,
+  type OperatorWindowRpc,
 } from "./v4_3_http_fixtures";
 import { createMediaTestEvidenceFromEnvironment, createMediaTestPath } from "./media-test-evidence";
 
@@ -238,6 +240,9 @@ suite("V4-3-D2 local media, Storage and signed URL authorization", () => {
   let assignedParallel: HttpClient;
   let otherAssigned: HttpClient;
   let unassigned: HttpClient;
+  let assignedWrite: OperatorWindowRpc;
+  let otherAssignedWrite: OperatorWindowRpc;
+  let unassignedWrite: OperatorWindowRpc;
   let adminClient: HttpClient;
   let permanentReservationId: string | undefined;
   let paidSessionId: string | undefined;
@@ -700,6 +705,11 @@ suite("V4-3-D2 local media, Storage and signed URL authorization", () => {
         signInSyntheticUser(emails.unassigned, unassignedUser.password),
         signInSyntheticUser(emails.admin, adminUser.password),
       ]);
+    [assignedWrite, otherAssignedWrite, unassignedWrite] = await Promise.all([
+      acquireOperatorWindow(assigned, assignedUser.user.id),
+      acquireOperatorWindow(otherAssigned, otherAssignedUser.user.id),
+      acquireOperatorWindow(unassigned, unassignedUser.user.id),
+    ]);
   });
 
   afterAll(async () => {
@@ -1270,7 +1280,7 @@ DELETE FROM private.gift_reward_events WHERE purchase_id IN (
   }, 30_000);
 
   it("allows only assigned Operators to catalog and reserve media", async () => {
-    const catalog = await assigned.rpc("get_operator_media_catalog", {
+    const catalog = await assignedWrite("get_operator_media_catalog", {
       _conversation_id: ids.conversation,
     });
     expect(catalog.error).toBeNull();
@@ -1283,12 +1293,12 @@ DELETE FROM private.gift_reward_events WHERE purchase_id IN (
       expect(row).not.toHaveProperty("object_path");
     }
 
-    const deniedCatalog = await unassigned.rpc("get_operator_media_catalog", {
+    const deniedCatalog = await unassignedWrite("get_operator_media_catalog", {
       _conversation_id: ids.conversation,
     });
     assertSafeBusinessError(deniedCatalog.error, "operator_not_assigned_to_character");
 
-    const reservation = await assigned.rpc("reserve_character_media_asset", {
+    const reservation = await assignedWrite("reserve_character_media_asset", {
       _conversation_id: ids.conversation,
       _asset_id: ids.permanentAsset,
     });
@@ -1298,7 +1308,7 @@ DELETE FROM private.gift_reward_events WHERE purchase_id IN (
     );
     tracked.reservations.push(permanentReservationId);
 
-    const otherReservation = await otherAssigned.rpc("reserve_character_media_asset", {
+    const otherReservation = await otherAssignedWrite("reserve_character_media_asset", {
       _conversation_id: ids.conversation,
       _asset_id: ids.otherSendAsset,
     });
@@ -1307,13 +1317,13 @@ DELETE FROM private.gift_reward_events WHERE purchase_id IN (
     const expectedCycleId = await activeCycleId();
     const sideEffectsBeforeDeniedSends = await mediaSideEffectCounts();
     const [otherOperatorSend, unassignedSend] = await Promise.all([
-      otherAssigned.rpc("send_operator_media_message", {
+      otherAssignedWrite("send_operator_media_message", {
         _reservation_id: permanentReservationId,
         _caption: "v4_3_media_other_operator_attempt",
         _view_mode: "permanent",
         _expected_cycle_id: expectedCycleId,
       }),
-      unassigned.rpc("send_operator_media_message", {
+      unassignedWrite("send_operator_media_message", {
         _reservation_id: permanentReservationId,
         _caption: "v4_3_media_unassigned_attempt",
         _view_mode: "permanent",
@@ -1324,7 +1334,7 @@ DELETE FROM private.gift_reward_events WHERE purchase_id IN (
     assertSafeBusinessError(unassignedSend.error, "operator_not_assigned_to_character");
     expect(await mediaSideEffectCounts()).toEqual(sideEffectsBeforeDeniedSends);
 
-    const ownerReservation = await assigned.rpc("reserve_character_media_asset", {
+    const ownerReservation = await assignedWrite("reserve_character_media_asset", {
       _conversation_id: ids.conversation,
       _asset_id: ids.ownerSendAsset,
     });
@@ -1333,7 +1343,7 @@ DELETE FROM private.gift_reward_events WHERE purchase_id IN (
       (ownerReservation.data as { reservation_id: string }).reservation_id,
     );
     tracked.reservations.push(ownerReservationId);
-    const ownerSend = await assigned.rpc("send_operator_media_message", {
+    const ownerSend = await assignedWrite("send_operator_media_message", {
       _reservation_id: ownerReservationId,
       _caption: "",
       _view_mode: "permanent",
@@ -1394,7 +1404,7 @@ DELETE FROM private.gift_reward_events WHERE purchase_id IN (
   });
 
   it("allows the same asset for another client, rejects the original client through another character, and keeps send retry idempotent", async () => {
-    const otherCatalog = await assigned.rpc("get_operator_media_catalog", {
+    const otherCatalog = await assignedWrite("get_operator_media_catalog", {
       _conversation_id: ids.otherClientConversation,
     });
     expect(otherCatalog.error).toBeNull();
@@ -1413,7 +1423,7 @@ DELETE FROM private.gift_reward_events WHERE purchase_id IN (
       ]),
     );
 
-    const reservation = await assigned.rpc("reserve_character_media_for_delivery", {
+    const reservation = await assignedWrite("reserve_character_media_for_delivery", {
       _conversation_id: ids.otherClientConversation,
       _asset_id: ids.permanentAsset,
       _intended_access_mode: "standard",
@@ -1422,7 +1432,7 @@ DELETE FROM private.gift_reward_events WHERE purchase_id IN (
     const reservationId = String((reservation.data as { reservation_id: string }).reservation_id);
     tracked.reservations.push(reservationId);
     const cycleId = await activeCycleId(ids.otherClientConversation);
-    const firstSend = await assigned.rpc("send_operator_media_message", {
+    const firstSend = await assignedWrite("send_operator_media_message", {
       _reservation_id: reservationId,
       _caption: "wp05 second client",
       _view_mode: "permanent",
@@ -1439,7 +1449,7 @@ DELETE FROM private.gift_reward_events WHERE purchase_id IN (
     tracked.attachments.push(firstResult.attachment.id);
     otherClientAttachmentId = firstResult.attachment.id;
 
-    const retry = await assigned.rpc("send_operator_media_message", {
+    const retry = await assignedWrite("send_operator_media_message", {
       _reservation_id: reservationId,
       _caption: "wp05 second client",
       _view_mode: "permanent",
@@ -1448,7 +1458,7 @@ DELETE FROM private.gift_reward_events WHERE purchase_id IN (
     expect(retry.error).toBeNull();
     expect(retry.data).toMatchObject({ already_sent: true });
 
-    const duplicateAcrossCharacter = await assigned.rpc("reserve_character_media_for_delivery", {
+    const duplicateAcrossCharacter = await assignedWrite("reserve_character_media_for_delivery", {
       _conversation_id: ids.crossCharacterConversation,
       _asset_id: ids.permanentAsset,
       _intended_access_mode: "standard",
@@ -1466,17 +1476,17 @@ DELETE FROM private.gift_reward_events WHERE purchase_id IN (
       _asset_id: ids.otherSendAsset,
       _intended_access_mode: "standard",
     };
-    const first = await assigned.rpc("reserve_character_media_for_delivery", reserveArgs);
+    const first = await assignedWrite("reserve_character_media_for_delivery", reserveArgs);
     expect(first.error).toBeNull();
     const firstId = String((first.data as { reservation_id: string }).reservation_id);
     tracked.reservations.push(firstId);
-    const released = await assigned.rpc("release_character_media_reservation", {
+    const released = await assignedWrite("release_character_media_reservation", {
       _reservation_id: firstId,
     });
     expect(released.error).toBeNull();
     expect(released.data).toMatchObject({ state: "released" });
 
-    const second = await assigned.rpc("reserve_character_media_for_delivery", reserveArgs);
+    const second = await assignedWrite("reserve_character_media_for_delivery", reserveArgs);
     expect(second.error).toBeNull();
     const secondId = String((second.data as { reservation_id: string }).reservation_id);
     tracked.reservations.push(secondId);
@@ -1488,7 +1498,7 @@ DELETE FROM private.gift_reward_events WHERE purchase_id IN (
       .eq("id", secondId);
     expect(forceExpiry.error).toBeNull();
 
-    const third = await assigned.rpc("reserve_character_media_for_delivery", reserveArgs);
+    const third = await assignedWrite("reserve_character_media_for_delivery", reserveArgs);
     expect(third.error).toBeNull();
     const thirdId = String((third.data as { reservation_id: string }).reservation_id);
     expect(thirdId).not.toBe(secondId);
@@ -1515,8 +1525,8 @@ DELETE FROM private.gift_reward_events WHERE purchase_id IN (
       _intended_access_mode: "standard",
     };
     const [leftReserve, rightReserve] = await Promise.all([
-      assigned.rpc("reserve_character_media_for_delivery", reserveArgs),
-      assignedParallel.rpc("reserve_character_media_for_delivery", reserveArgs),
+      assignedWrite("reserve_character_media_for_delivery", reserveArgs),
+      assignedWrite("reserve_character_media_for_delivery", reserveArgs, assignedParallel),
     ]);
     expect(leftReserve.error).toBeNull();
     expect(rightReserve.error).toBeNull();
@@ -1534,8 +1544,8 @@ DELETE FROM private.gift_reward_events WHERE purchase_id IN (
       _expected_cycle_id: expectedCycleId,
     };
     const [leftSend, rightSend] = await Promise.all([
-      assigned.rpc("send_operator_media_message", sendArgs),
-      assignedParallel.rpc("send_operator_media_message", sendArgs),
+      assignedWrite("send_operator_media_message", sendArgs),
+      assignedWrite("send_operator_media_message", sendArgs, assignedParallel),
     ]);
     expect(leftSend.error).toBeNull();
     expect(rightSend.error).toBeNull();
@@ -1630,7 +1640,7 @@ DELETE FROM private.gift_reward_events WHERE purchase_id IN (
       .eq("user_id", userId(emails.owner))
       .single();
     expect(walletBefore.error).toBeNull();
-    expect(walletBefore.data?.balance).toBeGreaterThanOrEqual(1);
+    expect(walletBefore.data?.balance).toBeGreaterThanOrEqual(10);
     const intent = await owner.functions.invoke("client-media-upload-intent", {
       body: { conversation_id: ids.conversation, content_type: "image/png" },
     });
@@ -1698,8 +1708,8 @@ DELETE FROM private.gift_reward_events WHERE purchase_id IN (
       };
     };
     const expectedFinancialState = {
-      balance: walletBefore.data!.balance - 1,
-      transactions: [{ amount: -1, message_id: first.message.id }],
+      balance: walletBefore.data!.balance - 10,
+      transactions: [{ amount: -10, message_id: first.message.id }],
       transactionCount: 1,
       messageCount: 1,
     };

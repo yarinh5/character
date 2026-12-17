@@ -80,6 +80,8 @@ vi.mock("@/lib/analyticsEvents", () => ({ trackAnalyticsEvent: io.analytics }));
 vi.mock("sonner", () => ({ toast: { success: io.success, error: io.error } }));
 
 import { Route } from "@/routes/app.characters.$characterId";
+import { DiscoveryCard } from "@/components/discovery/DiscoveryCard";
+import { TooltipProvider } from "@/components/ui/tooltip";
 
 const Page = (Route as unknown as { component: ComponentType }).component;
 
@@ -149,6 +151,84 @@ beforeEach(() => {
 });
 
 describe("client character profile", () => {
+  it.each<[string | null, string | null, string | null, string]>([
+    [null, "רק תקציר", null, "רק תקציר"],
+    ["  ", "תקציר ישן", "סקרנית", "תקציר ישן\n\nסקרנית"],
+    ["רק תיאור מלא", null, null, "רק תיאור מלא"],
+    [null, null, "סקרנית", "סקרנית"],
+    ["תיאור מלא", "תקציר לכרטיס", "יצירתית", "תיאור מלא\n\nיצירתית"],
+    ["התחלה\n\nאוהבת צילום", "התחלה…", " אוהבת   צילום ", "התחלה\n\nאוהבת צילום"],
+    ["אוהבת צילום. סקרנית וחברותית.", null, "סקרנית וחברותית", "אוהבת צילום. סקרנית וחברותית."],
+    ["אוהבת שקט", null, "שקטה", "אוהבת שקט\n\nשקטה"],
+    ["תוכן זהה", "תוכן זהה", "תוכן זהה", "תוכן זהה"],
+    ["א".repeat(500), "א".repeat(159) + "…", null, "א".repeat(500)],
+  ])("shows one complete bio for prose case %#", async (full, short, personality, expected) => {
+    io.profileRead.mockResolvedValueOnce({
+      data: [{ ...profile, full_description: full, short_description: short, personality }],
+      error: null,
+    });
+    mount();
+    await screen.findByRole("heading", { name: profile.name });
+    const bio = screen.getByText(expected.replace(/\s+/g, " "));
+    expect(bio.textContent).toBe(expected);
+    if (personality) {
+      const text = screen.getByRole("main").textContent?.replace(/\s+/g, " ");
+      expect(text?.split(personality.trim().replace(/\s+/g, " "))).toHaveLength(2);
+    }
+    if (short && full?.trim() && short !== full) expect(screen.queryByText(short)).toBeNull();
+    expect(screen.getByText("גיל 29")).toBeVisible();
+    expect(screen.getByText(profile.category)).toBeVisible();
+    expect(screen.getByText("מוזיקה")).toBeVisible();
+  });
+
+  it("renders the Discovery RPC preview with age, category and separate tags, including legacy null tags", () => {
+    const character = {
+      id: profile.id,
+      name: profile.name,
+      avatar_url: "",
+      fictional_age: profile.fictional_age,
+      short_description: "תקציר לכרטיס…",
+      category: profile.category,
+      interests: ["מוזיקה", "צילום", "ריצה", "קריאה"],
+      availability_status: "available" as const,
+      created_at: "2026-12-17",
+      cycle_id: "cycle",
+      radius_status: "not_selected" as const,
+      is_liked: false,
+      is_favorite: false,
+      conversation_id: "",
+    };
+    // The RPC passes through nullable characters.interests despite the generated array type.
+    const card = (interests: string[] | null) => (
+      <TooltipProvider>
+        <DiscoveryCard
+          character={{ ...character, interests: interests! }}
+          headingRef={{ current: null }}
+          isFavorite={false}
+          isLiked={false}
+          conversationId={null}
+          disabled={false}
+          startingChat={false}
+          onPass={vi.fn()}
+          onLike={vi.fn()}
+          onRemoveLike={vi.fn()}
+          onFavorite={vi.fn()}
+          onStartChat={vi.fn()}
+          onViewProfile={vi.fn()}
+        />
+      </TooltipProvider>
+    );
+    const view = render(card(character.interests));
+    expect(screen.getByText(character.short_description)).toBeVisible();
+    expect(screen.getByText("גיל 29")).toBeVisible();
+    expect(screen.getByText(profile.category)).toBeVisible();
+    expect(screen.getByText("מוזיקה")).toBeVisible();
+    expect(screen.queryByText("קריאה")).toBeNull();
+    view.rerender(card(null));
+    expect(screen.getByText(character.short_description)).toBeVisible();
+    expect(screen.queryByText("מוזיקה")).toBeNull();
+  });
+
   it("waits for initialized matching client identity before reading", async () => {
     io.auth.loading = true;
     const view = mount();
@@ -419,8 +499,7 @@ describe("client character profile", () => {
     const cachedProfile = view.client
       .getQueryCache()
       .findAll({ queryKey: ["character-profile", ids.clientA, ids.characterA] })[0]?.state.data as
-      | typeof profile
-      | undefined;
+      typeof profile | undefined;
     expect(cachedProfile?.is_favorite).toBe(false);
     expect(io.error).not.toHaveBeenCalled();
   });

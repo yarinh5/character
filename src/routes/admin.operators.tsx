@@ -55,6 +55,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { toast } from "sonner";
+import { watchQueueAssignments } from "@/hooks/useOperatorNewQueue";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/lib/auth";
 import { AnalyticsContent } from "@/routes/operator.analytics";
@@ -253,11 +254,10 @@ function OperatorWorkspace({ adminId }: { adminId: string }) {
   }, [qc, refresh]);
 
   const refreshMonitoring = useCallback(() => {
-    refresh();
     qc.invalidateQueries({ queryKey: ["admin-operator-presence-overview"] });
     qc.invalidateQueries({ queryKey: ["admin-new-queue-overview"] });
     qc.invalidateQueries({ queryKey: ["admin-new-sla-summary"] });
-  }, [qc, refresh]);
+  }, [qc]);
 
   useEffect(() => {
     const walletChannel = supabase
@@ -268,28 +268,14 @@ function OperatorWorkspace({ adminId }: { adminId: string }) {
         refreshCreditData,
       )
       .subscribe();
-    const monitoringChannel = supabase
-      .channel(`admin-operator-monitoring-${adminId}`)
-      .on(
-        "postgres_changes",
-        { event: "*", schema: "public", table: "operators" },
-        refreshMonitoring,
-      )
-      .on(
-        "postgres_changes",
-        { event: "*", schema: "public", table: "conversation_work_items" },
-        refreshMonitoring,
-      )
-      .on(
-        "postgres_changes",
-        { event: "*", schema: "public", table: "conversation_handling_cycles" },
-        refreshMonitoring,
-      )
-      .subscribe();
+    const stopMonitoring = watchQueueAssignments(
+      `admin-operator-monitoring-${adminId}`,
+      refreshMonitoring,
+    );
 
     return () => {
       void supabase.removeChannel(walletChannel);
-      void supabase.removeChannel(monitoringChannel);
+      stopMonitoring();
     };
   }, [adminId, refreshCreditData, refreshMonitoring]);
 
@@ -1279,9 +1265,7 @@ function OperatorPerformanceDialog({
       <DialogContent className="max-w-5xl max-h-[88vh] overflow-y-auto" dir="rtl">
         <DialogHeader>
           <DialogTitle>ביצועי עובד - {operator.full_name}</DialogTitle>
-          <DialogDescription>
-            אותם נתוני ביצועים שהעובד רואה בדף האנליטיקה האישי שלו.
-          </DialogDescription>
+          <DialogDescription>ביצועים חודשיים, מכירות מתנות ולקוחות משלמים.</DialogDescription>
         </DialogHeader>
         {initialLoading && (
           <div role="status" aria-label="טוען ביצועי עובד">
@@ -1328,7 +1312,7 @@ function OperatorPerformanceDialog({
                 onRetry={() => void performanceQuery.refetch()}
               />
             )}
-            <AnalyticsContent data={currentData} />
+            <AnalyticsContent data={currentData} viewer={{ role: "admin", userId: adminId }} />
           </>
         )}
       </DialogContent>
@@ -1383,18 +1367,87 @@ function OperatorActiveToggle({ operator, onDone }: { operator: Operator; onDone
   );
 }
 
-function useCharactersQuery(queryKey: string, adminId: string) {
-  return useQuery({
+// The API may return fewer rows than requested. A partial list must never be
+// submitted as a whole-roster selection.
+async function readRoster<T>(
+  page: (
+    from: number,
+    to: number,
+  ) => PromiseLike<{
+    data: T[] | null;
+    count: number | null;
+    error: unknown;
+  }>,
+) {
+  const rows: T[] = [];
+  let total: number | undefined;
+  for (;;) {
+    const { data, count, error } = await page(rows.length, rows.length + 499);
+    if (error) throw error;
+    if (
+      !data ||
+      count === null ||
+      !Number.isInteger(count) ||
+      (total !== undefined && total !== count) ||
+      rows.length + data.length > count ||
+      (!data.length && rows.length < count)
+    ) {
+      throw new Error("incomplete_assignment_roster");
+    }
+    total = count;
+    rows.push(...data);
+    if (rows.length === total) return rows;
+  }
+}
+
+function readAssignmentCharacters() {
+  return readRoster<CharacterRow>((from, to) =>
+    supabase
+      .from("characters")
+      .select("id, name, avatar_url, is_active", { count: "exact" })
+      .order("name")
+      .order("id")
+      .range(from, to),
+  );
+}
+
+function useInitialAssignments(queryKey: string, adminId: string, explicitExclusions = false) {
+  const {
+    data: chars,
+    isFetching,
+    isPending,
+    isError,
+  } = useQuery({
     queryKey: [queryKey, adminId],
-    queryFn: async () => {
-      const { data, error } = await supabase
-        .from("characters")
-        .select("id, name, avatar_url, is_active")
-        .order("name");
-      if (error) throw error;
-      return (data ?? []) as CharacterRow[];
-    },
+    queryFn: readAssignmentCharacters,
   });
+  const [excluded, setExcluded] = useState(new Set<string>());
+  const selectedChars = new Set(
+    chars?.filter((char) => char.is_active && !excluded.has(char.id)).map((char) => char.id),
+  );
+  const toggle = (id: string) => {
+    const next = new Set(excluded);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    setExcluded(next);
+  };
+  // On onboarding only, an empty list means resolve defaults at activation,
+  // including characters added while an invitation was pending.
+  const characterIds = excluded.size ? Array.from(selectedChars).sort() : [];
+  const error = isError
+    ? "טעינת הדמויות נכשלה"
+    : !explicitExclusions && excluded.size && characterIds.length === 0
+      ? "בשיוך ידני יש לבחור לפחות דמות אחת"
+      : null;
+  return {
+    chars,
+    isLoading: isFetching || isPending,
+    selectedChars,
+    toggle,
+    characterIds,
+    excludedIds: Array.from(excluded).sort(),
+    error,
+  };
 }
 
 function CharacterChecklist({
@@ -1402,13 +1455,15 @@ function CharacterChecklist({
   selected,
   onToggle,
   activeOnly = false,
+  disabled,
 }: {
   chars: CharacterRow[];
   selected: Set<string>;
   onToggle: (id: string) => void;
   activeOnly?: boolean;
+  disabled?: (char: CharacterRow) => boolean;
 }) {
-  const visible = activeOnly ? chars.filter((char) => char.is_active !== false) : chars;
+  const visible = activeOnly ? chars.filter((char) => char.is_active) : chars;
 
   return (
     <div className="border rounded-md max-h-56 overflow-y-auto p-2 space-y-1">
@@ -1417,7 +1472,11 @@ function CharacterChecklist({
           key={char.id}
           className="flex items-center gap-3 p-2 rounded hover:bg-accent cursor-pointer"
         >
-          <Checkbox checked={selected.has(char.id)} onCheckedChange={() => onToggle(char.id)} />
+          <Checkbox
+            checked={selected.has(char.id)}
+            disabled={disabled?.(char)}
+            onCheckedChange={() => onToggle(char.id)}
+          />
           <div className="h-8 w-8 rounded-full bg-muted overflow-hidden">
             {char.avatar_url ? (
               <img src={char.avatar_url} alt="" className="h-full w-full object-cover" />
@@ -1450,22 +1509,22 @@ function CreateOperatorDialog({
   onDone: () => void;
 }) {
   const create = useServerFn(adminCreateOperatorUser);
-  const { data: chars, isLoading } = useCharactersQuery("admin-create-operator-chars", adminId);
+  const {
+    chars,
+    isLoading,
+    selectedChars,
+    toggle,
+    characterIds,
+    error: assignmentError,
+  } = useInitialAssignments("admin-create-operator-chars", adminId);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [fullName, setFullName] = useState("");
   const [isActive, setIsActive] = useState(true);
-  const [selectedChars, setSelectedChars] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState(false);
 
-  const toggle = (id: string) => {
-    const next = new Set(selectedChars);
-    if (next.has(id)) next.delete(id);
-    else next.add(id);
-    setSelectedChars(next);
-  };
-
   const submit = async () => {
+    if (isLoading || assignmentError) return;
     if (!email.trim() || !password || !fullName.trim())
       return toast.error("נא למלא שם, אימייל וסיסמה זמנית");
     if (password.length < 8) return toast.error("הסיסמה חייבת להיות לפחות 8 תווים");
@@ -1485,7 +1544,7 @@ function CreateOperatorDialog({
           password,
           full_name: fullName.trim(),
           is_active: isActive,
-          character_ids: Array.from(selectedChars).sort(),
+          character_ids: characterIds,
           operation_id: operationId,
         },
       });
@@ -1549,8 +1608,13 @@ function CreateOperatorDialog({
           </div>
           <div role="group" aria-labelledby="operator-create-characters-label">
             <p id="operator-create-characters-label" className="text-sm font-medium leading-none">
-              שיוך לדמויות
+              שיוך לדמויות פעילות (למעט החרגות קודמות)
             </p>
+            {assignmentError && (
+              <p role="alert" className="text-sm text-destructive">
+                {assignmentError}
+              </p>
+            )}
             {isLoading ? (
               <Skeleton className="h-32 mt-2" />
             ) : (
@@ -1564,7 +1628,7 @@ function CreateOperatorDialog({
           </div>
         </div>
         <DialogFooter>
-          <Button onClick={submit} disabled={busy}>
+          <Button onClick={submit} disabled={busy || isLoading || !!assignmentError}>
             {busy ? "יוצר..." : "צור עובד"}
           </Button>
           <Button variant="outline" onClick={onClose}>
@@ -1586,21 +1650,21 @@ function PromoteClientDialog({
   onDone: () => void;
 }) {
   const promote = useServerFn(adminPromoteClientToOperator);
-  const { data: chars, isLoading } = useCharactersQuery("admin-promote-client-chars", adminId);
+  const {
+    chars,
+    isLoading,
+    selectedChars,
+    toggle,
+    characterIds,
+    error: assignmentError,
+  } = useInitialAssignments("admin-promote-client-chars", adminId);
   const [email, setEmail] = useState("");
   const [fullName, setFullName] = useState("");
   const [isActive, setIsActive] = useState(true);
-  const [selectedChars, setSelectedChars] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState(false);
 
-  const toggle = (id: string) => {
-    const next = new Set(selectedChars);
-    if (next.has(id)) next.delete(id);
-    else next.add(id);
-    setSelectedChars(next);
-  };
-
   const submit = async () => {
+    if (isLoading || assignmentError) return;
     if (!email.trim() || !fullName.trim()) return toast.error("נא למלא שם ואימייל");
     setBusy(true);
     try {
@@ -1609,7 +1673,7 @@ function PromoteClientDialog({
           email: email.trim(),
           full_name: fullName.trim(),
           is_active: isActive,
-          character_ids: Array.from(selectedChars),
+          character_ids: characterIds,
         },
       });
       toast.success("הלקוח הועבר לתפקיד עובד");
@@ -1655,8 +1719,13 @@ function PromoteClientDialog({
           </div>
           <div role="group" aria-labelledby="operator-convert-characters-label">
             <p id="operator-convert-characters-label" className="text-sm font-medium leading-none">
-              שיוך לדמויות
+              שיוך לדמויות פעילות (למעט החרגות קודמות)
             </p>
+            {assignmentError && (
+              <p role="alert" className="text-sm text-destructive">
+                {assignmentError}
+              </p>
+            )}
             {isLoading ? (
               <Skeleton className="h-32 mt-2" />
             ) : (
@@ -1670,7 +1739,7 @@ function PromoteClientDialog({
           </div>
         </div>
         <DialogFooter>
-          <Button onClick={submit} disabled={busy}>
+          <Button onClick={submit} disabled={busy || isLoading || !!assignmentError}>
             {busy ? "שומר..." : "הפוך לעובד"}
           </Button>
           <Button variant="outline" onClick={onClose}>
@@ -1692,20 +1761,21 @@ function CreateInviteDialog({
   onCreated: (token: string, email: string) => void;
 }) {
   const create = useServerFn(adminCreateInvite);
-  const { data: chars, isLoading } = useCharactersQuery("admin-operator-invite-chars", adminId);
+  const {
+    chars,
+    isLoading,
+    selectedChars,
+    toggle,
+    characterIds,
+    excludedIds,
+    error: assignmentError,
+  } = useInitialAssignments("admin-operator-invite-chars", adminId, true);
   const [email, setEmail] = useState("");
   const [fullName, setFullName] = useState("");
-  const [selectedChars, setSelectedChars] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState(false);
 
-  const toggle = (id: string) => {
-    const next = new Set(selectedChars);
-    if (next.has(id)) next.delete(id);
-    else next.add(id);
-    setSelectedChars(next);
-  };
-
   const submit = async () => {
+    if (isLoading || assignmentError) return;
     if (!email.trim() || !fullName.trim()) return toast.error("נא למלא שם ואימייל");
     setBusy(true);
     try {
@@ -1713,7 +1783,8 @@ function CreateInviteDialog({
         data: {
           email: email.trim(),
           full_name: fullName.trim(),
-          character_ids: Array.from(selectedChars),
+          character_ids: characterIds,
+          excluded_character_ids: excludedIds,
         },
       });
       toast.success("הזמנה נוצרה");
@@ -1753,8 +1824,13 @@ function CreateInviteDialog({
           </div>
           <div role="group" aria-labelledby="operator-assign-characters-label">
             <p id="operator-assign-characters-label" className="text-sm font-medium leading-none">
-              שיוך לדמויות
+              שיוך לדמויות פעילות (למעט החרגות קודמות)
             </p>
+            {assignmentError && (
+              <p role="alert" className="text-sm text-destructive">
+                {assignmentError}
+              </p>
+            )}
             {isLoading ? (
               <Skeleton className="h-32 mt-2" />
             ) : (
@@ -1768,7 +1844,7 @@ function CreateInviteDialog({
           </div>
         </div>
         <DialogFooter>
-          <Button onClick={submit} disabled={busy}>
+          <Button onClick={submit} disabled={busy || isLoading || !!assignmentError}>
             {busy ? "יוצר..." : "צור הזמנה"}
           </Button>
           <Button variant="outline" onClick={onClose}>
@@ -1936,52 +2012,68 @@ function AssignCharactersDialog({
   onClose: () => void;
   onDone: () => void;
 }) {
-  const update = useServerFn(adminUpdateOperator);
-  const { data, isLoading } = useQuery({
+  const { data, isFetching, isError, refetch } = useQuery({
     queryKey: ["admin-op-chars", adminId, operator.id],
     queryFn: async () => {
-      const [{ data: chars, error: charsError }, { data: assigns, error: assignsError }] =
-        await Promise.all([
-          supabase.from("characters").select("id, name, avatar_url, is_active").order("name"),
+      const [chars, assigns] = await Promise.all([
+        readAssignmentCharacters(),
+        readRoster<{ character_id: string }>((from, to) =>
           supabase
             .from("character_operator_assignments")
-            .select("character_id")
-            .eq("operator_id", operator.id),
-        ]);
-      if (charsError) throw charsError;
-      if (assignsError) throw assignsError;
+            .select("character_id", { count: "exact" })
+            .eq("operator_id", operator.id)
+            .order("character_id")
+            .range(from, to),
+        ),
+      ]);
       return {
-        chars: (chars ?? []) as CharacterRow[],
-        assigned: new Set((assigns ?? []).map((assignment) => assignment.character_id)),
+        chars,
+        assigned: new Set(assigns.map((assignment) => assignment.character_id)),
       };
     },
   });
 
-  const [selected, setSelected] = useState<Set<string> | null>(null);
-  const current = selected ?? data?.assigned ?? new Set<string>();
+  const [changes, setChanges] = useState(new Map<string, boolean>());
+  const [busy, setBusy] = useState(false);
+  const current = new Set(data?.assigned);
+  for (const [id, checked] of changes) {
+    if (checked) current.add(id);
+    else current.delete(id);
+  }
   const toggle = (id: string) => {
-    const next = new Set(current);
-    if (next.has(id)) next.delete(id);
-    else next.add(id);
-    setSelected(next);
+    const next = new Map(changes);
+    const checked = !current.has(id);
+    if (checked === data?.assigned.has(id)) next.delete(id);
+    else next.set(id, checked);
+    setChanges(next);
   };
 
+  const tooManyChanges = changes.size > 50;
+  const saveDisabled = !data || isFetching || isError || busy || !changes.size || tooManyChanges;
   const save = async () => {
-    if (!data) return;
+    if (saveDisabled) return;
+    setBusy(true);
     try {
-      await update({
-        data: {
-          operator_id: operator.id,
-          full_name: operator.full_name,
-          is_active: operator.is_active,
-          availability_status: operator.availability_status,
-          character_ids: Array.from(current),
+      const ids = Array.from(changes.keys());
+      const { data: changed, error } = await supabase.rpc(
+        "admin_change_operator_character_assignments",
+        {
+          _operator_id: operator.id,
+          _add: ids.filter((id) => changes.get(id)),
+          _remove: ids.filter((id) => !changes.get(id)),
         },
-      });
+      );
+      if (error) throw error;
+      // A receipt of zero is valid on retry when the first write already committed.
+      if (!Number.isInteger(changed) || changed < 0 || changed > ids.length) {
+        throw new Error("operator_assignments_not_confirmed");
+      }
       toast.success("שיוכי הדמויות נשמרו");
       onDone();
     } catch (error) {
       toast.error((error as Error).message);
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -1990,14 +2082,38 @@ function AssignCharactersDialog({
       <DialogContent className="max-w-lg max-h-[85vh] overflow-y-auto" dir="rtl">
         <DialogHeader>
           <DialogTitle>שיוך דמויות - {operator.full_name}</DialogTitle>
-          <DialogDescription>השיוך הזה הוא מקור האמת ל-Shared Inbox.</DialogDescription>
+          <DialogDescription>
+            הסרת שיוך תישמר גם לאחר הפעלה מחדש של העובד או הדמות.
+          </DialogDescription>
         </DialogHeader>
-        {isLoading && <Skeleton className="h-40" />}
-        {!isLoading && data && (
-          <CharacterChecklist chars={data.chars} selected={current} onToggle={toggle} />
+        {isFetching && <Skeleton className="h-40" />}
+        {isError && (
+          <div role="alert" className="text-sm text-destructive">
+            טעינת שיוכי הדמויות נכשלה
+            <Button variant="ghost" disabled={isFetching} onClick={() => void refetch()}>
+              נסה שוב
+            </Button>
+          </div>
+        )}
+        {!isFetching && !isError && data && (
+          <CharacterChecklist
+            chars={data.chars}
+            selected={current}
+            onToggle={toggle}
+            disabled={(char) =>
+              busy || ((!operator.is_active || !char.is_active) && !data.assigned.has(char.id))
+            }
+          />
+        )}
+        {tooManyChanges && (
+          <p role="alert" className="text-sm text-destructive">
+            ניתן לשמור עד 50 שינויים בכל פעם
+          </p>
         )}
         <DialogFooter>
-          <Button onClick={save}>שמור</Button>
+          <Button onClick={save} disabled={saveDisabled}>
+            שמור
+          </Button>
           <Button variant="outline" onClick={onClose}>
             ביטול
           </Button>

@@ -4,6 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import {
+  acquireOperatorWindow,
   createServiceClient,
   createSyntheticUser,
   deleteFixtureEventsForOwnership,
@@ -19,6 +20,7 @@ import {
   setRole,
   signInSyntheticUser,
   type HttpClient,
+  type OperatorWindowRpc,
 } from "./v4_3_http_fixtures";
 
 const ids = {
@@ -902,6 +904,7 @@ suite("WP01.5 HTTP and Realtime revocation", () => {
   let service: HttpClient;
   let owner: HttpClient;
   let reader: HttpClient;
+  let readerWriteRpc: OperatorWindowRpc;
   let adminClient: HttpClient;
   const channelCleanups: ChannelCleanup[] = [];
   const users: Array<{ id: string; email: string }> = [];
@@ -963,7 +966,9 @@ suite("WP01.5 HTTP and Realtime revocation", () => {
     owner = await signInSyntheticUser(`${prefix}-owner@example.invalid`, ownerUser.password);
     reader = await signInSyntheticUser(`${prefix}-reader@example.invalid`, readerUser.password);
     adminClient = await signInSyntheticUser(`${prefix}-admin@example.invalid`, adminUser.password);
-    const claim = await owner.rpc("send_operator_message", {
+    const ownerWrite = await acquireOperatorWindow(owner, ownerUser.user.id);
+    readerWriteRpc = await acquireOperatorWindow(reader, readerUserId);
+    const claim = await ownerWrite("send_operator_message", {
       _conversation_id: ids.conversation,
       _content: "WP01.5 owner claim",
       _expected_cycle_id: null,
@@ -1188,7 +1193,7 @@ suite("WP01.5 HTTP and Realtime revocation", () => {
       _conversation_id: ids.conversation,
     });
     expect(clientProfile.error).toBeNull();
-    const forgedPresence = await reader.rpc("set_conversation_presence", {
+    const forgedPresence = await readerWriteRpc("set_conversation_presence", {
       _conversation_id: ids.conversation,
       _role: "admin",
       _display_name: "forged admin",
@@ -1196,7 +1201,7 @@ suite("WP01.5 HTTP and Realtime revocation", () => {
       _typing: false,
     });
     expect(forgedPresence.error?.message).toContain("presence_identity_mismatch");
-    const readerWrite = await reader.rpc("add_operator_internal_note", {
+    const readerWrite = await readerWriteRpc("add_operator_internal_note", {
       _conversation_id: ids.conversation,
       _note: "must fail",
     });
@@ -1467,7 +1472,7 @@ suite("WP01.5 HTTP and Realtime revocation", () => {
         );
         expect(deniedAttachmentMedia.error).toBeNull();
         expect(deniedAttachmentMedia.data).toBeNull();
-        const presence = await reader.rpc("set_conversation_presence", {
+        const presence = await readerWriteRpc("set_conversation_presence", {
           _conversation_id: ids.conversation,
           _role: "operator",
           _display_name: "revoked",

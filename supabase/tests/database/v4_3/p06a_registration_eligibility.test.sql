@@ -72,6 +72,12 @@ SELECT lives_ok(
 SELECT is((SELECT count(*) FROM public.credit_transactions
   WHERE user_id = '00000000-0000-4000-8000-000000076002' AND type = 'signup_bonus'), 1::bigint,
   'activation and grant retries do not duplicate the ledger entry');
+SELECT results_eq(
+  $$ SELECT tx.amount, tx.balance_after, wallet.balance, wallet.lifetime_earned, wallet.lifetime_spent
+     FROM public.credit_transactions tx JOIN public.credit_wallets wallet USING (user_id)
+     WHERE tx.user_id = '00000000-0000-4000-8000-000000076002' AND tx.type = 'signup_bonus' $$,
+  $$ VALUES (50, 50, 50, 50, 0) $$,
+  'baseline eligibility grants exactly 50 once, including after activation and grant retries');
 SELECT is((SELECT count(*) FROM private.registration_eligibility
   WHERE user_id = '00000000-0000-4000-8000-000000076003'), 0::bigint,
   'legacy accounts are not backfilled into the P06-A policy');

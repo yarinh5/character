@@ -1,4 +1,5 @@
 import { browserPostHeaders } from "../_shared/browser-post.ts";
+import { copyEncodedWebp, encodeGiftPreview } from "./gift-preview.ts";
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
 import {
@@ -95,7 +96,7 @@ function renderImage(
     return {
       width,
       height,
-      bytes: image.write(MagickFormat.Webp, (result) => result),
+      bytes: image.write(MagickFormat.Webp, copyEncodedWebp),
     };
   });
 }
@@ -259,6 +260,7 @@ Deno.serve(async (request) => {
       if (uploadError) throw new Error("preview_upload_failed");
       uploadedPaths = [activePaths.previewPath];
 
+      const sourceHash = await sha256(sourceBytes);
       const { data: finalized, error: finalizeError } = await trusted.rpc(
         "finalize_character_media_ingest_for_server",
         {
@@ -267,7 +269,7 @@ Deno.serve(async (request) => {
           _byte_size: sourceBytes.byteLength,
           _width: processed.width,
           _height: processed.height,
-          _sha256: await sha256(sourceBytes),
+          _sha256: sourceHash,
         },
       );
       if (finalizeError) throw new Error("finalize_failed");
@@ -276,6 +278,25 @@ Deno.serve(async (request) => {
         ingest_status?: string;
         already_ready?: boolean;
       };
+      // A missing teaser must never roll back a finalized asset or expose its clear preview.
+      if (result.ingest_status === "ready" && !result.already_ready) {
+        try {
+          const teaser = ImageMagick.read(processed.bytes, (image) =>
+            encodeGiftPreview(image, () => image.write(MagickFormat.Webp, copyEncodedWebp)),
+          );
+          if (teaser) {
+            const { error } = await trusted.rpc("store_gift_preview_for_server", {
+              _actor_user_id: userData.user.id,
+              _asset_id: body.asset_id,
+              _sha256: sourceHash,
+              _preview_webp_base64: teaser,
+            });
+            if (error) console.warn("gift_preview_store_failed");
+          }
+        } catch {
+          console.warn("gift_preview_not_available");
+        }
+      }
       return response(
         200,
         {

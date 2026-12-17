@@ -134,6 +134,7 @@ SELECT ok(
 );
 SET LOCAL "request.jwt.claim.role" = 'authenticated';
 SET LOCAL "request.jwt.claim.sub" = '00000000-0000-4000-8000-000000020001';
+SELECT set_config('request.headers', jsonb_build_object('x-operator-window', public.acquire_operator_work_window()->>'window_token')::text, true) IS NOT NULL;
 SET LOCAL ROLE authenticated;
 SELECT public.send_operator_message(
   current_setting('wp02.owner_conversation')::uuid,
@@ -246,6 +247,7 @@ SELECT throws_like(
 
 RESET ROLE;
 SET LOCAL "request.jwt.claim.sub" = '00000000-0000-4000-8000-000000020002';
+SET LOCAL request.headers = '{}';
 SET LOCAL ROLE authenticated;
 SELECT lives_ok(
   $$SELECT public.admin_reassign_conversation(
@@ -536,6 +538,7 @@ WHERE cycle.operator_id = '00000000-0000-4000-8000-000000029101' AND cycle.ended
 ORDER BY cycle.started_at, cycle.id LIMIT 1;
 SET LOCAL "request.jwt.claim.role" = 'authenticated';
 SET LOCAL "request.jwt.claim.sub" = '00000000-0000-4000-8000-000000029001';
+SELECT set_config('request.headers', jsonb_build_object('x-operator-window', public.acquire_operator_work_window()->>'window_token')::text, true) IS NOT NULL;
 SET LOCAL ROLE authenticated;
 SELECT public.send_operator_message(current_setting('wp02.resume_owner_conversation')::uuid,
   'WP02 auto-resume owner response', current_setting('wp02.resume_owner_cycle')::uuid);

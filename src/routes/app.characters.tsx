@@ -8,6 +8,7 @@ import { trackAnalyticsEvent } from "@/lib/analyticsEvents";
 import { logSupabaseError } from "@/lib/readStates";
 import {
   EMPTY_DISCOVERY_FILTERS,
+  hasDiscoveryFilters,
   isRegistrationEligibilityDenial,
   type DiscoveryFilters as DiscoveryFiltersState,
   useDiscovery,
@@ -23,14 +24,29 @@ export const Route = createFileRoute("/app/characters")({
 });
 
 function CharactersRoute() {
-  const pathname = useRouterState({ select: (state) => state.location.pathname });
-  return pathname === "/app/characters" ? <CharactersPage /> : <Outlet />;
+  const { user } = useAuth();
+  return <DiscoveryRoute key={user?.id} />;
 }
 
-function CharactersPage() {
+function DiscoveryRoute() {
+  const pathname = useRouterState({ select: (state) => state.location.pathname });
+  const [filters, setFilters] = useState<DiscoveryFiltersState>(EMPTY_DISCOVERY_FILTERS);
+  return pathname === "/app/characters" ? (
+    <CharactersPage filters={filters} setFilters={setFilters} />
+  ) : (
+    <Outlet />
+  );
+}
+
+function CharactersPage({
+  filters,
+  setFilters,
+}: {
+  filters: DiscoveryFiltersState;
+  setFilters: (filters: DiscoveryFiltersState) => void;
+}) {
   const { user, role, session, loading } = useAuth();
   const navigate = useNavigate();
-  const [filters, setFilters] = useState<DiscoveryFiltersState>(EMPTY_DISCOVERY_FILTERS);
   const clientId =
     !loading && role === "client" && session?.user.id === user?.id ? user?.id : undefined;
   const discovery = useDiscovery(clientId, filters);
@@ -90,6 +106,7 @@ function CharactersPage() {
       if (error) throw error;
       navigate({ to: "/app/chat/$conversationId", params: { conversationId: data } });
     } catch (error) {
+      discovery.handleActionDenial(error, character.id);
       logSupabaseError("client discovery start conversation", error);
       toast.error("לא הצלחנו לפתוח את השיחה. אפשר לנסות שוב.");
     } finally {
@@ -102,14 +119,7 @@ function CharactersPage() {
     discovery.isRemoveLikePending ||
     discovery.isFavoritePending ||
     startingId === character?.id;
-  const hasActiveFilters =
-    filters.min_age !== null ||
-    filters.max_age !== null ||
-    filters.city_id !== null ||
-    filters.max_distance_km !== null ||
-    filters.interest !== null ||
-    filters.favorites_only ||
-    filters.recycled_only;
+  const hasActiveFilters = hasDiscoveryFilters(filters);
   const showError = !discovery.isLoading && discovery.isError;
   const showLoading = discovery.isLoading || (!showError && !character && discovery.isRefreshing);
   const showCharacter = Boolean(character) && !showLoading && !showError;
@@ -188,6 +198,9 @@ function CharactersPage() {
                       ? "לא נמצאו דמויות למסננים הנוכחיים"
                       : "אין דמויות להצגה כרגע"}
                   </p>
+                  {discovery.isSuggesting && (
+                    <p className="text-sm text-muted-foreground">אין הצעות נוספות כרגע</p>
+                  )}
                   {hasActiveFilters && (
                     <Button variant="outline" onClick={() => setFilters(EMPTY_DISCOVERY_FILTERS)}>
                       איפוס מסננים
@@ -196,6 +209,26 @@ function CharactersPage() {
                 </div>
               )}
 
+              {showCharacter && discovery.isSuggesting && (
+                <div
+                  role="status"
+                  className="mb-3 flex flex-wrap items-center justify-between gap-2 border-s-2 border-primary ps-3"
+                >
+                  <div>
+                    <h2 className="text-base font-semibold">הצעה מחוץ למסננים שלך</h2>
+                    <p className="text-sm text-muted-foreground">
+                      לא נמצאו התאמות. ההצעה מוצגת ללא מסננים, והבחירות שלך נשמרו.
+                    </p>
+                  </div>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setFilters(EMPTY_DISCOVERY_FILTERS)}
+                  >
+                    איפוס מסננים
+                  </Button>
+                </div>
+              )}
               {showCharacter && character && (
                 <DiscoveryDeck
                   character={character}

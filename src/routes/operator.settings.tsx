@@ -94,17 +94,22 @@ function OperatorSettingsPage() {
     setSaving(true);
     const cleanedName = fullName.trim().slice(0, 100);
     const [profileResult, operatorResult] = await Promise.all([
-      supabase.from("profiles").update({ display_name: cleanedName }).eq("user_id", user.id),
+      supabase
+        .from("profiles")
+        .update({ display_name: cleanedName }, { count: "exact" })
+        .eq("user_id", user.id),
       supabase
         .from("operators")
-        .update({
-          full_name: cleanedName,
-          availability_status: status,
-        })
+        .update({ full_name: cleanedName, availability_status: status }, { count: "exact" })
         .eq("id", operator.id),
     ]);
     setSaving(false);
-    if (profileResult.error || operatorResult.error) {
+    if (
+      profileResult.error ||
+      profileResult.count !== 1 ||
+      operatorResult.error ||
+      operatorResult.count !== 1
+    ) {
       toast.error("שמירה נכשלה");
       return;
     }

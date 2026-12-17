@@ -1,7 +1,12 @@
 BEGIN;
 CREATE EXTENSION IF NOT EXISTS pgtap WITH SCHEMA extensions;
 SET LOCAL search_path = extensions, public, pg_catalog;
-SELECT plan(21);
+SELECT plan(34);
+
+SELECT ok(NOT has_function_privilege('authenticated', 'private.assert_admin_media_owner(uuid)', 'execute')
+  AND NOT has_function_privilege('authenticated', 'private.conversation_media_catalog(uuid,boolean)', 'execute')
+  AND NOT has_function_privilege('authenticated', 'private.reserve_character_media_for_delivery(uuid,uuid,text,boolean)', 'execute'),
+  'Authenticated callers cannot select an internal media guard directly');
 
 INSERT INTO auth.users (id, aud, role, email, encrypted_password, email_confirmed_at,
   raw_app_meta_data, raw_user_meta_data, created_at, updated_at)
@@ -30,6 +35,17 @@ VALUES
   ('00000000-0000-4000-8000-0000000d7332', '00000000-0000-4000-8000-0000000d7304', '00000000-0000-4000-8000-0000000d7321', 'closed', NULL),
   ('00000000-0000-4000-8000-0000000d7333', '00000000-0000-4000-8000-0000000d7305', '00000000-0000-4000-8000-0000000d7321', 'open', NULL);
 
+INSERT INTO public.media_tags (id, character_id, name, is_default)
+VALUES ('00000000-0000-4000-8000-0000000d7353','00000000-0000-4000-8000-0000000d7321','Takeover media',false);
+INSERT INTO public.character_media_assets
+  (id, character_id, media_tag_id, source_path, preview_path, content_type, status, ingest_status, display_name, preview_generated_at)
+VALUES ('00000000-0000-4000-8000-0000000d7354','00000000-0000-4000-8000-0000000d7321','00000000-0000-4000-8000-0000000d7353',
+  'assets/takeover/source.webp','assets/takeover/preview.webp','image/webp','available','ready','Takeover media',clock_timestamp());
+INSERT INTO public.character_media_asset_characters (media_asset_id, character_id)
+VALUES ('00000000-0000-4000-8000-0000000d7354','00000000-0000-4000-8000-0000000d7321');
+INSERT INTO public.character_media_asset_tags (media_asset_id, media_tag_id)
+VALUES ('00000000-0000-4000-8000-0000000d7354','00000000-0000-4000-8000-0000000d7353');
+
 SELECT ok(NOT has_function_privilege('anon', 'public.admin_take_conversation(uuid)', 'execute'),
   'Anonymous sessions cannot execute the takeover RPC');
 SELECT is((SELECT count(*) FROM public.operators WHERE user_id = '00000000-0000-4000-8000-0000000d7303'), 0::bigint,
@@ -37,11 +53,15 @@ SELECT is((SELECT count(*) FROM public.operators WHERE user_id = '00000000-0000-
 
 SET LOCAL ROLE authenticated;
 SET LOCAL request.jwt.claims = '{"role":"authenticated","sub":"00000000-0000-4000-8000-0000000d7302"}';
+SELECT set_config('request.headers', set_config('fixture.worker_1', jsonb_build_object('x-operator-window', public.acquire_operator_work_window()->>'window_token')::text, true), true) IS NOT NULL;
+SELECT throws_like($$ SELECT * FROM public.get_admin_media_catalog('00000000-0000-4000-8000-0000000d7333') $$,
+  'admin_required', 'A worker cannot select the admin media route');
 SELECT throws_like(
   $$ SELECT public.admin_take_conversation('00000000-0000-4000-8000-0000000d7331') $$,
   'admin_required', 'An ordinary worker cannot invoke Admin takeover');
 
 SET LOCAL request.jwt.claims = '{"role":"authenticated","sub":"00000000-0000-4000-8000-0000000d7303"}';
+SET LOCAL request.headers = '{}';
 SELECT throws_like(
   $$ SELECT public.admin_take_conversation('00000000-0000-4000-8000-0000000d7332') $$,
   'conversation_closed', 'A closed conversation cannot be silently reopened by takeover');
@@ -80,6 +100,7 @@ SELECT lives_ok(
   'The ordinary cycle-bound text endpoint accepts the new Admin owner');
 
 SET LOCAL request.jwt.claims = '{"role":"authenticated","sub":"00000000-0000-4000-8000-0000000d7302"}';
+SELECT set_config('request.headers', current_setting('fixture.worker_1'), true) IS NOT NULL;
 SELECT throws_like(
   $$ SELECT public.send_operator_message('00000000-0000-4000-8000-0000000d7331',
     'Former worker must not send', current_setting('admintake.previous')::uuid,
@@ -112,6 +133,10 @@ SELECT is((SELECT count(*) FROM public.audit_logs
 
 SET LOCAL ROLE authenticated;
 SET LOCAL request.jwt.claims = '{"role":"authenticated","sub":"00000000-0000-4000-8000-0000000d7303"}';
+SET LOCAL request.headers = '{}';
+SELECT throws_like($$ SELECT public.reserve_admin_character_media_asset(
+    '00000000-0000-4000-8000-0000000d7333', '00000000-0000-4000-8000-0000000d7354') $$,
+  'admin_takeover_required', 'Owning another conversation does not authorize this reservation');
 SELECT lives_ok($$
   SELECT set_config('admintake.empty', public.admin_take_conversation('00000000-0000-4000-8000-0000000d7333')::text, true)
 $$, 'An open conversation without prior business messages can be taken');
@@ -126,11 +151,46 @@ SELECT is(
     (current_setting('admintake.empty')::jsonb->>'cycle_id')::uuid)->>'released',
   'false', 'The live takeover is not timed out because the admin lacks a worker heartbeat');
 SET LOCAL ROLE authenticated;
+SELECT ok(EXISTS (SELECT 1 FROM public.get_admin_media_catalog('00000000-0000-4000-8000-0000000d7333')
+  WHERE id = '00000000-0000-4000-8000-0000000d7354' AND is_reservable),
+  'A role-only owner can select media even before the first business message');
+SELECT lives_ok($$
+  SELECT set_config('admintake.photo', public.reserve_admin_character_media_asset(
+    '00000000-0000-4000-8000-0000000d7333', '00000000-0000-4000-8000-0000000d7354')->>'reservation_id', true)
+$$, 'Admin can reserve a photo during the initial takeover window');
+SELECT is(public.release_admin_character_media_reservation(current_setting('admintake.photo')::uuid)->>'state',
+  'released', 'Admin can cancel their own reservation');
 SELECT lives_ok($$
   SELECT public.send_operator_message('00000000-0000-4000-8000-0000000d7333', 'First Admin message',
     (current_setting('admintake.empty')::jsonb->>'cycle_id')::uuid, '00000000-0000-4000-8000-0000000d7343')
 $$, 'Admin can send the first business message using the takeover deadline');
+SELECT lives_ok($$
+  SELECT set_config('admintake.photo', public.reserve_admin_character_media_asset(
+    '00000000-0000-4000-8000-0000000d7333', '00000000-0000-4000-8000-0000000d7354')->>'reservation_id', true)
+$$, 'Admin can reserve again after the first message');
 RESET ROLE;
+SELECT is(public.resolve_character_media_preview_path_for_server(
+  '00000000-0000-4000-8000-0000000d7303', 'reserved_preview', current_setting('admintake.photo')::uuid),
+  'assets/takeover/preview.webp', 'The server resolves the owner preview without a worker profile');
+SELECT is(public.resolve_character_media_preview_path_for_server(
+  '00000000-0000-4000-8000-0000000d7302', 'reserved_preview', current_setting('admintake.photo')::uuid),
+  NULL::text, 'An assigned worker cannot preview the admin reservation');
+SET LOCAL ROLE authenticated;
+SELECT throws_like($$
+  SELECT public.send_operator_media_message(current_setting('admintake.photo')::uuid, NULL, 'permanent',
+    (current_setting('admintake.result')::jsonb->>'cycle_id')::uuid)
+$$, 'handling_cycle_token_invalid', 'A different takeover receipt cannot authorize this send');
+SELECT lives_ok($$
+  SELECT public.send_operator_media_message(current_setting('admintake.photo')::uuid, NULL, 'permanent',
+    (current_setting('admintake.empty')::jsonb->>'cycle_id')::uuid)
+$$, 'Admin sends media using the owned cycle');
+RESET ROLE;
+SELECT is((SELECT count(*) FROM public.message_attachments att
+  JOIN public.messages m ON m.id = att.message_id
+  WHERE m.conversation_id = '00000000-0000-4000-8000-0000000d7333'
+    AND m.sender_id = '00000000-0000-4000-8000-0000000d7303'
+    AND m.handling_cycle_id = (current_setting('admintake.empty')::jsonb->>'cycle_id')::uuid),
+  1::bigint, 'Only one photo is recorded on the correct admin cycle');
 
 CREATE TEMP TABLE admin_takeover_extra_cases ON COMMIT DROP AS
 SELECT gen_random_uuid() AS conversation_id, gen_random_uuid() AS client_id
@@ -156,6 +216,13 @@ RESET ROLE;
 SELECT is((SELECT count(*) FROM public.conversation_handling_cycles
   WHERE operator_id = (current_setting('admintake.result')::jsonb->>'operator_id')::uuid
     AND ended_at IS NULL), 6::bigint, 'All six original and additional Admin cycles remain active');
+
+UPDATE public.conversations SET inactivity_expires_at = last_business_message_at,
+  late_claim_expires_at = NULL WHERE id = '00000000-0000-4000-8000-0000000d7333';
+SET LOCAL ROLE authenticated;
+SELECT throws_like($$ SELECT * FROM public.get_admin_media_catalog('00000000-0000-4000-8000-0000000d7333') $$,
+  'handling_cycle_expired', 'An expired admin cycle cannot open the catalog');
+RESET ROLE;
 
 SELECT * FROM finish();
 ROLLBACK;

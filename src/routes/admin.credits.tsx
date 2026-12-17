@@ -119,7 +119,7 @@ type CreditRequestRow = {
 
 const CREDIT_SETTINGS = [
   { key: "credits_enabled", label: "מערכת קרדיטים פעילה", type: "bool", default: true },
-  { key: "free_credits_on_signup", label: "קרדיטים בהרשמה", type: "number", default: 10 },
+  { key: "free_credits_on_signup", label: "קרדיטים בהרשמה", type: "number", default: 50 },
   {
     key: "free_credits_reset_mode",
     label: "סוג איפוס קרדיטים חינם",
@@ -128,12 +128,6 @@ const CREDIT_SETTINGS = [
   },
   { key: "free_credits_reset_amount", label: "כמות קרדיטים בכל איפוס", type: "number", default: 0 },
   { key: "scoring_enabled", label: "ניקוד עובדים פעיל", type: "bool", default: true },
-  {
-    key: "consecutive_message_limit",
-    label: "מגבלת הודעות רצופות לניקוד",
-    type: "number",
-    default: 3,
-  },
 ] as const;
 
 function AdminCreditsPage() {
@@ -1120,6 +1114,10 @@ function CreditSettingsTab() {
               )}
             </div>
           ))}
+        <dl className="flex items-center justify-between gap-3 text-sm">
+          <dt>מספר תגובות מזכות לכל עובד בסבב</dt>
+          <dd className="font-medium">3</dd>
+        </dl>
         {!isLoading && (
           <Button onClick={save} disabled={busy}>
             {busy ? "שומר..." : "שמור הגדרות"}
@@ -1168,11 +1166,7 @@ function formatPrice(price: number, currency: string) {
 
 function normalizeSetting(key: string, value: string | number | boolean | undefined) {
   if (key === "credits_enabled" || key === "scoring_enabled") return !!value;
-  if (
-    key === "free_credits_on_signup" ||
-    key === "free_credits_reset_amount" ||
-    key === "consecutive_message_limit"
-  ) {
+  if (key === "free_credits_on_signup" || key === "free_credits_reset_amount") {
     return Math.max(0, Number(value ?? 0));
   }
   return String(value ?? "none");
