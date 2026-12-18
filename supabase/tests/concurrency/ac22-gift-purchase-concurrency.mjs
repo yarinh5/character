@@ -32,6 +32,7 @@ const ids = Object.fromEntries(
     "purchaseKey",
     "emptyKey",
     "secondTabKey",
+    "activeWindowKey",
     "openKey",
     "adjustmentKey",
   ].map((name) => [name, randomUUID()]),
@@ -447,6 +448,21 @@ try {
   assert.equal(openReplay.session_id, opened.session_id);
   assert.equal(openReplay.expires_at, opened.expires_at);
   await second.ok("COMMIT;");
+
+  // A stale purchase button must reuse the open receipt until the original deadline.
+  await authenticate(second);
+  const duringWindow = await second.json(purchaseSql(ids.activeWindowKey));
+  assert.equal(duringWindow.already_purchased, true);
+  assert.equal(duringWindow.purchase_id, firstReceipt.purchase_id);
+  await second.ok("COMMIT;");
+  await assertLedgerTotals(observer, 1, 100, 100, 5);
+
+  // Wait outside any transaction, using the DB clock rather than rewriting the fixture.
+  const remainingMs = await observer.json(`SELECT to_json(ceil(extract(epoch from
+    (expires_at - clock_timestamp())) * 1000)) FROM private.gift_attachment_open_sessions
+    WHERE id=${quote(opened.session_id)} AND purchase_id=${quote(firstReceipt.purchase_id)};`);
+  assert.ok(remainingMs > 0 && remainingMs <= 60_000);
+  await delay(remainingMs);
 
   await observer.ok(
     `UPDATE public.operators SET presence_status='offline' WHERE id IN (${operators});`,

@@ -114,10 +114,16 @@ export async function acquireOperatorWindow(client: HttpClient, expectedUserId: 
   }
 
   // Parallel HTTP connections may represent the same window, never a different worker.
-  return async (name: string, args: Record<string, unknown>, writer = client) => {
+  const rpc = async (name: string, args: Record<string, unknown>, writer = client) => {
     await assertIdentity(writer);
     return writer.rpc(name, args).setHeader("x-operator-window", token);
   };
+  return Object.assign(rpc, {
+    async read<T>(build: (reader: HttpClient) => { setHeader(name: string, value: string): T }) {
+      await assertIdentity(client);
+      return build(client).setHeader("x-operator-window", token);
+    },
+  });
 }
 
 export async function insertRow(client: HttpClient, table: string, row: Record<string, unknown>) {

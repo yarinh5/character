@@ -62,7 +62,7 @@ export async function exerciseWorkerHeartbeats(first, second, userId, operatorId
   const replacement = await worker.replace(second);
   if (replacement) {
     await worker.begin(first);
-    assert.equal(await first.json("SELECT public.release_operator_work_window();"), false);
+    assert.equal(await first.json("SELECT to_json(public.release_operator_work_window());"), false);
     const denied = await first.query("SELECT public.operator_heartbeat();");
     assert.equal(denied.failed, "true");
     assert.equal(denied.sqlstate, "42501");

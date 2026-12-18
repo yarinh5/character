@@ -55,6 +55,22 @@ describe("synthetic operator work window", () => {
     }
   });
 
+  it("binds reads to the original account and never forwards the grant after an account change", async () => {
+    const primary = tab(worker);
+    const window = await acquireOperatorWindow(primary.client, worker);
+    const build = vi.fn(() => ({ setHeader: primary.setHeader }));
+    await window.read(build);
+    expect(build).toHaveBeenCalledWith(primary.client);
+    expect(primary.setHeader).toHaveBeenCalledWith("x-operator-window", token);
+    primary.getSession.mockResolvedValue({
+      data: { session: { user: { id: other } } },
+      error: null,
+    });
+    await expect(window.read(build)).rejects.toThrow(/identity/);
+    expect(build).toHaveBeenCalledTimes(1);
+    expect(primary.setHeader).toHaveBeenCalledTimes(1);
+  });
+
   it("rejects a different account before acquiring or forwarding the window", async () => {
     const wrong = tab(other);
     await expect(acquireOperatorWindow(wrong.client, worker)).rejects.toThrow(/identity/);

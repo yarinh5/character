@@ -15,6 +15,7 @@ import {
   seedConversation,
   seedNewWorkItem,
   seedOperator,
+  seedWallet,
   setRole,
   signInSyntheticUser,
   runCleanupSteps,
@@ -158,6 +159,18 @@ suite("V4-3-C HTTP NEW authorization", () => {
           if (error) throw error;
         },
       },
+      ...users
+        .filter((user) => user.email === emails.owner)
+        .flatMap(({ id }) => [
+          {
+            label: "fixture client charges",
+            run: () => deleteByEq(admin, "credit_transactions", "user_id", id),
+          },
+          {
+            label: "fixture client wallet",
+            run: () => deleteByEq(admin, "credit_wallets", "user_id", id),
+          },
+        ]),
       {
         label: "messages",
         run: async () => {
@@ -329,5 +342,53 @@ suite("V4-3-C HTTP NEW authorization", () => {
       .eq("conversation_id", ids.conversation);
     expect(otherMessages.error).toBeNull();
     expect(otherMessages.data).toHaveLength(0);
+  });
+
+  it("settles one text debit for concurrent sends and a retry after a lost response", async () => {
+    const clientId = users.find((user) => user.email === emails.owner)!.id;
+    await seedWallet(admin, clientId, 20);
+    const args = {
+      _conversation_id: ids.conversation,
+      _content: "concurrent client text",
+      _idempotency_key: crypto.randomUUID(),
+    };
+    const send = () => ownerClient.rpc("send_client_message", args);
+    const responses = await Promise.all([send(), send(), send(), send()]);
+    const retry = await send();
+    expect(retry.error).toBeNull();
+    expect(retry.data).toMatchObject({
+      balance: 10,
+      price_credits: 10,
+      message: { id: expect.any(String), content: args._content },
+    });
+    for (const response of responses) {
+      expect(response.error).toBeNull();
+      expect(response.data.message.id).toBe(retry.data.message.id);
+      expect(response.data.balance).toBe(10);
+    }
+    const conflict = await ownerClient.rpc("send_client_message", {
+      ...args,
+      _content: "different",
+    });
+    expect(conflict.error?.message).toBe("client_text_send_idempotency_conflict");
+
+    const [messages, ledger, wallet] = await Promise.all([
+      ownerClient
+        .from("messages")
+        .select("id")
+        .eq("conversation_id", ids.conversation)
+        .eq("content", args._content),
+      admin
+        .from("credit_transactions")
+        .select("message_id,amount,balance_after")
+        .eq("user_id", clientId),
+      ownerClient.from("credit_wallets").select("balance").eq("user_id", clientId).single(),
+    ]);
+    for (const result of [messages, ledger, wallet]) expect(result.error).toBeNull();
+    expect(messages.data).toEqual([{ id: retry.data.message.id }]);
+    expect(ledger.data).toEqual([
+      { message_id: retry.data.message.id, amount: -10, balance_after: 10 },
+    ]);
+    expect(wallet.data?.balance).toBe(10);
   });
 });

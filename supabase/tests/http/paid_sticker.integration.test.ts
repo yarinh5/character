@@ -404,8 +404,13 @@ suite("V4-3-C HTTP paid Gift authorization and idempotency", () => {
 
   it("charges one Gift, replays its receipt and rejects reuse for a different item", async () => {
     await assertIsolatedOperator();
-    const first = await ownerClient.rpc("send_client_sticker_message", purchase);
-    expect(first.error).toBeNull();
+    const send = () => ownerClient.rpc("send_client_sticker_message", purchase);
+    const responses = await Promise.all([send(), send()]);
+    for (const result of responses) expect(result.error).toBeNull();
+    const [first, concurrent] = responses.sort(
+      (a, b) => Number(a.data.already_sent) - Number(b.data.already_sent),
+    );
+    expect(concurrent.data).toEqual({ ...first.data, already_sent: true });
     const retry = await ownerClient.rpc("send_client_sticker_message", purchase);
     expect(retry.error).toBeNull();
     expect(first.data).toMatchObject({

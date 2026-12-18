@@ -233,6 +233,7 @@ suite("V4-3-D2 local media, Storage and signed URL authorization", () => {
     messages: [] as string[],
     attachments: [] as string[],
     clientUploads: [] as string[],
+    rejectedUploadFolders: [] as string[],
   };
   let owner: HttpClient;
   let otherClient: HttpClient;
@@ -978,6 +979,21 @@ DELETE FROM private.gift_reward_events WHERE purchase_id IN (
         run: async () => {
           for (const clientId of [ownerId, userId(emails.otherClient)].filter(Boolean)) {
             await deleteByEq(service, "character_media_deliveries", "client_id", clientId!);
+          }
+        },
+      },
+      {
+        label: "insufficient-credit upload objects",
+        run: async () => {
+          const storage = service.storage.from("client-media");
+          for (const folder of tracked.rejectedUploadFolders) {
+            // A rejected finalize has no message to drive normal attachment cleanup.
+            const paths = ["source.png", "preview.webp"].map((name) => `${folder}/${name}`);
+            const removed = await storage.remove(paths);
+            if (removed.error) throw removed.error;
+            const remaining = await storage.list(folder);
+            if (remaining.error) throw remaining.error;
+            expect(remaining.data).toEqual([]);
           }
         },
       },
@@ -1778,12 +1794,17 @@ DELETE FROM private.gift_reward_events WHERE purchase_id IN (
     const before = await state();
     expect(before.balance ?? 0).toBe(0);
 
+    expect(clientId).toMatch(wp06bUuid);
     const intent = await otherClient.functions.invoke("client-media-upload-intent", {
       body: { conversation_id: ids.otherClientConversation, content_type: "image/png" },
     });
     expect(intent.error).toBeNull();
     const uploadId = String((intent.data as { upload_id: string }).upload_id);
+    expect(uploadId).toMatch(wp06bUuid);
     tracked.clientUploads.push(uploadId);
+    tracked.rejectedUploadFolders.push(
+      `clients/${clientId}/conversations/${ids.otherClientConversation}/uploads/${uploadId}`,
+    );
     const signedUpload = new URL(String((intent.data as { upload_url: string }).upload_url));
     const localApi = new URL(process.env.SUPABASE_LOCAL_URL ?? "");
     signedUpload.protocol = localApi.protocol;

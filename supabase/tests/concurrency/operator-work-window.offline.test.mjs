@@ -61,7 +61,8 @@ function connection({
         if (reply instanceof Error) throw reply;
         return reply;
       }
-      if (sql === "SELECT public.release_operator_work_window();") {
+      if (sql.includes("public.release_operator_work_window()")) {
+        assert.equal(sql, "SELECT to_json(public.release_operator_work_window());");
         events.push(["release", header]);
         return false;
       }
