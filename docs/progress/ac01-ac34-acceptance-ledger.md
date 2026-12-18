@@ -1,5 +1,14 @@
 # AC01-AC34 acceptance ledger
 
+### Customer answers 1–15 | 2026-12-18 | full local HTTP and concurrency
+
+[Current report, runner inventory and evidence](character-acceptance-15-2026-12-17.md). Implementation `98e4b7a` directly follows `87cac28`. Test-only follow-up `34c2340` on `codex/character-client-changes`. This resolves the previously unrun local CLI gates below, not hosted acceptance.
+
+- AC01–05, AC07, AC31: current-window reads succeeded; missing-window, revoked and displaced access denied. Two concurrent editors produced one winning version and one conflict for shared creation, shared update and conversation-specific update. Claim, handling, cycle-bound send, access revocation (12 orders) and product-review contention runners passed.
+- AC12–13, AC15, AC17–23, AC28–31, AC33: four concurrent text requests and a retry produced one debit of 10. Concurrent paid Gift requests produced one charge and one reward. The sixth runner (AC22) verified locked-image purchase/reopen with the actual original 60-second window, no double charge and exactly-once ledger adjustments. Media reservation, delivery, insufficient balance and retry checks passed. Two synthetic objects retained from the first failed run; no further residue.
+- Supabase CLI, 246 migrations, verified isolated loopback target: full HTTP 62/62 in 9 files including 4 paid cases; temporary flag and timestamp restored. 6/6 live concurrency runners, 2,473/2,473 pgTAP, 1,276/1,276 Vitest, 104/104 offline, 35/35 orchestration and 14/14 safety. Scoped lint, format, typecheck and build passed; whole-tree lint failed in 10 untouched baseline files. Registration keyboard focus and backtracking checked in offline Chromium at two widths. All eight test containers stopped.
+- No production code or migration change in the follow-up. Prior browser evidence remains historical. Physical devices, OS screenshot prevention, hosted integrations, GitHub CI for the new commits, WP12 and deployment were not tested. No Product PASS or merge authorization.
+
 ### Customer answers 1–15 | 2026-12-17 | functional acceptance
 
 [Per-requirement results, exceptions and affected paths](character-acceptance-15-2026-12-17.md). Local worktree `codex/character-client-changes` on `87cac28`, source/test fingerprint `e4e5e5ba1bddc773e4460f777dde59760ff02245e36f9f53c4fabf1bbc751651`. This supersedes the earlier evidence below without changing launch or delivery gates.
