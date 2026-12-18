@@ -12,6 +12,7 @@ import {
   Menu,
   MessageCircle,
   ScrollText,
+  ShieldCheck,
   Settings,
   Sparkles,
   Sticker,
@@ -24,6 +25,8 @@ import { Button } from "@/components/ui/button";
 import { NotificationBell } from "@/components/common/NotificationBell";
 import { ImpersonationBanner } from "@/components/common/ImpersonationBanner";
 import { SkipLink } from "@/components/common/SkipLink";
+import { PanelBrand } from "@/components/common/PanelBrand";
+import { PanelLoading } from "@/components/common/PanelLoading";
 import {
   Sheet,
   SheetContent,
@@ -71,14 +74,6 @@ const NAV: { to: NavTo; label: string; icon: typeof Users; exact?: boolean }[] =
 const PRIMARY_MOBILE_NAV = NAV.slice(0, 4);
 const MORE_MOBILE_NAV = NAV.slice(4);
 
-function Spinner() {
-  return (
-    <div className="min-h-screen flex items-center justify-center bg-background">
-      <div className="h-8 w-8 rounded-full border-2 border-primary border-t-transparent animate-spin" />
-    </div>
-  );
-}
-
 function Forbidden({ message }: { message: string }) {
   const navigate = useNavigate();
   return (
@@ -106,7 +101,7 @@ export function RequireAdmin({ children }: { children: ReactNode }) {
     else if (role === "operator") navigate({ to: "/operator" });
   }, [loading, session, role, navigate]);
 
-  if (loading) return <Spinner />;
+  if (loading) return <PanelLoading label="טוען את פאנל הניהול" />;
   if (!session) return null;
   if (role !== "admin") {
     return <Forbidden message="אזור הניהול מותר למנהלי מערכת בלבד." />;
@@ -130,31 +125,32 @@ function AdminShell({ children }: { children: ReactNode }) {
   };
 
   return (
-    <div className="min-h-screen bg-background flex flex-col" dir="rtl">
+    <div className="panel-shell panel-admin min-h-screen flex flex-col" dir="rtl">
       <SkipLink />
       <ImpersonationBanner />
       <div className="flex flex-1 min-h-0">
-        <aside className="hidden md:flex w-64 shrink-0 flex-col border-l border-border bg-card">
-          <div className="h-16 px-6 flex items-center border-b border-border">
-            <Link to="/admin" className="font-bold text-lg">
-              פאנל ניהול
+        <aside className="panel-sidebar">
+          <div className="panel-brand">
+            <Link to="/admin" aria-label="פאנל ניהול">
+              <PanelBrand />
             </Link>
           </div>
-          <div className="px-4 py-4 border-b border-border">
-            <div className="text-sm font-medium truncate">{user?.email ?? "-"}</div>
-            <div className="text-xs text-muted-foreground mt-1">מנהל מערכת</div>
+          <div className="panel-account">
+            <ShieldCheck aria-hidden="true" className="size-5 shrink-0" />
+            <div className="min-w-0">
+              <div className="text-sm font-semibold">מנהל מערכת</div>
+              <div dir="ltr" className="mt-0.5 truncate text-xs text-[var(--rail-muted)]">
+                {user?.email ?? "-"}
+              </div>
+            </div>
           </div>
-          <nav className="flex-1 p-3 space-y-1 overflow-y-auto">
+          <nav className="panel-rail-nav pt-0" aria-label="ניווט ניהול">
             {NAV.map(({ to, label, icon: Icon, exact }) => (
               <Link
                 key={to}
                 to={to}
-                className={cn(
-                  "flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors",
-                  isActive(to, exact)
-                    ? "bg-primary text-primary-foreground"
-                    : "text-muted-foreground hover:bg-accent hover:text-foreground",
-                )}
+                className="panel-rail-link"
+                aria-current={isActive(to, exact) ? "page" : undefined}
               >
                 <Icon className="h-4 w-4" />
                 {label}
@@ -163,32 +159,23 @@ function AdminShell({ children }: { children: ReactNode }) {
           </nav>
         </aside>
 
-        <main
-          id="main-content"
-          tabIndex={-1}
-          className="flex-1 min-w-0 pb-24 md:pb-0 flex flex-col"
-        >
-          <header className="h-14 border-b border-border bg-card flex items-center justify-end px-4 gap-2 shrink-0">
+        <main id="main-content" tabIndex={-1} className="panel-main flex-1 min-w-0 flex flex-col">
+          <header className="panel-toolbar">
+            <span className="me-auto flex items-center gap-2 text-sm font-semibold">
+              <ShieldCheck className="size-4 text-primary" aria-hidden="true" />
+              פאנל ניהול
+            </span>
             <NotificationBell />
+            <Button variant="ghost" size="sm" className="min-h-11 gap-2" onClick={handleLogout}>
+              <LogOut className="size-4" />
+              יציאה
+            </Button>
           </header>
           <div className="flex-1 min-h-0">{children}</div>
         </main>
 
-        <Button
-          variant="secondary"
-          size="sm"
-          className="fixed bottom-20 right-4 z-50 gap-2 shadow-lg md:bottom-4"
-          onClick={handleLogout}
-        >
-          <LogOut className="h-4 w-4" />
-          יציאה
-        </Button>
-
         <Sheet open={moreOpen} onOpenChange={setMoreOpen}>
-          <nav
-            aria-label="ניווט ניהול במובייל"
-            className="md:hidden fixed bottom-0 inset-x-0 bg-card border-t border-border z-40"
-          >
+          <nav aria-label="ניווט ניהול במובייל" className="panel-mobile-nav">
             <div className="grid grid-cols-5">
               {PRIMARY_MOBILE_NAV.map(({ to, label, icon: Icon, exact }) => (
                 <Link
@@ -254,20 +241,20 @@ function AdminShell({ children }: { children: ReactNode }) {
 export function StatusBadge({ status }: { status: string }) {
   const map: Record<string, { label: string; cls: string }> = {
     open: { label: "פתוחה", cls: "bg-primary/10 text-primary" },
-    waiting: { label: "ממתינה", cls: "bg-warning/15 text-warning" },
-    answered: { label: "נענתה", cls: "bg-success/15 text-success" },
+    waiting: { label: "ממתינה", cls: "bg-warning/15 text-warning-ink" },
+    answered: { label: "נענתה", cls: "bg-success/15 text-success-ink" },
     closed: { label: "סגורה", cls: "bg-muted text-muted-foreground" },
     reported: { label: "דווחה", cls: "bg-destructive/15 text-destructive" },
-    available: { label: "זמין", cls: "bg-success/15 text-success" },
-    busy: { label: "עסוק", cls: "bg-warning/15 text-warning" },
+    available: { label: "זמין", cls: "bg-success/15 text-success-ink" },
+    busy: { label: "עסוק", cls: "bg-warning/15 text-warning-ink" },
     offline: { label: "לא מחובר", cls: "bg-muted text-muted-foreground" },
-    active: { label: "פעיל", cls: "bg-success/15 text-success" },
+    active: { label: "פעיל", cls: "bg-success/15 text-success-ink" },
     inactive: { label: "לא פעיל", cls: "bg-muted text-muted-foreground" },
     archived: { label: "נמחק/אורכב", cls: "bg-destructive/15 text-destructive" },
     blocked: { label: "חסום", cls: "bg-destructive/15 text-destructive" },
-    suspended: { label: "מושהה", cls: "bg-warning/15 text-warning" },
+    suspended: { label: "מושהה", cls: "bg-warning/15 text-warning-ink" },
     reviewed: { label: "בטיפול", cls: "bg-primary/10 text-primary" },
-    resolved: { label: "טופל", cls: "bg-success/15 text-success" },
+    resolved: { label: "טופל", cls: "bg-success/15 text-success-ink" },
     dismissed: { label: "נדחה", cls: "bg-muted text-muted-foreground" },
   };
   const current = map[status] ?? { label: status, cls: "bg-muted text-muted-foreground" };
@@ -292,10 +279,10 @@ export function PageHeader({
   return (
     <header className="flex flex-wrap items-start justify-between gap-3 mb-6">
       <div>
-        <h1 className="text-2xl md:text-3xl font-bold">{title}</h1>
+        <h1 className="panel-title">{title}</h1>
         {description && <p className="text-sm text-muted-foreground mt-1">{description}</p>}
       </div>
-      {actions && <div className="flex gap-2">{actions}</div>}
+      {actions && <div className="flex flex-wrap gap-2">{actions}</div>}
     </header>
   );
 }

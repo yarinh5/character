@@ -48,13 +48,12 @@ vi.mock("sonner", () => ({ toast: { error: io.error } }));
 vi.mock("@/components/discovery/DiscoveryFilters", () => ({ DiscoveryFilters: () => null }));
 
 const Page = (Route as unknown as { component: ComponentType }).component;
-const filters = { favorites_only: false, recycled_only: false };
+const filters = { favorites_only: false };
 const card = {
   id: "character-a",
   name: "Dana",
   cycle_id: "cycle-2",
-  cycle_number: 2,
-  is_recycled: true,
+  radius_status: "not_selected" as const,
   is_liked: true,
   is_favorite: true,
   interests: [],
@@ -74,7 +73,7 @@ function deferred<T>() {
   });
   return { promise, resolve };
 }
-const writes = () => io.rpc.mock.calls.filter(([name]) => name !== "get_discovery_characters");
+const writes = () => io.rpc.mock.calls.filter(([name]) => name !== "get_discovery_card");
 function page(cache: QueryClient) {
   return (
     <QueryClientProvider client={cache}>
@@ -95,7 +94,7 @@ beforeEach(() => {
   io.eq.mockReturnValue(io);
   io.maybeSingle.mockReset().mockResolvedValue({ data: null, error: null });
   io.rpc.mockReset().mockImplementation((name) => {
-    if (name === "get_discovery_characters") return { data: [card], error: null };
+    if (name === "get_discovery_card") return { data: [card], error: null };
     throw new Error("unexpected RPC: " + name);
   });
 });

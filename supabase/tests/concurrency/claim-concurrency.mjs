@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { assertConcurrencyMigrationVersions } from "./migration-inventory.mjs";
 import { discoverConcurrencyTarget, resolveConcurrencyBinding } from "./local-target.mjs";
+import { acquireWorkerWindow } from "./operator-work-window.mjs";
 
 const binding = resolveConcurrencyBinding();
 let container;
@@ -131,16 +132,6 @@ const baselineSql = `SELECT json_build_object(
   'storage', (SELECT count(*) FROM storage.objects)
 );`;
 
-async function authenticate(session, user) {
-  await session.ok(`BEGIN; SET LOCAL ROLE authenticated;
-    SET LOCAL "request.jwt.claim.role"='authenticated';
-    SET LOCAL "request.jwt.claim.sub"=${quote(user)};`);
-  const identity = await session.json(
-    "SELECT json_build_object('role',current_user,'uid',auth.uid());",
-  );
-  assert.deepEqual(identity, { role: "authenticated", uid: user });
-}
-
 async function scenario(observer, label, reversed) {
   const ids = Object.fromEntries(
     [
@@ -189,8 +180,10 @@ async function scenario(observer, label, reversed) {
       "SELECT to_json(count(*)) FROM public.credit_transactions;",
     );
     const winner = reversed ? ids.operator2 : ids.operator1;
-    await authenticate(a, reversed ? ids.user2 : ids.user1);
-    await authenticate(b, reversed ? ids.user1 : ids.user2);
+    const firstWorker = await acquireWorkerWindow(a, reversed ? ids.user2 : ids.user1);
+    const secondWorker = await acquireWorkerWindow(b, reversed ? ids.user1 : ids.user2);
+    await firstWorker.begin(a);
+    await secondWorker.begin(b);
     for (const actor of [a, b]) {
       const visible = await actor.json(
         `SELECT to_json(count(*)) FROM public.get_operator_new_queue() WHERE work_item_id=${quote(ids.item)};`,
@@ -221,7 +214,7 @@ async function scenario(observer, label, reversed) {
     assert.equal(loser.message, "conversation_already_claimed");
     assert.equal(loser.lines.length, 0, "loser returned no successful claim result");
     await b.ok("ROLLBACK;");
-    await authenticate(a, reversed ? ids.user2 : ids.user1);
+    await firstWorker.begin(a);
     const retry = await a.json(`SELECT public.claim_new_conversation(${quote(ids.item)});`);
     assert.equal(retry.claimed, true);
     assert.equal(retry.already_claimed, true);

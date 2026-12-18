@@ -11,6 +11,7 @@ let returnToTrigger: number | null = null;
 
 export function CloserEntry({ mode }: { mode: Mode }) {
   const { user, role, loading } = useAuth();
+  const enteringPanel = mode === "login" && !!user && (loading || !!role);
   const navigate = useNavigate();
   const shell = useRef<HTMLDivElement>(null);
   const modal = useRef<HTMLDivElement>(null);
@@ -37,9 +38,10 @@ export function CloserEntry({ mode }: { mode: Mode }) {
     }
     const previous = document.body.style.overflow;
     document.body.style.overflow = "hidden";
-    modal.current?.querySelector<HTMLElement>(".circle-button")?.focus({ preventScroll: true });
+    const initialFocus = mode === "login" ? "#loginTitle, #loginTransition" : ".circle-button";
+    modal.current?.querySelector<HTMLElement>(initialFocus)?.focus({ preventScroll: true });
     const keys = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
+      if (event.key === "Escape" && !enteringPanel) {
         event.preventDefault();
         go("/");
         return;
@@ -64,7 +66,7 @@ export function CloserEntry({ mode }: { mode: Mode }) {
       document.body.style.overflow = previous;
       document.removeEventListener("keydown", keys);
     };
-  }, [mode, go]);
+  }, [mode, go, enteringPanel]);
 
   return (
     <>
@@ -90,7 +92,14 @@ export function CloserEntry({ mode }: { mode: Mode }) {
         <div dangerouslySetInnerHTML={landingMarkup} />
       </div>
       <div ref={modal}>
-        {mode === "login" && (
+        {enteringPanel && (
+          <div className="modal-backdrop open login-transition">
+            <div className="login-card" id="loginTransition" role="status" tabIndex={-1}>
+              פותחים את הפאנל…
+            </div>
+          </div>
+        )}
+        {mode === "login" && !enteringPanel && (
           <CloserLogin onClose={() => go("/")} onRegister={() => go("/register")} />
         )}
         {mode === "register" && (

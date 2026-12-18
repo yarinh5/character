@@ -43,6 +43,9 @@ const io = vi.hoisted(() => ({
   },
   listOperators: vi.fn(),
   updateOperator: vi.fn(),
+  characters: vi.fn(),
+  assignments: vi.fn(),
+  changeAssignments: vi.fn(),
   createOperator: vi.fn(),
   archiveOperator: vi.fn(),
   restoreOperator: vi.fn(),
@@ -111,6 +114,7 @@ vi.mock("@/integrations/supabase/client", () => ({
       if (name === "get_admin_new_queue_overview") return io.queue();
       if (name === "get_admin_new_sla_summary") return io.sla();
       if (name === "admin_adjust_operator_points") return io.adjustPoints(args);
+      if (name === "admin_change_operator_character_assignments") return io.changeAssignments(args);
       throw new Error(`Unexpected RPC: ${name}`);
     },
     channel: (name: string) => {
@@ -126,6 +130,19 @@ vi.mock("@/integrations/supabase/client", () => ({
     },
     removeChannel: io.removeChannel,
     from: (table: string) => {
+      if (table === "characters" || table === "character_operator_assignments") {
+        const read = table === "characters" ? io.characters : io.assignments;
+        const query = {
+          select: () => query,
+          order: () => query,
+          eq: () => query,
+          range: async (from: number, to: number) => {
+            const response = await read(from, to);
+            return { count: response.data?.length ?? null, ...response };
+          },
+        };
+        return query;
+      }
       if (table === "operator_point_wallets") {
         return {
           select: () => ({
@@ -292,6 +309,16 @@ beforeEach(() => {
       Promise.resolve(data.show_archived_only ? [archivedOperator] : [operatorA, operatorB]),
     );
   io.updateOperator.mockReset().mockResolvedValue({});
+  io.characters.mockReset().mockResolvedValue({
+    data: [
+      { id: "first", name: "אור", is_active: true },
+      { id: "second", name: "טל", is_active: true },
+      { id: "disabled", name: "רז", is_active: false },
+    ],
+    error: null,
+  });
+  io.assignments.mockReset().mockResolvedValue({ data: [], error: null });
+  io.changeAssignments.mockReset().mockResolvedValue({ data: 1, error: null });
   io.createOperator.mockReset().mockResolvedValue({});
   io.archiveOperator.mockReset().mockResolvedValue({});
   io.restoreOperator.mockReset().mockResolvedValue({});
@@ -315,6 +342,212 @@ beforeEach(() => {
 });
 
 describe("admin operator workspace", () => {
+  it.each(["צור עובד חדש", "הפוך לקוח לעובד", "הזמן עובד"])(
+    "defaults to every active character for %s",
+    async (entry) => {
+      renderPage();
+      fireEvent.click(await screen.findByRole("button", { name: entry }));
+      const form = within(await screen.findByRole("dialog"));
+      const boxes = await form.findAllByRole("checkbox");
+      expect(boxes).toHaveLength(2);
+      for (const box of boxes) expect(box).toBeChecked();
+      expect(form.queryByText("רז")).toBeNull();
+    },
+  );
+
+  it("keeps a deliberate subset when promoting a worker and never submits empty as all by mistake", async () => {
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: "הפוך לקוח לעובד" }));
+    const form = within(await screen.findByRole("dialog"));
+    const [first, second] = await form.findAllByRole("checkbox");
+    fireEvent.change(form.getByLabelText("אימייל של לקוח קיים"), {
+      target: { value: "op@example.test" },
+    });
+    fireEvent.change(form.getByLabelText("שם עובד"), { target: { value: "עובד" } });
+    fireEvent.click(first);
+    fireEvent.click(second);
+    const save = form.getByRole("button", { name: "הפוך לעובד" });
+    fireEvent.click(save);
+    expect(io.promoteOperator).not.toHaveBeenCalled();
+    fireEvent.click(second);
+    fireEvent.click(save);
+    await waitFor(() =>
+      expect(io.promoteOperator).toHaveBeenCalledWith({
+        data: expect.objectContaining({ character_ids: ["second"] }),
+      }),
+    );
+  });
+
+  it("retains active choices beyond a capped roster page", async () => {
+    io.characters
+      .mockResolvedValueOnce({
+        data: [{ id: "a", name: "A", is_active: true }],
+        count: 2,
+        error: null,
+      })
+      .mockResolvedValueOnce({
+        data: [{ id: "b", name: "B", is_active: true }],
+        count: 2,
+        error: null,
+      });
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: "הפוך לקוח לעובד" }));
+    const form = within(await screen.findByRole("dialog"));
+    const boxes = await form.findAllByRole("checkbox");
+    expect(boxes).toHaveLength(2);
+    expect(boxes[1]).toBeChecked();
+    expect(io.characters).toHaveBeenLastCalledWith(1, 500);
+  });
+
+  it("blocks an incomplete roster instead of silently excluding unseen characters", async () => {
+    io.characters
+      .mockResolvedValueOnce({
+        data: [{ id: "a", name: "A", is_active: true }],
+        count: 2,
+        error: null,
+      })
+      .mockResolvedValueOnce({ data: null, count: null, error: new Error("read failed") });
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: "הפוך לקוח לעובד" }));
+    const form = within(await screen.findByRole("dialog"));
+    expect(await form.findByRole("alert")).toHaveTextContent("טעינת הדמויות נכשלה");
+    expect(form.getByRole("button", { name: "הפוך לעובד" })).toBeDisabled();
+    expect(io.promoteOperator).not.toHaveBeenCalled();
+  });
+
+  it("preserves the one opt-out when the onboarding selection exceeds 50", async () => {
+    const roster = Array.from({ length: 52 }, (_, index) => ({
+      id: "id-" + index,
+      name: "Character " + index,
+      is_active: true,
+    }));
+    io.characters.mockResolvedValue({ data: roster, error: null });
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: "הפוך לקוח לעובד" }));
+    const form = within(await screen.findByRole("dialog"));
+    fireEvent.click((await form.findAllByRole("checkbox"))[51]);
+    fireEvent.change(form.getByLabelText("אימייל של לקוח קיים"), {
+      target: { value: "op@example.test" },
+    });
+    fireEvent.change(form.getByLabelText("שם עובד"), { target: { value: "Worker" } });
+    const submit = form.getByRole("button", { name: "הפוך לעובד" });
+    expect(submit).toBeEnabled();
+    fireEvent.click(submit);
+    expect(io.promoteOperator).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        character_ids: roster
+          .slice(0, 51)
+          .map(({ id }) => id)
+          .sort(),
+      }),
+    });
+  });
+
+  it("sends explicit invite exclusions rather than inferring them at acceptance", async () => {
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: "הזמן עובד" }));
+    const form = within(await screen.findByRole("dialog"));
+    fireEvent.click((await form.findAllByRole("checkbox"))[1]);
+    fireEvent.change(form.getByLabelText("אימייל"), { target: { value: "op@example.test" } });
+    fireEvent.change(form.getByLabelText("שם מלא"), { target: { value: "Worker" } });
+    fireEvent.click(form.getByRole("button", { name: "צור הזמנה" }));
+    expect(io.createInvite).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        character_ids: ["first"],
+        excluded_character_ids: ["second"],
+      }),
+    });
+  });
+
+  it("does not close a manual edit on an unconfirmed write and retries the same delta", async () => {
+    io.changeAssignments.mockResolvedValueOnce({ data: null, error: null });
+    renderPage();
+    fireEvent.click(
+      await screen.findByRole("button", { name: `שיוך דמויות עבור ${operatorA.full_name}` }),
+    );
+    const form = within(await screen.findByRole("dialog"));
+    const [first] = await form.findAllByRole("checkbox");
+    fireEvent.click(first);
+    const save = form.getByRole("button", { name: "שמור" });
+    fireEvent.click(save);
+    await waitFor(() => expect(io.toastError).toHaveBeenCalledOnce());
+    expect(first).toBeChecked();
+    expect(io.toastSuccess).not.toHaveBeenCalled();
+    fireEvent.click(save);
+    await waitFor(() => expect(io.changeAssignments).toHaveBeenCalledTimes(2));
+    expect(io.changeAssignments.mock.calls[1]).toEqual(io.changeAssignments.mock.calls[0]);
+  });
+
+  it("reads later assignment pages before allowing removals", async () => {
+    io.assignments
+      .mockResolvedValueOnce({ data: [{ character_id: "first" }], count: 2, error: null })
+      .mockResolvedValueOnce({ data: [{ character_id: "second" }], count: 2, error: null });
+    renderPage();
+    fireEvent.click(
+      await screen.findByRole("button", { name: `שיוך דמויות עבור ${operatorA.full_name}` }),
+    );
+    const form = within(await screen.findByRole("dialog"));
+    const [, second] = await form.findAllByRole("checkbox");
+    expect(second).toBeChecked();
+    expect(io.assignments).toHaveBeenLastCalledWith(1, 500);
+    fireEvent.click(second);
+    fireEvent.click(form.getByRole("button", { name: "שמור" }));
+    expect(io.changeAssignments).toHaveBeenCalledWith({
+      _operator_id: operatorA.id,
+      _add: [],
+      _remove: ["second"],
+    });
+  });
+
+  it("can restore an excluded pair without enabling inactive characters", async () => {
+    renderPage();
+    fireEvent.click(
+      await screen.findByRole("button", { name: `שיוך דמויות עבור ${operatorA.full_name}` }),
+    );
+    const form = within(await screen.findByRole("dialog"));
+    const boxes = await form.findAllByRole("checkbox");
+    expect(boxes[2]).toBeDisabled();
+    fireEvent.click(boxes[0]);
+    fireEvent.click(form.getByRole("button", { name: "שמור" }));
+    await waitFor(() =>
+      expect(io.changeAssignments).toHaveBeenCalledWith({
+        _operator_id: operatorA.id,
+        _add: ["first"],
+        _remove: [],
+      }),
+    );
+  });
+
+  it("sends only a single removal from a roster of more than 50, without overwriting worker settings", async () => {
+    const chars = Array.from({ length: 52 }, (_, i) => ({
+      id: String(i),
+      name: "Name " + i,
+      is_active: true,
+    }));
+    io.characters.mockResolvedValue({ data: chars, error: null });
+    io.assignments.mockResolvedValue({
+      data: chars.map(({ id }) => ({ character_id: id })),
+      error: null,
+    });
+    renderPage();
+    fireEvent.click(
+      await screen.findByRole("button", { name: `שיוך דמויות עבור ${operatorA.full_name}` }),
+    );
+    const form = within(await screen.findByRole("dialog"));
+    const boxes = await form.findAllByRole("checkbox");
+    expect(boxes[51]).toBeChecked();
+    fireEvent.click(boxes[51]);
+    fireEvent.click(form.getByRole("button", { name: "שמור" }));
+    await waitFor(() =>
+      expect(io.changeAssignments).toHaveBeenCalledWith({
+        _operator_id: operatorA.id,
+        _add: [],
+        _remove: ["51"],
+      }),
+    );
+    expect(io.updateOperator).not.toHaveBeenCalled();
+  });
+
   it("recovers a manual Point adjustment after a tab reload and starts a new key after confirmation", async ({
     onTestFinished,
   }) => {
@@ -765,7 +998,7 @@ describe("admin operator workspace", () => {
     expect(screen.queryByText("2 בטיפול")).not.toBeInTheDocument();
   });
 
-  it("preserves Realtime tables, invalidation prefixes, and the active-toggle payload", async () => {
+  it("listens only to published tables, preserving invalidation prefixes and the active-toggle payload", async () => {
     const { queryClient } = renderPage();
     const invalidate = vi.spyOn(queryClient, "invalidateQueries");
     await screen.findByText(operatorA.full_name);
@@ -786,15 +1019,14 @@ describe("admin operator workspace", () => {
       expect.objectContaining({ table: "operator_point_transactions" }),
       expect.any(Function),
     );
+    expect(monitoring.on).toHaveBeenCalledTimes(1);
     expect(monitoring.on).toHaveBeenCalledWith(
       "postgres_changes",
-      expect.objectContaining({ table: "conversation_work_items" }),
+      expect.objectContaining({ table: "conversations" }),
       expect.any(Function),
     );
-    const workItemCall = monitoring.on.mock.calls.find(
-      (call) => call[1]?.table === "conversation_work_items",
-    );
-    (workItemCall?.[2] as () => void)();
+    const workItemCall = monitoring.on.mock.calls[0];
+    (workItemCall[2] as () => void)();
     await waitFor(() =>
       expect(invalidate).toHaveBeenCalledWith({
         queryKey: ["admin-operator-presence-overview"],

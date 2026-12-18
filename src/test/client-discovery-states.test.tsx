@@ -70,7 +70,7 @@ vi.mock("@/components/discovery/DiscoveryFilters", () => ({
             max_age: 40,
             city_id: "demo-city",
             interest: "מוזיקה",
-            recycled_only: true,
+            max_distance_km: 25,
           })
         }
       >

@@ -4,6 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import {
+  acquireOperatorWindow,
   createServiceClient,
   createSyntheticUser,
   deleteFixtureEventsForOwnership,
@@ -19,6 +20,7 @@ import {
   setRole,
   signInSyntheticUser,
   type HttpClient,
+  type OperatorWindowRpc,
 } from "./v4_3_http_fixtures";
 
 const ids = {
@@ -902,6 +904,8 @@ suite("WP01.5 HTTP and Realtime revocation", () => {
   let service: HttpClient;
   let owner: HttpClient;
   let reader: HttpClient;
+  let readerWindow: OperatorWindowRpc;
+  let ownerWrite: OperatorWindowRpc;
   let adminClient: HttpClient;
   const channelCleanups: ChannelCleanup[] = [];
   const users: Array<{ id: string; email: string }> = [];
@@ -963,7 +967,9 @@ suite("WP01.5 HTTP and Realtime revocation", () => {
     owner = await signInSyntheticUser(`${prefix}-owner@example.invalid`, ownerUser.password);
     reader = await signInSyntheticUser(`${prefix}-reader@example.invalid`, readerUser.password);
     adminClient = await signInSyntheticUser(`${prefix}-admin@example.invalid`, adminUser.password);
-    const claim = await owner.rpc("send_operator_message", {
+    ownerWrite = await acquireOperatorWindow(owner, ownerUser.user.id);
+    readerWindow = await acquireOperatorWindow(reader, readerUserId);
+    const claim = await ownerWrite("send_operator_message", {
       _conversation_id: ids.conversation,
       _content: "WP01.5 owner claim",
       _expected_cycle_id: null,
@@ -1055,6 +1061,12 @@ suite("WP01.5 HTTP and Realtime revocation", () => {
                 run: () =>
                   deleteByEq(service, "internal_notes", "conversation_id", ids.conversation),
               },
+              ...users
+                .filter((user) => user.email === `${prefix}-client@example.invalid`)
+                .map(({ id }) => ({
+                  label: "fixture client shared info",
+                  run: () => deleteByEq(service, "customer_info_entries", "client_id", id),
+                })),
               {
                 label: "customer info",
                 run: () =>
@@ -1148,15 +1160,19 @@ suite("WP01.5 HTTP and Realtime revocation", () => {
   });
 
   it("keeps co-assigned non-owner read-only while preserving owner and Admin writes", async () => {
-    const access = await reader.rpc("get_conversation_read_access", {
+    const noWindow = await reader.rpc("get_conversation_read_access", {
+      _conversation_id: ids.conversation,
+    });
+    expect(noWindow.error).toBeNull();
+    expect(noWindow.data?.[0]?.allowed).toBe(false);
+    const access = await readerWindow("get_conversation_read_access", {
       _conversation_id: ids.conversation,
     });
     expect(access.error).toBeNull();
     expect(access.data?.[0]?.allowed).toBe(true);
-    const history = await reader
-      .from("messages")
-      .select("id")
-      .eq("conversation_id", ids.conversation);
+    const history = await readerWindow.read((client) =>
+      client.from("messages").select("id").eq("conversation_id", ids.conversation),
+    );
     expect(history.error).toBeNull();
     expect(history.data?.length).toBeGreaterThanOrEqual(2);
     const mediaPath = await service.rpc("resolve_character_media_preview_path_for_server", {
@@ -1166,7 +1182,7 @@ suite("WP01.5 HTTP and Realtime revocation", () => {
     });
     expect(mediaPath.error).toBeNull();
     expect(mediaPath.data).toBe(`${prefix}/preview.webp`);
-    const attachmentAccess = await reader.rpc("get_message_attachment_access", {
+    const attachmentAccess = await readerWindow("get_message_attachment_access", {
       _attachment_ids: [ids.mediaAttachment],
     });
     expect(attachmentAccess.error).toBeNull();
@@ -1184,11 +1200,11 @@ suite("WP01.5 HTTP and Realtime revocation", () => {
     });
     expect(attachmentMedia.error).toBeNull();
     expect(attachmentMedia.data).toMatchObject({ path: `${prefix}/preview.webp` });
-    const clientProfile = await reader.rpc("get_operator_conversation_client_profile", {
+    const clientProfile = await readerWindow("get_operator_conversation_client_profile", {
       _conversation_id: ids.conversation,
     });
     expect(clientProfile.error).toBeNull();
-    const forgedPresence = await reader.rpc("set_conversation_presence", {
+    const forgedPresence = await readerWindow("set_conversation_presence", {
       _conversation_id: ids.conversation,
       _role: "admin",
       _display_name: "forged admin",
@@ -1196,7 +1212,7 @@ suite("WP01.5 HTTP and Realtime revocation", () => {
       _typing: false,
     });
     expect(forgedPresence.error?.message).toContain("presence_identity_mismatch");
-    const readerWrite = await reader.rpc("add_operator_internal_note", {
+    const readerWrite = await readerWindow("add_operator_internal_note", {
       _conversation_id: ids.conversation,
       _note: "must fail",
     });
@@ -1206,6 +1222,50 @@ suite("WP01.5 HTTP and Realtime revocation", () => {
       _note: "admin contract",
     });
     expect(adminWrite.error).toBeNull();
+  });
+
+  it("accepts just one competing editor per version in shared and conversation notes", async () => {
+    const conversation = { _conversation_id: ids.conversation };
+    async function compete(name: string, version: number, entry?: string) {
+      const args = {
+        ...conversation,
+        _expected_version: version,
+        ...(entry ? { _entry_id: entry } : {}),
+      };
+      const texts = [`operator-${name}-${version}`, `admin-${name}-${version}`];
+      const results = await Promise.all([
+        ownerWrite(name, { ...args, _content: texts[0] }),
+        adminClient.rpc(name, { ...args, _content: texts[1] }),
+      ]);
+      const winner = results.findIndex((result) => !result.error);
+      expect(winner).toBeGreaterThanOrEqual(0);
+      expect(results[1 - winner].error?.message).toBe("customer_info_conflict");
+      expect(results[1 - winner].data).toBeNull();
+      const id = results[winner].data;
+      expect(id).toEqual(entry ?? expect.any(String));
+      return { id, content: texts[winner], version: version + 1 };
+    }
+
+    const shared = await compete("save_shared_customer_info", 0);
+    const edited = await compete("save_shared_customer_info", 1, shared.id);
+    const note = await ownerWrite("add_operator_customer_info", {
+      ...conversation,
+      _content: "initial",
+    });
+    expect(note.error).toBeNull();
+    expect(note.data).toMatchObject({ id: expect.any(String), version: 1 });
+    const scoped = await compete("update_customer_info_entry", note.data.version, note.data.id);
+    const sharedRead = await readerWindow("get_shared_customer_info", conversation);
+    expect(sharedRead.error).toBeNull();
+    expect(sharedRead.data).toEqual([expect.objectContaining(edited)]);
+    const scopedRead = await readerWindow.read((client) =>
+      client
+        .from("customer_info_entries")
+        .select("id,content,version")
+        .eq("conversation_id", ids.conversation),
+    );
+    expect(scopedRead.error).toBeNull();
+    expect(scopedRead.data).toEqual([scoped]);
   });
 
   it("revokes an already-connected reader and RLS withholds post-commit content", async () => {
@@ -1403,18 +1463,21 @@ suite("WP01.5 HTTP and Realtime revocation", () => {
         expect(receivedAccessVersions.has(revokeVersion)).toBe(true);
         setReaderObservationPhase(readerJournal, "access_version_observed");
         evidence.stage = "rpc_rls_denial";
-        const denied = await reader.rpc("get_conversation_read_access", {
+        const denied = await readerWindow("get_conversation_read_access", {
           _conversation_id: ids.conversation,
         });
+        expect(denied.error).toBeNull();
         expect(denied.data?.[0]?.allowed).toBe(false);
-        const deniedProfile = await reader.rpc("get_operator_conversation_client_profile", {
+        const deniedProfile = await readerWindow("get_operator_conversation_client_profile", {
           _conversation_id: ids.conversation,
         });
         expect(deniedProfile.error?.message).toContain("conversation_read_forbidden");
-        const hiddenCrm = await reader
-          .from("customer_info_entries")
-          .select("id")
-          .eq("content", `${prefix}-reader-authored-crm`);
+        const hiddenCrm = await readerWindow.read((client) =>
+          client
+            .from("customer_info_entries")
+            .select("id")
+            .eq("content", `${prefix}-reader-authored-crm`),
+        );
         expect(hiddenCrm.error).toBeNull();
         expect(hiddenCrm.data).toEqual([]);
         evidence.stage = "post_revoke_delivery";
@@ -1439,7 +1502,9 @@ suite("WP01.5 HTTP and Realtime revocation", () => {
           .eq("id", ids.revokedMessage);
         expect(revokedMessageRows.error).toBeNull();
         expect(revokedMessageRows.data).toEqual([{ id: ids.revokedMessage }]);
-        const hidden = await reader.from("messages").select("id").eq("id", ids.revokedMessage);
+        const hidden = await readerWindow.read((client) =>
+          client.from("messages").select("id").eq("id", ids.revokedMessage),
+        );
         expect(hidden.error).toBeNull();
         expect(hidden.data).toEqual([]);
         evidence.stage = "rpc_rls_denial";
@@ -1453,7 +1518,7 @@ suite("WP01.5 HTTP and Realtime revocation", () => {
         );
         expect(renewedMediaPath.error).toBeNull();
         expect(renewedMediaPath.data).toBeNull();
-        const deniedAttachmentAccess = await reader.rpc("get_message_attachment_access", {
+        const deniedAttachmentAccess = await readerWindow("get_message_attachment_access", {
           _attachment_ids: [ids.mediaAttachment],
         });
         expect(deniedAttachmentAccess.error).toBeNull();
@@ -1467,7 +1532,7 @@ suite("WP01.5 HTTP and Realtime revocation", () => {
         );
         expect(deniedAttachmentMedia.error).toBeNull();
         expect(deniedAttachmentMedia.data).toBeNull();
-        const presence = await reader.rpc("set_conversation_presence", {
+        const presence = await readerWindow("set_conversation_presence", {
           _conversation_id: ids.conversation,
           _role: "operator",
           _display_name: "revoked",

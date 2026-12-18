@@ -3,8 +3,10 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState, type MutableRefObject } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/lib/auth";
+import { characterBio, characterPreview } from "@/lib/characterBio";
 import { PageHeader, StatusBadge } from "@/components/admin/AdminLayout";
 import { Card, CardContent } from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Button } from "@/components/ui/button";
@@ -41,7 +43,7 @@ import { toast } from "sonner";
 import { Check, ChevronsUpDown, Edit, Eye, EyeOff, Images, Plus, RefreshCw } from "lucide-react";
 import { AvatarUpload } from "@/components/common/AvatarUpload";
 import { CharacterMediaDialog } from "@/components/admin/CharacterMediaDialog";
-import type { TablesInsert, TablesUpdate } from "@/integrations/supabase/types";
+import type { TablesUpdate } from "@/integrations/supabase/types";
 
 export const Route = createFileRoute("/admin/characters")({ component: CharactersPage });
 
@@ -51,6 +53,7 @@ type CharRow = {
   fictional_age: number | null;
   category: string | null;
   short_description: string | null;
+  short_description_generated: boolean;
   full_description: string | null;
   personality: string | null;
   interests: string[] | null;
@@ -60,10 +63,14 @@ type CharRow = {
   is_active: boolean;
   is_visible: boolean;
 };
-type EditableKey = Exclude<keyof CharRow, "id">;
+type EditableKey = Exclude<
+  keyof CharRow,
+  "id" | "short_description" | "short_description_generated" | "personality"
+>;
 type EditingState = { character: Partial<CharRow>; instance: number };
 type CreateCheck = "no-match" | "possible-match" | "error";
 type UncertainCreateAttempt = Readonly<{ name: string }>;
+type CharacterWriteResult = { data: { id?: string } | null; error: unknown; status?: number };
 
 const availabilityOptions = [
   { value: "available", label: "זמין" },
@@ -88,12 +95,12 @@ const empty: Partial<CharRow> = {
 async function readCharacters() {
   const { data, error } = await supabase
     .from("characters")
-    .select(
-      "id, name, fictional_age, category, short_description, full_description, personality, interests, discovery_city_id, avatar_url, availability_status, is_active, is_visible",
+    .select<string, CharRow>(
+      "id, name, fictional_age, category, short_description, short_description_generated, full_description, personality, interests, discovery_city_id, avatar_url, availability_status, is_active, is_visible",
     )
     .order("created_at", { ascending: false });
   if (error) throw error;
-  return (data ?? []) as CharRow[];
+  return data ?? [];
 }
 
 async function readCountMap(
@@ -170,9 +177,13 @@ function CharacterWorkspace({ adminId }: { adminId: string }) {
   const filtered = characters.filter((character) => {
     const matchesSearch =
       !normalizedSearch ||
-      [character.name, character.category, character.short_description]
-        .filter(Boolean)
-        .some((value) => value!.toLocaleLowerCase("he").includes(normalizedSearch));
+      [
+        character.name,
+        character.category,
+        character.short_description,
+        character.full_description,
+        character.personality,
+      ].some((value) => value?.toLocaleLowerCase("he").includes(normalizedSearch));
     const matchesActivity =
       activity === "all" || (activity === "active" ? character.is_active : !character.is_active);
     const matchesVisibility =
@@ -273,7 +284,7 @@ function CharacterWorkspace({ adminId }: { adminId: string }) {
               aria-label="חיפוש בדמויות הטעונות"
               value={search}
               onChange={(event) => setSearch(event.target.value)}
-              placeholder="שם, קטגוריה או תיאור קצר"
+              placeholder="שם, קטגוריה או תיאור"
             />
           </div>
           <FilterSelect
@@ -524,6 +535,7 @@ function EmptyState({ children }: { children: React.ReactNode }) {
 }
 
 function CharacterSummary({ character }: { character: CharRow }) {
+  const summary = character.short_description?.trim() || characterBio(character).text;
   return (
     <>
       <div className="mb-3 flex items-start gap-3">
@@ -549,10 +561,8 @@ function CharacterSummary({ character }: { character: CharRow }) {
           </div>
         </div>
       </div>
-      {character.short_description && (
-        <p className="mb-3 line-clamp-2 text-xs text-muted-foreground">
-          {character.short_description}
-        </p>
+      {summary && (
+        <p className="mb-3 line-clamp-2 break-words text-xs text-muted-foreground">{summary}</p>
       )}
     </>
   );
@@ -580,7 +590,13 @@ function CharacterDialog({
   const qc = useQueryClient();
   const alive = useRef(true);
   const cityLock = useRef(false);
-  const [form, setForm] = useState(character);
+  const originalBio = characterBio(character);
+  const [form, setForm] = useState<Partial<CharRow>>(() => ({
+    ...character,
+    full_description: originalBio.description,
+  }));
+  const [replacePreview, setReplacePreview] = useState(false);
+  const [assignActiveOperators, setAssignActiveOperators] = useState(true);
   const [interestsText, setInterestsText] = useState((character.interests ?? []).join(", "));
   const [dirtyFields, setDirtyFields] = useState<Set<EditableKey>>(new Set());
   const [busy, setBusy] = useState(false);
@@ -594,6 +610,13 @@ function CharacterDialog({
     useState<UncertainCreateAttempt | null>(null);
   const [createCheckMessage, setCreateCheckMessage] = useState("");
   const isNew = !character.id;
+  const bioChanged = form.full_description?.trim() !== originalBio.description;
+  const existingPreview = character.short_description?.trim();
+  const preview = characterPreview(form.full_description);
+  // Equal text alone is not provenance: a legacy summary may match the full bio.
+  const legacyPreview = existingPreview && !character.short_description_generated;
+  const differentPreview = legacyPreview && existingPreview !== preview;
+  const legacyPersonality = characterBio(form).extra;
   const operationKey = isNew ? `character:create:${adminId}` : `character:${character.id}`;
 
   useEffect(() => {
@@ -684,9 +707,7 @@ function CharacterDialog({
     if (key === "name") return form.name?.trim() ?? "";
     if (key === "fictional_age") return form.fictional_age ?? null;
     if (key === "category") return form.category?.trim() || null;
-    if (key === "short_description") return form.short_description?.trim() || null;
     if (key === "full_description") return form.full_description?.trim() || null;
-    if (key === "personality") return form.personality?.trim() || null;
     if (key === "interests")
       return interestsText
         .split(",")
@@ -704,9 +725,7 @@ function CharacterDialog({
           "name",
           "fictional_age",
           "category",
-          "short_description",
           "full_description",
-          "personality",
           "interests",
           "discovery_city_id",
           "avatar_url",
@@ -714,10 +733,15 @@ function CharacterDialog({
           "is_active",
           "is_visible",
         ]
-      : [...dirtyFields];
-    return Object.fromEntries(
+      : [...dirtyFields].filter((key) => key !== "full_description" || bioChanged);
+    const payload = Object.fromEntries(
       keys.map((key) => [key, normalizeField(key)]),
     ) as TablesUpdate<"characters">;
+    if (isNew) payload.personality = null;
+    if (isNew || (bioChanged && (!legacyPreview || (differentPreview && replacePreview)))) {
+      payload.short_description = preview;
+    }
+    return payload;
   };
 
   const submit = async () => {
@@ -730,11 +754,21 @@ function CharacterDialog({
       toast.error("גיל חייב להיות מספר חיובי");
       return;
     }
+    const payload = buildPayload();
+    if (
+      payload.interests?.some(
+        (tag) =>
+          Array.from(tag.toLowerCase()).length > 80 &&
+          !character.interests?.some((old) => old.trim() === tag),
+      )
+    ) {
+      toast.error("תגית תחום עניין יכולה להכיל עד 80 תווים");
+      return;
+    }
     locks.current.add(operationKey);
     onLockChange();
     setBusy(true);
     setActionError("");
-    const payload = buildPayload();
     const createAttempt: UncertainCreateAttempt | null = isNew
       ? Object.freeze({ name: form.name.trim() })
       : null;
@@ -745,14 +779,15 @@ function CharacterDialog({
       setCreateCheckMessage("");
     };
     try {
-      let response: { data: { id?: string } | null; error: unknown; status?: number };
+      let response: CharacterWriteResult;
       try {
-        const createPayload: TablesInsert<"characters"> = {
-          ...payload,
-          name: form.name.trim(),
-        };
         response = isNew
-          ? await supabase.from("characters").insert(createPayload).select("id").maybeSingle()
+          ? await supabase
+              .rpc("admin_create_character", {
+                _character: { ...payload, name: form.name.trim() },
+                _assign_active_operators: assignActiveOperators,
+              })
+              .maybeSingle()
           : await supabase
               .from("characters")
               .update(payload)
@@ -855,7 +890,7 @@ function CharacterDialog({
                 disabled={formDisabled}
               />
             </Field>
-            <Field label="גיל פיקטיבי" id={fieldId("age")}>
+            <Field label="גיל" id={fieldId("age")}>
               <Input
                 id={fieldId("age")}
                 type="number"
@@ -954,33 +989,43 @@ function CharacterDialog({
               </PopoverContent>
             </Popover>
           </div>
-          <Field label="תיאור קצר" id={fieldId("short-description")}>
-            <Input
-              id={fieldId("short-description")}
-              value={form.short_description ?? ""}
-              onChange={(event) => set("short_description", event.target.value)}
-              disabled={formDisabled}
-            />
-          </Field>
           <Field label="תיאור מלא" id={fieldId("full-description")}>
             <Textarea
               id={fieldId("full-description")}
-              rows={3}
+              rows={6}
+              placeholder="ביוגרפיה, אישיות ותחומי עניין"
               value={form.full_description ?? ""}
-              onChange={(event) => set("full_description", event.target.value)}
+              onChange={(event) => {
+                setReplacePreview(false);
+                set("full_description", event.target.value);
+              }}
               disabled={formDisabled}
             />
+            {legacyPersonality && (
+              <p className="break-words whitespace-pre-wrap text-sm text-muted-foreground">
+                אישיות שמורה בפרופיל: {legacyPersonality}
+              </p>
+            )}
+            {differentPreview && (
+              <p className="break-words text-sm text-muted-foreground">
+                תקציר קיים בכרטיס: {existingPreview}
+              </p>
+            )}
+            {differentPreview && bioChanged && (
+              <div className="flex items-center gap-2 pt-1">
+                <Checkbox
+                  id={fieldId("replace-preview")}
+                  checked={replacePreview}
+                  onCheckedChange={(checked) => setReplacePreview(checked === true)}
+                  disabled={formDisabled}
+                />
+                <Label htmlFor={fieldId("replace-preview")}>
+                  {preview ? "החלפת התקציר בכרטיס לפי התיאור החדש" : "מחיקת התקציר הקיים בכרטיס"}
+                </Label>
+              </div>
+            )}
           </Field>
-          <Field label="אישיות" id={fieldId("personality")}>
-            <Textarea
-              id={fieldId("personality")}
-              rows={2}
-              value={form.personality ?? ""}
-              onChange={(event) => set("personality", event.target.value)}
-              disabled={formDisabled}
-            />
-          </Field>
-          <Field label="תחומי עניין (מופרדים בפסיקים)" id={fieldId("interests")}>
+          <Field label="תגיות תחומי עניין לסינון (מופרדות בפסיקים)" id={fieldId("interests")}>
             <Input
               id={fieldId("interests")}
               value={interestsText}
@@ -1033,6 +1078,19 @@ function CharacterDialog({
               disabled={formDisabled}
             />
           </div>
+          {isNew && (
+            <div className="flex items-center gap-2 border-t pt-3">
+              <Checkbox
+                id={fieldId("assign-active-operators")}
+                checked={assignActiveOperators}
+                onCheckedChange={(checked) => setAssignActiveOperators(checked === true)}
+                disabled={formDisabled || uncertainCreateAttempt !== null}
+              />
+              <Label htmlFor={fieldId("assign-active-operators")} className="leading-5">
+                שיוך לכל העובדים הפעילים בעת יצירת הדמות
+              </Label>
+            </div>
+          )}
         </div>
         <DialogFooter className="gap-2 sm:justify-start">
           <Button

@@ -1,7 +1,7 @@
 BEGIN;
 CREATE EXTENSION IF NOT EXISTS pgtap WITH SCHEMA extensions;
 SET LOCAL search_path = extensions, public, pg_catalog;
-SELECT plan(55);
+SELECT plan(57);
 
 SELECT is(
   (SELECT value #>> '{}' FROM public.system_settings WHERE key = 'operator_points_rule_version'),
@@ -15,8 +15,8 @@ SELECT is(
 );
 SELECT is(
   (SELECT value #>> '{}' FROM public.system_settings WHERE key = 'client_text_credit_price'),
-  '1',
-  'A new client text message costs one credit'
+  '10',
+  'A new client text message costs ten credits'
 );
 SELECT is(
   (SELECT jsonb_typeof(value) FROM public.system_settings WHERE key = 'client_text_credit_price'),
@@ -170,6 +170,11 @@ SELECT is(public.purchase_attachment_gift(
   '00000000-0000-4000-8000-000000078924')->>'purchase_id',
   current_setting('wp07.purchase')::jsonb->>'purchase_id',
   'The other tab can recover its receipt after the opening was consumed');
+SELECT is(public.purchase_attachment_gift(
+  '00000000-0000-4000-8000-000000078911', '00000000-0000-4000-8000-000000078801',
+  '00000000-0000-4000-8000-000000078929')->>'purchase_id',
+  current_setting('wp07.purchase')::jsonb->>'purchase_id',
+  'A second tab submitting a fresh request during the active minute cannot pay twice');
 RESET ROLE;
 
 SELECT is((SELECT balance FROM public.credit_wallets WHERE user_id = '00000000-0000-4000-8000-000000078001'), 200, 'The exact Gift is charged once');
@@ -260,6 +265,13 @@ SELECT is(
   'No operator allocation is created retroactively when the snapshot is empty'
 );
 
+-- End each synthetic window before exercising an intentional repurchase.
+CREATE FUNCTION pg_temp.elapse_gift_minute() RETURNS void LANGUAGE sql AS $time$
+  UPDATE private.gift_attachment_open_sessions
+  SET opened_at = clock_timestamp() - interval '61 seconds', expires_at = clock_timestamp() - interval '1 second'
+  WHERE attachment_id = '00000000-0000-4000-8000-000000078911' AND expires_at > clock_timestamp()
+$time$;
+SELECT pg_temp.elapse_gift_minute();
 -- AC22: reuse the attachment and the Client's remaining 200 credits.
 UPDATE public.operators SET presence_status = 'online', last_seen_at = clock_timestamp()
 WHERE id IN ('00000000-0000-4000-8000-000000078102', '00000000-0000-4000-8000-000000078103');
@@ -267,6 +279,14 @@ WHERE id IN ('00000000-0000-4000-8000-000000078102', '00000000-0000-4000-8000-00
 SET LOCAL ROLE authenticated;
 SELECT public.open_attachment_gift_purchase('00000000-0000-4000-8000-000000078911',
   '00000000-0000-4000-8000-000000078932', '00000000-0000-4000-8000-000000078936');
+RESET ROLE;
+SELECT pg_temp.elapse_gift_minute();
+SET LOCAL ROLE authenticated;
+SELECT is(public.purchase_attachment_gift(
+  '00000000-0000-4000-8000-000000078911', '00000000-0000-4000-8000-000000078801',
+  '00000000-0000-4000-8000-000000078929')->>'purchase_id',
+  current_setting('wp07.purchase')::jsonb->>'purchase_id',
+  'A retry of that competing request after expiry still resolves to the original receipt');
 SELECT set_config('wp08.ac22_two', public.purchase_attachment_gift(
   '00000000-0000-4000-8000-000000078911', '00000000-0000-4000-8000-000000078801',
   '00000000-0000-4000-8000-000000078934')::text, true);
@@ -295,6 +315,9 @@ WHERE id IN (
 SET LOCAL ROLE authenticated;
 SELECT public.open_attachment_gift_purchase('00000000-0000-4000-8000-000000078911',
   (current_setting('wp08.ac22_two')::jsonb->>'purchase_id')::uuid, '00000000-0000-4000-8000-000000078937');
+RESET ROLE;
+SELECT pg_temp.elapse_gift_minute();
+SET LOCAL ROLE authenticated;
 SELECT set_config('wp08.ac22_four', public.purchase_attachment_gift(
   '00000000-0000-4000-8000-000000078911', '00000000-0000-4000-8000-000000078801',
   '00000000-0000-4000-8000-000000078935')::text, true);

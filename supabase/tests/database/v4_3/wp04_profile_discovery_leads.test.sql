@@ -196,6 +196,9 @@ SELECT set_config(
      AND character_id = '00000000-0000-4000-8000-000000040301'),
   true
 );
+SELECT set_config('request.headers', set_config('wp04.worker_headers',
+  jsonb_build_object('x-operator-window', public.acquire_operator_work_window()->>'window_token')::text,
+  true), true) IS NOT NULL;
 SELECT is(
   (
     SELECT status
@@ -214,6 +217,9 @@ SELECT set_config(
   true
 );
 SET LOCAL "request.jwt.claim.sub" = '00000000-0000-4000-8000-000000040003';
+SELECT set_config('request.headers',
+  jsonb_build_object('x-operator-window', public.acquire_operator_work_window()->>'window_token')::text,
+  true) IS NOT NULL;
 SELECT is((SELECT count(*) FROM public.get_character_leads(100)), 0::bigint, 'Unassigned operator cannot see the Lead');
 SELECT is(
   (SELECT count(*) FROM public.client_character_leads
@@ -226,6 +232,7 @@ SELECT throws_ok(
   '42501', 'lead_update_denied',
   'Unassigned operator cannot change the Lead lifecycle'
 );
+SET LOCAL request.headers = '{}';
 SET LOCAL "request.jwt.claim.sub" = '00000000-0000-4000-8000-000000040002';
 SELECT is(
   (SELECT to_jsonb(lead) FROM public.client_character_leads lead
@@ -375,11 +382,13 @@ SELECT set_config(
    WHERE id = current_setting('wp04.lead_id')::uuid),
   true
 );
+SELECT set_config('request.headers', current_setting('wp04.worker_headers'), true) IS NOT NULL;
 SELECT throws_ok(
   $$SELECT public.update_character_lead_status(current_setting('wp04.lead_id')::uuid, 'in_progress')$$,
   'P0001', 'lead_interest_inactive',
   'Even the assigned operator cannot resume treatment while interest is inactive'
 );
+SET LOCAL request.headers = '{}';
 RESET ROLE;
 SELECT is((SELECT history FROM wp04_cycle_history), current_setting('wp04.cycles')::jsonb,
   'Withdrawal and retry did not consume a card or rewrite the client swipe ledger');
@@ -434,6 +443,7 @@ SELECT is(
   1::bigint,
   'Renewed interest preserves one canonical Lead row'
 );
+SELECT set_config('request.headers', current_setting('wp04.worker_headers'), true) IS NOT NULL;
 SELECT is(
   (
     SELECT status
@@ -445,6 +455,7 @@ SELECT is(
   'in_progress',
   'An assigned operator may explicitly resume an active re-liked Lead'
 );
+SET LOCAL request.headers = '{}';
 SET LOCAL "request.jwt.claim.sub" = '00000000-0000-4000-8000-000000040001';
 SELECT is((SELECT count(*) FROM public.get_client_consent_requirements()), 0::bigint,
   'With policy off the reader returns no requirements');

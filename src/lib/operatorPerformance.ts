@@ -1,4 +1,29 @@
+import { z } from "zod";
 import { supabase } from "@/integrations/supabase/client";
+
+const giftSale = z.object({
+  gift_id: z.string().uuid(),
+  gift_name: z.string().min(1),
+  quantity: z.number().int().positive(),
+  value_credits: z.number().int().positive(),
+  customer_names: z.array(z.string()),
+});
+export type GiftSalesViewer = { role: "operator" | "admin"; userId: string };
+
+export async function fetchOperatorGiftSales(operatorId: string) {
+  const { data, error } = await supabase.rpc("get_operator_gift_sales", {
+    _operator_id: operatorId,
+  });
+  if (error) throw error;
+
+  // The RPC decides access. Strip unexpected fields before caching in either view.
+  const rows = giftSale.array().parse(data);
+  return {
+    rows,
+    quantity: rows.reduce((sum, row) => sum + row.quantity, 0),
+    credits: rows.reduce((sum, row) => sum + row.value_credits, 0),
+  };
+}
 
 type CharacterAssignment = {
   character_id: string;

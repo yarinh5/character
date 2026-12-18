@@ -13,12 +13,14 @@ import userEvent from "@testing-library/user-event";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 type Reply<T = unknown> = { data: T; error: unknown; status?: number };
+type CreateArgs = { _character: Record<string, unknown>; _assign_active_operators: boolean };
 type Character = {
   id: string;
   name: string;
   fictional_age: number | null;
   category: string | null;
   short_description: string | null;
+  short_description_generated?: boolean;
   full_description: string | null;
   personality: string | null;
   interests: string[] | null;
@@ -40,7 +42,8 @@ const io = vi.hoisted(() => ({
   conversations: vi.fn<() => Promise<Reply<{ character_id: string }[]>>>(),
   cities: vi.fn<() => Promise<Reply<{ id: string; display_name_he: string }[]>>>(),
   update: vi.fn<(input: { id: string; payload: Record<string, unknown> }) => Promise<Reply>>(),
-  insert: vi.fn<(payload: Record<string, unknown>) => Promise<Reply>>(),
+  insert: vi.fn<(args: CreateArgs) => Promise<Reply>>(),
+  directInsert: vi.fn(),
   createCity: vi.fn<(name: string) => Promise<Reply>>(),
   success: vi.fn(),
   error: vi.fn(),
@@ -138,13 +141,16 @@ vi.mock("@/integrations/supabase/client", () => ({
           select: () => ({ maybeSingle: () => io.update({ id, payload }) }),
         }),
       }),
-      insert: (payload: Record<string, unknown>) => ({
-        select: () => ({ maybeSingle: () => io.insert(payload) }),
-      }),
+      insert: io.directInsert,
     }),
-    rpc: (name: string, args: { _display_name_he: string }) => {
-      if (name !== "create_discovery_city") throw new Error(`unexpected rpc: ${name}`);
-      return io.createCity(args._display_name_he);
+    rpc: (name: string, args: { _display_name_he: string } | CreateArgs) => {
+      if (name === "admin_create_character" && "_character" in args) {
+        return { maybeSingle: () => io.insert(args) };
+      }
+      if (name === "create_discovery_city" && "_display_name_he" in args) {
+        return io.createCity(args._display_name_he);
+      }
+      throw new Error(`unexpected rpc: ${name}`);
     },
   },
 }));
@@ -355,6 +361,7 @@ describe("admin character workspace", () => {
   it("preserves untouched null and legacy values by sending only the edited field", async () => {
     mount();
     const dialog = await openEdit();
+    expect(within(dialog).queryByRole("checkbox", { name: /שיוך/ })).toBeNull();
     expect(
       within(dialog).getByRole("combobox", { name: "עיר קיימת שאינה ברשימה" }),
     ).toBeInTheDocument();
@@ -372,7 +379,219 @@ describe("admin character workspace", () => {
         payload: { category: "קטגוריה חדשה" },
       }),
     );
+    expect(io.insert).not.toHaveBeenCalled();
+    expect(io.directInsert).not.toHaveBeenCalled();
   });
+
+  it("creates one complete bio and a bounded Discovery preview, keeping age and tags structured", async () => {
+    mount();
+    const form = within(await openCreate());
+    const bio = "אוהבת מוזיקה.\n\n" + "סקרנית ואוהבת לטייל. ".repeat(15) + "סוף הביוגרפיה";
+    expect(form.queryByLabelText("תיאור קצר")).not.toBeInTheDocument();
+    expect(form.queryByLabelText("אישיות")).not.toBeInTheDocument();
+    fireEvent.change(form.getByLabelText("שם *"), { target: { value: "דמות חדשה" } });
+    fireEvent.change(form.getByRole("spinbutton", { name: "גיל" }), { target: { value: "31" } });
+    fireEvent.change(form.getByLabelText("תיאור מלא"), { target: { value: `  ${bio}  ` } });
+    fireEvent.change(form.getByLabelText(/תגיות תחומי עניין/), {
+      target: { value: " צילום,  ריצה , " },
+    });
+    fireEvent.click(form.getByRole("button", { name: "שמור" }));
+
+    await waitFor(() => expect(io.insert).toHaveBeenCalledTimes(1));
+    const [{ _character: payload }] = io.insert.mock.calls[0];
+    expect(payload).toMatchObject({
+      fictional_age: 31,
+      full_description: bio,
+      personality: null,
+      interests: ["צילום", "ריצה"],
+      short_description: expect.stringMatching(/^אוהבת מוזיקה\. סקרנית.*…$/),
+    });
+    expect(payload.short_description).toHaveLength(160);
+  });
+
+  it("edits multiple hobbies without rewriting the single bio or legacy prose", async () => {
+    io.characters.mockResolvedValue({
+      data: [{ ...character, interests: ["שחייה", "ציור"], personality: "סקרנית" }],
+      error: null,
+    });
+    mount();
+    const dialog = await openEdit();
+    const form = within(dialog);
+    expect(dialog.querySelectorAll("textarea")).toHaveLength(1);
+    expect(form.getByLabelText("תיאור מלא")).toHaveValue(character.full_description);
+    const hobbies = form.getByLabelText(/תגיות תחומי עניין/);
+    expect(hobbies).toHaveValue("שחייה, ציור");
+    fireEvent.change(hobbies, { target: { value: "שחייה, ציור, צילום" } });
+    fireEvent.click(form.getByRole("button", { name: "שמור" }));
+    await waitFor(() =>
+      expect(io.update).toHaveBeenCalledWith({
+        id: character.id,
+        payload: { interests: ["שחייה", "ציור", "צילום"] },
+      }),
+    );
+  });
+
+  it("changes only age even with a legacy short bio, personality and tags", async () => {
+    io.characters.mockResolvedValue({
+      data: [
+        {
+          ...character,
+          full_description: null,
+          short_description: "רק תקציר",
+          personality: "סקרנית",
+          interests: ["טיולים"],
+        },
+      ],
+      error: null,
+    });
+    mount();
+    const form = within(await openEdit());
+    expect(form.getByLabelText("תיאור מלא")).toHaveValue("רק תקציר");
+    expect(form.getByText(/סקרנית/)).toBeVisible();
+    expect(form.getByLabelText(/תגיות תחומי עניין/)).toHaveValue("טיולים");
+    fireEvent.change(form.getByRole("spinbutton", { name: "גיל" }), { target: { value: "32" } });
+    fireEvent.click(form.getByRole("button", { name: "שמור" }));
+    await waitFor(() =>
+      expect(io.update).toHaveBeenCalledWith({ id: character.id, payload: { fictional_age: 32 } }),
+    );
+  });
+
+  it.each([
+    ["תוכן\nחדש", "תוכן חדש"],
+    ["", null],
+  ])("syncs a generated preview when its single bio becomes %j", async (bio, preview) => {
+    io.characters.mockResolvedValue({
+      data: [
+        {
+          ...character,
+          full_description: "א".repeat(180),
+          short_description: "א".repeat(159) + "…",
+          short_description_generated: true,
+        },
+      ],
+      error: null,
+    });
+    mount();
+    const form = within(await openEdit());
+    fireEvent.change(form.getByLabelText("תיאור מלא"), { target: { value: bio } });
+    fireEvent.click(form.getByRole("button", { name: "שמור" }));
+    await waitFor(() => expect(io.update).toHaveBeenCalledTimes(1));
+    expect(io.update.mock.calls[0][0].payload).toEqual({
+      full_description: bio || null,
+      short_description: preview,
+    });
+  });
+
+  it.each(["create", "edit"])(
+    "rejects a new unfilterable tag on %s, accepting 80 code points",
+    async (mode) => {
+      mount();
+      const form = within(mode === "create" ? await openCreate() : await openEdit());
+      if (mode === "create") {
+        fireEvent.change(form.getByLabelText("שם *"), { target: { value: "דמות" } });
+      }
+      const tags = form.getByLabelText(/תגיות תחומי עניין/);
+      const save = form.getByRole("button", { name: "שמור" });
+      const limit = "𐐨".repeat(80);
+      fireEvent.change(tags, { target: { value: "art, " + limit + "x" } });
+      fireEvent.click(save);
+      expect(io.insert).not.toHaveBeenCalled();
+      expect(io.update).not.toHaveBeenCalled();
+      expect(io.error).toHaveBeenCalledWith(expect.stringContaining("80"));
+      fireEvent.change(tags, { target: { value: "art, " + limit + " " } });
+      fireEvent.click(save);
+      await waitFor(() =>
+        expect(mode === "create" ? io.insert : io.update).toHaveBeenCalledTimes(1),
+      );
+      const payload =
+        mode === "create"
+          ? io.insert.mock.calls[0][0]._character
+          : io.update.mock.calls[0][0].payload;
+      expect(payload.interests).toEqual(["art", limit]);
+    },
+  );
+
+  it("keeps an old oversized tag intact when adding a valid tag", async () => {
+    const legacy = "x".repeat(81);
+    io.characters.mockResolvedValue({ data: [{ ...character, interests: [legacy] }], error: null });
+    mount();
+    const form = within(await openEdit());
+    fireEvent.change(form.getByLabelText(/תגיות תחומי עניין/), {
+      target: { value: legacy + ", art" },
+    });
+    fireEvent.click(form.getByRole("button", { name: "שמור" }));
+    await waitFor(() =>
+      expect(io.update).toHaveBeenCalledWith({
+        id: character.id,
+        payload: { interests: [legacy, "art"] },
+      }),
+    );
+  });
+
+  it("does not carry preview replacement consent into deleting a matching old summary", async () => {
+    io.characters.mockResolvedValue({
+      data: [{ ...character, short_description: character.full_description }],
+      error: null,
+    });
+    mount();
+    const form = within(await openEdit());
+    const bio = form.getByLabelText("תיאור מלא");
+    fireEvent.change(bio, { target: { value: "תקציר חלופי" } });
+    fireEvent.click(form.getByRole("checkbox", { name: /החלפת התקציר/ }));
+    fireEvent.change(bio, { target: { value: "" } });
+    expect(form.getByRole("checkbox", { name: /מחיקת התקציר/ })).not.toBeChecked();
+    fireEvent.click(form.getByRole("button", { name: "שמור" }));
+    await waitFor(() =>
+      expect(io.update).toHaveBeenCalledWith({
+        id: character.id,
+        payload: { full_description: null },
+      }),
+    );
+  });
+
+  it("keeps an existing card summary and personality when editing the full bio", async () => {
+    io.characters.mockResolvedValue({
+      data: [{ ...character, short_description: "תקציר מקורי", personality: "יצירתית" }],
+      error: null,
+    });
+    mount();
+    const form = within(await openEdit());
+    expect(form.getByLabelText("תיאור מלא")).toHaveValue(character.full_description);
+    expect(form.queryByLabelText("תיאור קצר")).not.toBeInTheDocument();
+    expect(form.queryByLabelText("אישיות")).not.toBeInTheDocument();
+    fireEvent.change(form.getByLabelText("תיאור מלא"), { target: { value: "תוכן חדש" } });
+    expect(form.getByText(/תקציר מקורי/)).toBeVisible();
+    expect(form.getByText(/יצירתית/)).toBeVisible();
+    expect(form.getByRole("checkbox", { name: /החלפת התקציר/ })).not.toBeChecked();
+    fireEvent.click(form.getByRole("button", { name: "שמור" }));
+    await waitFor(() =>
+      expect(io.update).toHaveBeenCalledWith({
+        id: character.id,
+        payload: { full_description: "תוכן חדש" },
+      }),
+    );
+  });
+
+  it.each([null, "תקציר קיים"])(
+    "derives a preview when missing or explicitly replaced (previous: %s)",
+    async (previous) => {
+      io.characters.mockResolvedValue({
+        data: [{ ...character, short_description: previous }],
+        error: null,
+      });
+      mount();
+      const form = within(await openEdit());
+      fireEvent.change(form.getByLabelText("תיאור מלא"), { target: { value: "תוכן\nחדש" } });
+      if (previous) fireEvent.click(form.getByRole("checkbox", { name: /החלפת התקציר/ }));
+      fireEvent.click(form.getByRole("button", { name: "שמור" }));
+      await waitFor(() =>
+        expect(io.update).toHaveBeenCalledWith({
+          id: character.id,
+          payload: { full_description: "תוכן\nחדש", short_description: "תוכן חדש" },
+        }),
+      );
+    },
+  );
 
   it("treats a zero-row update as failure, keeps the draft, and unlocks retry", async () => {
     io.update.mockResolvedValueOnce({ data: null, error: null });
@@ -484,9 +703,13 @@ describe("admin character workspace", () => {
     });
     fireEvent.click(within(dialog).getByRole("button", { name: "שמור" }));
     expect(await within(dialog).findByRole("alert")).toHaveTextContent("תוצאת יצירת");
+    expect(
+      within(dialog).getByRole("checkbox", { name: /שיוך לכל העובדים הפעילים/ }),
+    ).toBeDisabled();
     expect(within(dialog).getByRole("button", { name: "שמור" })).toBeDisabled();
     fireEvent.click(within(dialog).getByRole("button", { name: "שמור" }));
     expect(io.insert).toHaveBeenCalledTimes(1);
+    expect(io.directInsert).not.toHaveBeenCalled();
   });
 
   it("keeps an explicit SQL rejection retryable instead of marking it ambiguous", async () => {
@@ -502,6 +725,7 @@ describe("admin character workspace", () => {
     expect(within(dialog).queryByText(/תוצאת יצירת/)).not.toBeInTheDocument();
     fireEvent.click(within(dialog).getByRole("button", { name: "שמור" }));
     await waitFor(() => expect(io.insert).toHaveBeenCalledTimes(2));
+    expect(io.directInsert).not.toHaveBeenCalled();
   });
 
   it("keeps a malformed successful create result ambiguous", async () => {
@@ -582,25 +806,57 @@ describe("admin character workspace", () => {
     mount();
     fireEvent.click(await screen.findByRole("button", { name: "דמות חדשה" }));
     const dialog = await screen.findByRole("dialog", { name: "דמות חדשה" });
+    expect(
+      within(dialog).getByRole("checkbox", { name: /שיוך לכל העובדים הפעילים/ }),
+    ).toBeChecked();
     fireEvent.change(within(dialog).getByLabelText("שם *"), { target: { value: "  דמות חדשה  " } });
     fireEvent.click(within(dialog).getByRole("button", { name: "שמור" }));
     await waitFor(() =>
       expect(io.insert).toHaveBeenCalledWith({
-        name: "דמות חדשה",
-        fictional_age: null,
-        category: null,
-        short_description: null,
-        full_description: null,
-        personality: null,
-        interests: [],
-        discovery_city_id: null,
-        avatar_url: null,
-        availability_status: "available",
-        is_active: true,
-        is_visible: true,
+        _assign_active_operators: true,
+        _character: {
+          name: "דמות חדשה",
+          fictional_age: null,
+          category: null,
+          short_description: null,
+          full_description: null,
+          personality: null,
+          interests: [],
+          discovery_city_id: null,
+          avatar_url: null,
+          availability_status: "available",
+          is_active: true,
+          is_visible: true,
+        },
       }),
     );
+    expect(io.directInsert).not.toHaveBeenCalled();
     expect(io.success).toHaveBeenCalledWith("דמות נוצרה");
+  });
+
+  it("opts out for one creation only, without a second write or a sticky default", async () => {
+    const pending = deferred<Reply>();
+    io.insert.mockReturnValueOnce(pending.promise);
+    mount();
+    const form = within(await openCreate());
+    const assign = form.getByRole("checkbox", { name: /שיוך לכל העובדים הפעילים/ });
+    fireEvent.click(assign);
+    expect(assign).not.toBeChecked();
+    fireEvent.change(form.getByLabelText("שם *"), { target: { value: "ללא שיוך" } });
+    const save = form.getByRole("button", { name: "שמור" });
+    fireEvent.click(save);
+    fireEvent.click(save);
+    expect(assign).toBeDisabled();
+    expect(io.insert).toHaveBeenCalledTimes(1);
+    expect(io.insert).toHaveBeenCalledWith({
+      _character: expect.objectContaining({ name: "ללא שיוך" }),
+      _assign_active_operators: false,
+    });
+    await act(async () => pending.resolve({ data: { id: "opted-out" }, error: null }));
+    expect(io.directInsert).not.toHaveBeenCalled();
+    expect(io.update).not.toHaveBeenCalled();
+    const nextForm = within(await openCreate());
+    expect(nextForm.getByRole("checkbox", { name: /שיוך לכל העובדים הפעילים/ })).toBeChecked();
   });
 
   it("keeps city creation separate and rejects a malformed RPC result", async () => {

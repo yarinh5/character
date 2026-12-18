@@ -90,6 +90,42 @@ export async function signInSyntheticUser(email: string, password: string): Prom
   return client;
 }
 
+export type OperatorWindowRpc = Awaited<ReturnType<typeof acquireOperatorWindow>>;
+
+export async function acquireOperatorWindow(client: HttpClient, expectedUserId: string) {
+  async function assertIdentity(writer: HttpClient) {
+    const { data, error } = await writer.auth.getSession();
+    if (error || !expectedUserId || data.session?.user.id !== expectedUserId) {
+      throw new Error("local operator window identity mismatch");
+    }
+  }
+
+  await assertIdentity(client);
+  const { data, error } = await client.rpc("acquire_operator_work_window");
+  const token = data?.window_token;
+  if (
+    error ||
+    data?.acquired !== true ||
+    data.user_id !== expectedUserId ||
+    typeof token !== "string" ||
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(token)
+  ) {
+    throw new Error("local operator work window unavailable or invalid");
+  }
+
+  // Parallel HTTP connections may represent the same window, never a different worker.
+  const rpc = async (name: string, args: Record<string, unknown>, writer = client) => {
+    await assertIdentity(writer);
+    return writer.rpc(name, args).setHeader("x-operator-window", token);
+  };
+  return Object.assign(rpc, {
+    async read<T>(build: (reader: HttpClient) => { setHeader(name: string, value: string): T }) {
+      await assertIdentity(client);
+      return build(client).setHeader("x-operator-window", token);
+    },
+  });
+}
+
 export async function insertRow(client: HttpClient, table: string, row: Record<string, unknown>) {
   const { error } = await client.from(table).insert(row);
   if (error)
@@ -208,7 +244,7 @@ export async function seedClientMessage(
 export async function seedStickerFixture(
   admin: HttpClient,
   collectionId: string,
-  stickerId: string,
+  stickers: { gift: string; paid: string; free: string },
   characterId: string,
 ) {
   await insertRow(admin, "sticker_collections", {
@@ -218,20 +254,23 @@ export async function seedStickerFixture(
     character_id: characterId,
     is_active: true,
   });
-  await insertRow(admin, "stickers", {
-    id: stickerId,
-    collection_id: collectionId,
-    slug: "v4-3-c-paid-sticker",
-    name: "V4-3-C paid sticker",
-    object_path: `collections/${collectionId}/stickers/${stickerId}/render.webp`,
-    width: 1,
-    height: 1,
-    byte_size: 1,
-    is_active: true,
-    ingest_status: "ready",
-    processed_at: new Date().toISOString(),
-    price_credits: 7,
-  });
+  for (const [kind, stickerId] of Object.entries(stickers)) {
+    await insertRow(admin, "stickers", {
+      id: stickerId,
+      collection_id: collectionId,
+      slug: `v4-3-c-${kind}-sticker`,
+      name: `V4-3-C ${kind} sticker`,
+      object_path: `collections/${collectionId}/stickers/${stickerId}/render.webp`,
+      width: 1,
+      height: 1,
+      byte_size: 1,
+      is_active: true,
+      ingest_status: "ready",
+      processed_at: new Date().toISOString(),
+      is_gift: kind === "gift",
+      price_credits: kind === "free" ? 0 : 7,
+    });
+  }
 }
 
 export async function seedWallet(admin: HttpClient, userId: string, balance: number) {
@@ -335,16 +374,80 @@ export async function assertNoFixtureEvents(client: HttpClient, ownedTokens: str
   }
 }
 
-export async function cleanupPrivateStickerAttempts(keys: string[]) {
-  if (keys.length === 0) return;
+export type PaidStickerScope = {
+  conversation: string;
+  operator: string;
+  owner: string;
+  other: string;
+  operatorUser: string;
+  idempotency: string;
+};
+
+function paidStickerSql(scope: PaidStickerScope, action: "inspect" | "cleanup") {
+  const { conversation, operator, owner, other, operatorUser, idempotency } = scope;
+  const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+  const ids = [conversation, operator, owner, other, operatorUser, idempotency];
+  if (!ids.every((id) => typeof id === "string" && uuid.test(id))) {
+    throw new Error("paid sticker fixture requires a complete UUID scope");
+  }
+  const attempts = `conversation_id = '${conversation}' AND actor_user_id IN ('${owner}', '${other}')
+    AND idempotency_key = '${idempotency}'`;
+  const inspect = `
+    WITH attempts AS (SELECT * FROM private.sticker_send_attempts WHERE ${attempts})
+    SELECT json_build_object(
+      'attempts', (SELECT count(*) FROM attempts),
+      'limits', (SELECT count(*) FROM private.conversation_sticker_rate_limits
+        WHERE conversation_id = '${conversation}'),
+      'levels', (SELECT count(*) FROM private.client_level_message_events
+        WHERE client_id IN ('${owner}', '${other}')),
+      'rewards', COALESCE((SELECT json_agg(json_build_object(
+        'actor', a.actor_user_id, 'message', a.message_id, 'charge', a.charged_transaction_id,
+        'gift', a.is_gift_purchase, 'status', a.status, 'price', a.price_credits_snapshot,
+        'payout', a.payout_transaction_id, 'payee', a.payout_operator_id,
+        'event', e.id, 'pool', e.reward_pool_points, 'distributed', e.distributed_points,
+        'unallocated', e.unallocated_points, 'eligible', e.eligible_operator_count,
+        'operator', r.operator_id, 'amount', r.amount, 'transaction', r.point_transaction_id
+      )) FROM attempts a
+      JOIN private.gift_reward_events e ON e.sticker_send_attempt_id = a.id
+      LEFT JOIN private.gift_reward_allocations r ON r.gift_reward_event_id = e.id), '[]'::json)
+    );`;
+  // One atomic deletion in FK order. A foreign allocation/transaction must block
+  // the event deletion, never cause cleanup to edit somebody else's wallet.
+  const cleanup = `
+    DO $fixture$
+    DECLARE
+      _attempts uuid[] := ARRAY(SELECT id FROM private.sticker_send_attempts WHERE ${attempts});
+      _events uuid[] := ARRAY(SELECT id FROM private.gift_reward_events
+        WHERE sticker_send_attempt_id = ANY(_attempts));
+      _messages uuid[] := ARRAY(SELECT id FROM public.messages WHERE conversation_id = '${conversation}'
+        AND sender_id IN ('${owner}', '${other}') AND content = '[sticker]');
+    BEGIN
+      IF NOT EXISTS (SELECT 1 FROM public.operators WHERE id = '${operator}' AND user_id = '${operatorUser}')
+        OR NOT EXISTS (SELECT 1 FROM public.conversations WHERE id = '${conversation}' AND client_id = '${owner}')
+      THEN RAISE EXCEPTION 'paid_sticker_fixture_ownership_mismatch'; END IF;
+      DELETE FROM private.gift_reward_allocations
+        WHERE gift_reward_event_id = ANY(_events) AND operator_id = '${operator}';
+      DELETE FROM public.operator_point_transactions WHERE operator_id = '${operator}'
+        AND (gift_reward_event_id = ANY(_events) OR source_client_message_id = ANY(_messages));
+      DELETE FROM private.gift_reward_events WHERE id = ANY(_events);
+      DELETE FROM public.operator_point_wallets WHERE operator_id = '${operator}'
+        AND NOT EXISTS (SELECT 1 FROM public.operator_point_transactions WHERE operator_id = '${operator}');
+      DELETE FROM private.sticker_send_attempts WHERE id = ANY(_attempts);
+      DELETE FROM public.message_stickers WHERE message_id = ANY(_messages);
+      DELETE FROM public.credit_transactions WHERE message_id = ANY(_messages)
+        AND user_id IN ('${owner}', '${other}', '${operatorUser}');
+      DELETE FROM public.client_level_transitions
+        WHERE client_id = '${owner}' AND message_id = ANY(_messages);
+    END;
+    $fixture$;`;
   const db = verifiedLocalFixtureDbContainer();
-  const literals = keys.map((key) => `'${key.replaceAll("'", "''")}'`).join(", ");
-  execFileSync(
+  return execFileSync(
     "docker",
     [
       "exec",
       db,
       "psql",
+      "-XqAt",
       "-U",
       "postgres",
       "-d",
@@ -352,10 +455,18 @@ export async function cleanupPrivateStickerAttempts(keys: string[]) {
       "-v",
       "ON_ERROR_STOP=1",
       "-c",
-      `DELETE FROM private.sticker_send_attempts WHERE idempotency_key::text IN (${literals});`,
+      action === "inspect" ? inspect : cleanup,
     ],
     { encoding: "utf8", windowsHide: true, stdio: "pipe" },
   );
+}
+
+export function readPaidStickerState(scope: PaidStickerScope) {
+  return JSON.parse(paidStickerSql(scope, "inspect"));
+}
+
+export async function cleanupPaidStickerReceipts(scope: PaidStickerScope) {
+  paidStickerSql(scope, "cleanup");
 }
 
 export async function readLocalPrivateStickerAttemptCount(actorUserIds: string[] = []) {

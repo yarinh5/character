@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/lib/auth";
+import { characterBio } from "@/lib/characterBio";
 import { trackAnalyticsEvent } from "@/lib/analyticsEvents";
 import { logSupabaseError } from "@/lib/readStates";
 
@@ -323,7 +324,7 @@ function CharacterProfilePage() {
       ),
     ),
   );
-  const description = character.full_description || character.short_description;
+  const description = characterBio(character).text;
   const interests = character.interests ?? [];
 
   return (
@@ -386,7 +387,7 @@ function CharacterProfilePage() {
                 <p className="mt-1 text-sm text-primary">{character.category || "דמות"}</p>
               </div>
               <div className="flex flex-wrap gap-x-4 gap-y-2 text-sm text-muted-foreground">
-                {character.fictional_age !== null && <span>{character.fictional_age} שנים</span>}
+                {character.fictional_age !== null && <span>גיל {character.fictional_age}</span>}
                 {character.city_name && (
                   <span className="inline-flex items-center gap-1">
                     <MapPin className="h-4 w-4" />
@@ -395,7 +396,9 @@ function CharacterProfilePage() {
                 )}
               </div>
               {description && (
-                <p className="break-words text-sm leading-7 text-muted-foreground">{description}</p>
+                <p className="whitespace-pre-wrap text-sm leading-7 text-muted-foreground [overflow-wrap:anywhere]">
+                  {description}
+                </p>
               )}
             </div>
             <Button
@@ -427,25 +430,16 @@ function CharacterProfilePage() {
           </div>
         </section>
       )}
-      {(character.personality || interests.length > 0) && (
-        <section className="mt-8 border-t pt-6">
-          {character.personality && (
-            <p className="max-w-2xl break-words text-sm leading-7 text-muted-foreground">
-              {character.personality}
-            </p>
-          )}
-          {interests.length > 0 && (
-            <div className="mt-4 flex flex-wrap gap-2">
-              {interests.map((interest) => (
-                <span
-                  key={interest}
-                  className="max-w-full break-words border px-3 py-1.5 text-sm text-muted-foreground"
-                >
-                  {interest}
-                </span>
-              ))}
-            </div>
-          )}
+      {interests.length > 0 && (
+        <section className="mt-8 flex flex-wrap gap-2 border-t pt-6" aria-label="תחומי עניין">
+          {interests.map((interest) => (
+            <span
+              key={interest}
+              className="max-w-full break-words border px-3 py-1.5 text-sm text-muted-foreground"
+            >
+              {interest}
+            </span>
+          ))}
         </section>
       )}
       <div className="sr-only" aria-live="polite">

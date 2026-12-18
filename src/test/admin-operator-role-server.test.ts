@@ -17,6 +17,7 @@ const io = vi.hoisted(() => ({
   roleDelete: vi.fn(),
   roleInsert: vi.fn(),
   targetRoles: vi.fn(),
+  inviteInsert: vi.fn(),
 }));
 
 vi.mock("@tanstack/react-start", () => ({
@@ -54,6 +55,7 @@ import {
   adminSetOperatorPassword,
   adminUpdateOperator,
 } from "@/lib/admin-operators.functions";
+import { adminCreateInvite } from "@/lib/invites.functions";
 
 const adminId = "00000000-0000-4000-8000-000000000001";
 const userId = "00000000-0000-4000-8000-000000000002";
@@ -61,6 +63,7 @@ const operatorId = "00000000-0000-4000-8000-000000000003";
 const context = { userId: adminId, supabase: { rpc: io.rpc } };
 const create = adminCreateOperatorUser as unknown as (input: unknown) => Promise<unknown>;
 const promote = adminPromoteClientToOperator as unknown as (input: unknown) => Promise<unknown>;
+const invite = adminCreateInvite as unknown as (input: unknown) => Promise<unknown>;
 const convert = adminConvertOperatorToClient as unknown as (input: unknown) => Promise<unknown>;
 const update = adminUpdateOperator as unknown as (input: unknown) => Promise<unknown>;
 const setPassword = adminSetOperatorPassword as unknown as (input: unknown) => Promise<unknown>;
@@ -114,6 +117,7 @@ beforeEach(() => {
   io.roleInsert.mockResolvedValue({ error: null });
   io.targetRoles.mockReturnValue([{ role: "client" }]);
   io.from.mockImplementation((table: string) => {
+    if (table === "invites") return { insert: io.inviteInsert };
     if (table === "user_roles")
       return {
         select: () => ({
@@ -290,6 +294,69 @@ describe("operator role transitions", () => {
     await expect(create(request)).resolves.toEqual({ user_id: userId, operator_id: operatorId });
     expect(io.createUser).toHaveBeenCalledTimes(1);
     expect(io.rpc).toHaveBeenCalledTimes(2);
+  });
+
+  it("passes a 51-character onboarding roster through both server boundaries", async () => {
+    const ids = Array.from(
+      { length: 51 },
+      (_, index) => "14150000-0000-4000-8000-" + String(index + 101).padStart(12, "0"),
+    );
+    const data = { email: "operator@example.test", full_name: "Worker", character_ids: ids };
+    await promote({ data, context });
+    expect(io.rpc).toHaveBeenCalledWith(
+      "admin_save_operator_configuration",
+      expect.objectContaining({ _character_ids: ids }),
+    );
+    await create({
+      data: {
+        ...data,
+        password: "synthetic",
+        operation_id: "14150000-0000-4000-8000-000000000004",
+      },
+      context,
+    });
+    expect(io.serviceRpc).toHaveBeenCalledWith(
+      "begin_operator_provisioning_for_server",
+      expect.objectContaining({ _character_ids: ids }),
+    );
+  });
+
+  it("writes the explicit invite exclusions even with no selected characters", async () => {
+    io.serviceRpc.mockReturnValueOnce({ maybeSingle: async () => ({ data: null, error: null }) });
+    io.inviteInsert.mockReturnValueOnce({
+      select: () => ({ single: async () => ({ data: { id: "invitation" }, error: null }) }),
+    });
+    const ids = Array.from(
+      { length: 52 },
+      (_, index) => "14150000-0000-4000-8000-" + String(index + 101).padStart(12, "0"),
+    );
+    const data = {
+      email: "invite@example.test",
+      full_name: "Worker",
+      character_ids: [],
+      excluded_character_ids: ids,
+    };
+    await invite({ data, context });
+    expect(io.inviteInsert).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(data));
+    expect(io.audit).toHaveBeenCalledExactlyOnceWith("invitation");
+  });
+
+  it("does not confirm an invite without its insert receipt", async () => {
+    io.serviceRpc.mockReturnValueOnce({ maybeSingle: async () => ({ data: null, error: null }) });
+    io.inviteInsert.mockReturnValueOnce({
+      select: () => ({ single: async () => ({ data: {}, error: null }) }),
+    });
+    await expect(
+      invite({
+        data: {
+          email: "invite@example.test",
+          full_name: "Worker",
+          excluded_character_ids: [userId],
+        },
+        context,
+      }),
+    ).rejects.toThrow("invite_creation_not_confirmed");
+    expect(io.audit).not.toHaveBeenCalled();
   });
 
   it("promotes a client through the authenticated transaction", async () => {

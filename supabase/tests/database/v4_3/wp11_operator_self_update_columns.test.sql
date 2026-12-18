@@ -32,6 +32,7 @@ VALUES ('00000000-0000-4000-8000-000000119402',
 SET LOCAL ROLE authenticated;
 SET LOCAL "request.jwt.claim.role" = 'authenticated';
 SET LOCAL "request.jwt.claim.sub" = '00000000-0000-4000-8000-000000119401';
+SELECT set_config('request.headers', set_config('fixture.worker_1', jsonb_build_object('x-operator-window', public.acquire_operator_work_window()->>'window_token')::text, true), true) IS NOT NULL;
 SELECT lives_ok($$UPDATE public.operators SET full_name = 'After edit',
   availability_status = 'busy' WHERE id = '00000000-0000-4000-8000-000000119402'$$,
   'Operator can update the two intended columns');

@@ -116,6 +116,7 @@ function ClientChat({
   const [stickerPickerOpen, setStickerPickerOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [creditBalance, setCreditBalance] = useState<number | null>(null);
+  const giftBalanceRequest = useRef(0);
   const [clientAvatarUrl, setClientAvatarUrl] = useState<string | null>(null);
   const [clientDisplayName, setClientDisplayName] = useState<string | null>(null);
   const [readSummary, setReadSummary] = useState<ReadSummary | null>(null);
@@ -486,8 +487,23 @@ function ClientChat({
     }
   };
 
+  const refreshGiftBalance = async () => {
+    // A replay carries the original transaction's balance, not today's wallet.
+    const request = ++giftBalanceRequest.current;
+    setCreditBalance(null);
+    try {
+      const { data, error } = await supabase.from("credit_wallets").select("balance").maybeSingle();
+      if (error || !mounted.current || request !== giftBalanceRequest.current) return;
+      // A later send may already have supplied a more recent balance.
+      setCreditBalance((current) => current ?? data?.balance ?? null);
+    } catch {
+      // Keep the confirmed gift; an unavailable wallet is not a failed purchase.
+    }
+  };
+
   const handleStickerSent = (result: StickerSendResult) => {
-    if (typeof result.balance === "number") setCreditBalance(result.balance);
+    if (result.already_sent) void refreshGiftBalance();
+    else if (typeof result.balance === "number") setCreditBalance(result.balance);
     if (!result.message) return;
     const message: Msg = {
       ...result.message,
@@ -689,6 +705,19 @@ function ClientChat({
                     accessStatus={attachmentAccess.getAccessStatus(attachment.id)}
                     refreshAccess={() => attachmentAccess.refreshAttachment(attachment.id)}
                     onBalanceChange={setCreditBalance}
+                    conversationId={conversationId}
+                    onGiftSent={(message) => {
+                      if (
+                        message.conversation_id !== conversationId ||
+                        message.sender_id !== user?.id
+                      )
+                        return;
+                      setMessages((prev) => mergeMessagesById(prev, [message]));
+                      void hydrateMessageDecorations(message).then((hydrated) => {
+                        if (mounted.current)
+                          setMessages((prev) => mergeMessagesById(prev, [hydrated]));
+                      });
+                    }}
                   />
                 ))}
                 {stickerHydrationPending && <StickerHydrationPlaceholder />}
@@ -767,12 +796,12 @@ function ClientChat({
                 size="icon"
                 className="h-10 w-10 shrink-0"
                 onClick={() => setStickerPickerOpen(true)}
-                aria-label="בחירת סטיקר לשליחה"
+                aria-label="בחירת מתנה לשליחה"
               >
                 <Smile className="h-4 w-4" />
               </Button>
             </TooltipTrigger>
-            <TooltipContent>בחירת סטיקר</TooltipContent>
+            <TooltipContent>בחירת מתנה</TooltipContent>
           </Tooltip>
           <Tooltip>
             <TooltipTrigger asChild>

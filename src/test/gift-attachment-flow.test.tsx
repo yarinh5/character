@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { MessageAttachment } from "@/components/chat/MessageAttachment";
@@ -10,13 +10,13 @@ const toastError = vi.hoisted(() => vi.fn());
 
 vi.mock("@/integrations/supabase/client", () => ({ supabase: { rpc } }));
 vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => false }));
+vi.mock("@/components/chat/GiftAttachmentPreview", () => ({
+  GiftAttachmentPreview: ({ attachmentId, enabled }: { attachmentId: string; enabled: boolean }) =>
+    enabled ? <img alt="תצוגה מטושטשת של תמונה נעולה" data-attachment={attachmentId} /> : null,
+}));
+const original = vi.hoisted(() => vi.fn());
 vi.mock("@/hooks/useMessageAttachmentUrl", () => ({
-  useMessageAttachmentUrl: () => ({
-    status: "idle",
-    url: null,
-    refresh: vi.fn(),
-    retryAfterImageError: vi.fn(),
-  }),
+  useMessageAttachmentUrl: original,
 }));
 vi.mock("@/hooks/useMediaViewUrl", () => ({
   useMediaViewUrl: () => ({
@@ -86,9 +86,20 @@ function pickerAsset() {
 
 beforeEach(() => {
   rpc.mockReset();
+  original
+    .mockReset()
+    .mockImplementation((_id: string, enabled: boolean) =>
+      enabled
+        ? { status: "ready", url: "blob:only-after-access", retryAfterImageError: vi.fn() }
+        : { status: "idle", url: null },
+    );
   toastError.mockReset();
   sessionStorage.clear();
 });
+
+const lockedPhoto = () => screen.getByRole("button", { name: "תמונה נעולה במתנה" });
+const confirmOpen = () =>
+  within(screen.getByRole("alertdialog")).getByRole("button", { name: "פתח תמונה ב־100 קרדיטים" });
 
 describe("WP07 Gift attachment flow", () => {
   it("replays a lost Gift purchase after remount with the same user and attachment key", async () => {
@@ -97,6 +108,7 @@ describe("WP07 Gift attachment flow", () => {
       data: { purchase_id: giftPurchased.available_purchase_id, balance: 50 },
       error: null,
     });
+    rpc.mockResolvedValueOnce({ data: { session_id: "restored" }, error: null });
     const props = {
       attachment,
       access: giftRequired,
@@ -105,78 +117,282 @@ describe("WP07 Gift attachment flow", () => {
       actorUserId: "client-a",
     };
     const page = render(<MessageAttachment {...props} />);
-    fireEvent.click(screen.getByRole("button", { name: "רכוש מתנה" }));
-    fireEvent.click((await screen.findAllByRole("button", { name: "רכוש מתנה" })).at(-1)!);
+    fireEvent.click(lockedPhoto());
+    fireEvent.click(confirmOpen());
     await waitFor(() => expect(toastError).toHaveBeenCalled());
     page.unmount();
 
     render(<MessageAttachment {...props} />);
-    fireEvent.click(screen.getByRole("button", { name: "רכוש מתנה" }));
-    fireEvent.click((await screen.findAllByRole("button", { name: "רכוש מתנה" })).at(-1)!);
-    await waitFor(() => expect(rpc).toHaveBeenCalledTimes(2));
+    fireEvent.click(lockedPhoto());
+    fireEvent.click(confirmOpen());
+    await waitFor(() => expect(rpc).toHaveBeenCalledTimes(3));
+    expect(rpc.mock.calls[2][0]).toBe("open_attachment_gift_purchase");
     expect(rpc.mock.calls[1][1]._idempotency_key).toBe(rpc.mock.calls[0][1]._idempotency_key);
     await waitFor(() => expect(sessionStorage.length).toBe(0));
   });
 
-  it("keeps Gift purchase and the 60-second opening as separate idempotent operations", async () => {
-    const refreshAccess = vi.fn().mockResolvedValue(giftPurchased);
+  it("one explicit price confirmation purchases and opens with independent idempotency keys", async () => {
+    const active = {
+      ...giftPurchased,
+      render_state: "paid_open_active",
+      session_expires_at: new Date(Date.now() + 60_000).toISOString(),
+    };
+    const refreshAccess = vi.fn().mockResolvedValue(active);
     const onBalanceChange = vi.fn();
-    rpc.mockResolvedValueOnce({
-      data: { purchase_id: giftPurchased.available_purchase_id, balance: 50 },
-      error: null,
+    const onGiftSent = vi.fn();
+    rpc
+      .mockResolvedValueOnce({
+        data: {
+          purchase_id: giftPurchased.available_purchase_id,
+          balance: 50,
+          message: { id: "gift-message", conversation_id: "chat-a" },
+        },
+        error: null,
+      })
+      .mockResolvedValueOnce({
+        data: { session_id: "session-a", expires_at: active.session_expires_at },
+        error: null,
+      });
+    const props = {
+      attachment,
+      accessStatus: "ready" as const,
+      refreshAccess,
+      onBalanceChange,
+      onGiftSent,
+      conversationId: "chat-a",
+    };
+    const view = render(<MessageAttachment {...props} access={giftRequired} />);
+    expect(lockedPhoto()).toHaveTextContent("לב · 100 קרדיטים");
+    expect(lockedPhoto().querySelector(".lucide-gift")).toBeInTheDocument();
+    expect(within(lockedPhoto()).getByAltText("תצוגה מטושטשת של תמונה נעולה")).toHaveAttribute(
+      "data-attachment",
+      attachment.id,
+    );
+    fireEvent.click(lockedPhoto());
+    const dialog = screen.getByRole("alertdialog");
+    expect(dialog).toHaveTextContent("100 קרדיטים");
+    expect(within(dialog).getByAltText("תצוגה מטושטשת של תמונה נעולה")).toHaveAttribute(
+      "data-attachment",
+      attachment.id,
+    );
+    expect(confirmOpen()).toHaveTextContent("פתח תמונה ב־100 קרדיטים");
+    expect(original.mock.calls.some(([, enabled]) => enabled)).toBe(false);
+    expect(rpc).not.toHaveBeenCalled();
+    fireEvent.click(confirmOpen());
+    await waitFor(() => expect(rpc).toHaveBeenCalledTimes(2));
+    expect(rpc).toHaveBeenNthCalledWith(1, "purchase_attachment_gift", {
+      _attachment_id: attachment.id,
+      _gift_id: giftRequired.required_gift_id,
+      _idempotency_key: expect.any(String),
     });
+    expect(rpc).toHaveBeenNthCalledWith(2, "open_attachment_gift_purchase", {
+      _attachment_id: attachment.id,
+      _purchase_id: giftPurchased.available_purchase_id,
+      _idempotency_key: expect.any(String),
+    });
+    expect(rpc.mock.calls[0][1]._idempotency_key).not.toBe(rpc.mock.calls[1][1]._idempotency_key);
+    expect(onBalanceChange).toHaveBeenCalledExactlyOnceWith(50);
+    expect(onGiftSent).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ id: "gift-message" }),
+    );
+    view.rerender(<MessageAttachment {...props} access={active} />);
+    expect(await screen.findByRole("img", { name: "התמונה שנפתחה במתנה" })).toHaveAttribute(
+      "src",
+      "blob:only-after-access",
+    );
+  });
 
-    const view = render(
+  it("after a paid but interrupted opening, retry the same entitlement, never the charge", async () => {
+    rpc
+      .mockResolvedValueOnce({
+        data: { purchase_id: giftPurchased.available_purchase_id, balance: 0 },
+        error: null,
+      })
+      .mockRejectedValueOnce(new Error("lost"))
+      .mockResolvedValueOnce({ data: { session_id: "retry" }, error: null });
+    const props = {
+      attachment,
+      accessStatus: "ready" as const,
+      refreshAccess: vi.fn().mockResolvedValue(giftPurchased),
+    };
+    const page = render(<MessageAttachment {...props} access={giftRequired} />);
+    fireEvent.click(lockedPhoto());
+    fireEvent.click(confirmOpen());
+    await waitFor(() => expect(props.refreshAccess).toHaveBeenCalled());
+    page.rerender(<MessageAttachment {...props} access={giftPurchased} />);
+    fireEvent.click(screen.getByRole("button", { name: "פתח תמונה" }));
+    await waitFor(() => expect(rpc).toHaveBeenCalledTimes(3));
+    expect(rpc.mock.calls[2]).toEqual(rpc.mock.calls[1]);
+    expect(rpc.mock.calls.filter(([name]) => name === "purchase_attachment_gift")).toHaveLength(1);
+  });
+
+  it("only an already displayed photo stays open after expiry, closing does not restart the minute", async () => {
+    vi.useFakeTimers();
+    try {
+      const active = {
+        ...giftRequired,
+        render_state: "paid_open_active",
+        session_expires_at: new Date(Date.now() + 60_000).toISOString(),
+      };
+      const props = {
+        attachment,
+        accessStatus: "ready" as const,
+        refreshAccess: vi.fn().mockResolvedValue(giftRequired),
+      };
+      const page = render(<MessageAttachment {...props} access={active} />);
+      const open = () => {
+        fireEvent.click(screen.getByRole("button", { name: "פתח תמונה" }));
+        const image = screen.getByRole("img", { name: "התמונה שנפתחה במתנה" });
+        fireEvent.load(image);
+        return image;
+      };
+      open();
+      await act(async () => vi.advanceTimersByTime(10_000));
+      fireEvent.click(screen.getByRole("button", { name: "סגור" }));
+      expect(screen.queryByRole("img", { name: "התמונה שנפתחה במתנה" })).toBeNull();
+      const image = open();
+      await act(async () => vi.advanceTimersByTime(51_000));
+      page.rerender(<MessageAttachment {...props} access={giftRequired} />);
+      expect(image).toBeVisible();
+      fireEvent.click(screen.getByRole("button", { name: "סגור" }));
+      expect(image).not.toBeInTheDocument();
+      expect(lockedPhoto()).toBeEnabled();
+      expect(rpc).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("resumes after refresh and reconnect only until the original server deadline", async () => {
+    vi.useFakeTimers();
+    try {
+      const props = {
+        attachment,
+        accessStatus: "ready" as const,
+        refreshAccess: vi.fn().mockResolvedValue(giftRequired),
+        access: {
+          ...giftRequired,
+          render_state: "paid_open_active",
+          session_expires_at: new Date(Date.now() + 60_000).toISOString(),
+        },
+      };
+      const resume = () => {
+        fireEvent.click(screen.getByRole("button", { name: "פתח תמונה" }));
+        fireEvent.load(screen.getByRole("img", { name: "התמונה שנפתחה במתנה" }));
+        fireEvent.click(screen.getByRole("button", { name: "סגור" }));
+      };
+      const page = render(<MessageAttachment {...props} />);
+      resume();
+      await act(async () => vi.advanceTimersByTime(20_000));
+      page.unmount();
+      const refreshed = render(<MessageAttachment {...props} />);
+      resume();
+      await act(async () => vi.advanceTimersByTime(39_000));
+      refreshed.rerender(<MessageAttachment {...props} accessGeneration={1} />);
+      resume();
+      expect(props.refreshAccess).not.toHaveBeenCalled();
+      await act(async () => vi.advanceTimersByTime(1_000));
+      expect(props.refreshAccess).toHaveBeenCalledTimes(1);
+      expect(screen.queryByRole("button", { name: "פתח תמונה" })).not.toBeInTheDocument();
+      expect(rpc).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([null, 0, -1, NaN])("blocks a locked photo with invalid gift price %s", (price) => {
+    render(
       <MessageAttachment
         attachment={attachment}
-        access={giftRequired}
+        access={{ ...giftRequired, required_gift_price_credits: price }}
         accessStatus="ready"
-        refreshAccess={refreshAccess}
-        onBalanceChange={onBalanceChange}
+        refreshAccess={vi.fn()}
       />,
     );
+    expect(lockedPhoto()).toBeDisabled();
+    expect(lockedPhoto()).not.toHaveTextContent("קרדיטים");
+    fireEvent.click(lockedPhoto());
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    expect(rpc).not.toHaveBeenCalled();
+    expect(original).not.toHaveBeenCalled();
+  });
 
-    fireEvent.click(screen.getByRole("button", { name: "רכוש מתנה" }));
-    fireEvent.click((await screen.findAllByRole("button", { name: "רכוש מתנה" })).at(-1)!);
-    await waitFor(() =>
-      expect(rpc).toHaveBeenCalledWith("purchase_attachment_gift", {
-        _attachment_id: attachment.id,
-        _gift_id: giftRequired.required_gift_id,
-        _idempotency_key: expect.any(String),
-      }),
-    );
-    expect(rpc).not.toHaveBeenCalledWith("open_attachment_gift_purchase", expect.anything());
-    await waitFor(() => expect(onBalanceChange).toHaveBeenCalledExactlyOnceWith(50));
-
-    view.rerender(
+  it("clears an ambiguous purchase key once the server finds its paid entitlement", () => {
+    const slot = `gift-purchase:client-a:${attachment.id}:${giftRequired.required_gift_id}`;
+    sessionStorage.setItem(slot, "pending");
+    render(
       <MessageAttachment
         attachment={attachment}
+        actorUserId="client-a"
         access={giftPurchased}
         accessStatus="ready"
-        refreshAccess={refreshAccess}
-        onBalanceChange={onBalanceChange}
+        refreshAccess={vi.fn()}
       />,
     );
-    rpc.mockResolvedValueOnce({
-      data: { session_id: "session-a", expires_at: "2026-11-05T00:01:00.000Z" },
-      error: null,
-    });
-    fireEvent.click(screen.getByRole("button", { name: "פתח ל-60 שניות" }));
-    fireEvent.click((await screen.findAllByRole("button", { name: "פתח תמונה" })).at(-1)!);
-    await waitFor(() =>
-      expect(rpc).toHaveBeenCalledWith("open_attachment_gift_purchase", {
-        _attachment_id: attachment.id,
-        _purchase_id: giftPurchased.available_purchase_id,
-        _idempotency_key: expect.any(String),
-      }),
-    );
+    expect(screen.getByRole("button", { name: "פתח תמונה" })).toBeEnabled();
+    expect(sessionStorage.getItem(slot)).toBeNull();
+  });
 
-    const calls = rpc.mock.calls.filter(
-      ([name]) => name === "purchase_attachment_gift" || name === "open_attachment_gift_purchase",
-    );
-    expect(calls).toHaveLength(2);
-    expect(calls[0][1]._idempotency_key).not.toBe(calls[1][1]._idempotency_key);
-    expect(onBalanceChange).toHaveBeenCalledTimes(1);
+  it("does not refresh away a loaded viewer when its minute expires offline", async () => {
+    vi.useFakeTimers();
+    try {
+      const active = {
+        ...giftRequired,
+        render_state: "paid_open_active",
+        session_expires_at: new Date(Date.now() + 60000).toISOString(),
+      };
+      const refreshAccess = vi.fn().mockRejectedValue(new Error("connection failed"));
+      render(
+        <MessageAttachment
+          attachment={attachment}
+          accessStatus="ready"
+          access={active}
+          refreshAccess={refreshAccess}
+        />,
+      );
+      fireEvent.click(screen.getByRole("button", { name: "פתח תמונה" }));
+      const image = screen.getByRole("img", { name: "התמונה שנפתחה במתנה" });
+      fireEvent.load(image);
+      await act(async () => vi.advanceTimersByTime(61000));
+      expect(refreshAccess).not.toHaveBeenCalled();
+      expect(image).toBeVisible();
+      fireEvent.click(screen.getByRole("button", { name: "סגור" }));
+      await act(async () => vi.advanceTimersByTime(10));
+      expect(refreshAccess).toHaveBeenCalledTimes(1);
+      expect(image).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not strand a stale open window when the server still sees time remaining", async () => {
+    vi.useFakeTimers();
+    try {
+      const active = {
+        ...giftRequired,
+        render_state: "paid_open_active",
+        session_expires_at: new Date(Date.now() - 1000).toISOString(),
+      };
+      const refreshAccess = vi.fn().mockResolvedValueOnce(active).mockResolvedValue(giftRequired);
+      render(
+        <MessageAttachment
+          attachment={attachment}
+          accessStatus="ready"
+          access={active}
+          refreshAccess={refreshAccess}
+        />,
+      );
+      await act(async () => vi.advanceTimersByTime(10));
+      expect(refreshAccess).toHaveBeenCalledTimes(1);
+      expect(screen.getByRole("button", { name: "בדיקת זכאות מחדש" })).toBeEnabled();
+      await act(async () =>
+        fireEvent.click(screen.getByRole("button", { name: "בדיקת זכאות מחדש" })),
+      );
+      expect(refreshAccess).toHaveBeenCalledTimes(2);
+      expect(rpc).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it.each(["Escape", "Cancel"])(
@@ -191,7 +407,7 @@ describe("WP07 Gift attachment flow", () => {
           refreshAccess={vi.fn()}
         />,
       );
-      const trigger = screen.getByRole("button", { name: "רכוש מתנה" });
+      const trigger = lockedPhoto();
       trigger.focus();
       await user.keyboard("{Enter}");
       const cancel = await screen.findByRole("button", { name: "ביטול" });
@@ -229,8 +445,8 @@ describe("WP07 Gift attachment flow", () => {
         />,
       );
 
-      fireEvent.click(screen.getByRole("button", { name: "רכוש מתנה" }));
-      const confirm = (await screen.findAllByRole("button", { name: "רכוש מתנה" })).at(-1)!;
+      fireEvent.click(lockedPhoto());
+      const confirm = confirmOpen();
       fireEvent.click(confirm);
 
       await waitFor(() =>
@@ -238,10 +454,10 @@ describe("WP07 Gift attachment flow", () => {
           "לא התקבל אישור לרכישת המתנה. נסו שוב לבדיקת התוצאה.",
         ),
       );
-      const retry = screen.getByRole("button", { name: "רכוש מתנה" });
+      const retry = lockedPhoto();
       expect(retry).toBeEnabled();
       fireEvent.click(retry);
-      fireEvent.click((await screen.findAllByRole("button", { name: "רכוש מתנה" })).at(-1)!);
+      fireEvent.click(confirmOpen());
 
       await waitFor(() => expect(refreshAccess).toHaveBeenCalled());
       const purchaseCalls = rpc.mock.calls.filter(([name]) => name === "purchase_attachment_gift");
@@ -250,32 +466,42 @@ describe("WP07 Gift attachment flow", () => {
     },
   );
 
-  it("binds the selected Gift to the reserved attachment send", async () => {
+  async function selectGift(actor: "operator" | "admin") {
+    const reserve =
+      actor === "admin"
+        ? "reserve_admin_character_media_asset"
+        : "reserve_character_media_for_delivery";
     rpc.mockImplementation(async (name: string) => {
-      if (name === "get_operator_media_catalog") return { data: [pickerAsset()], error: null };
-      if (name === "reserve_character_media_for_delivery") {
+      if (name === `get_${actor}_media_catalog`) return { data: [pickerAsset()], error: null };
+      if (name === reserve) {
         return {
           data: {
             reservation_id: "00000000-0000-4000-8000-000000000706",
             expires_at: "2099-01-01T00:00:00.000Z",
-            intended_access_mode: "standard",
+            intended_access_mode: actor === "operator" ? "standard" : undefined,
           },
           error: null,
         };
       }
       if (name === "get_conversation_gifts") {
         return {
-          data: [{ gift_id: giftRequired.required_gift_id, name: "לב", price_credits: 100 }],
+          data: [
+            { gift_id: "free", name: "חינם", price_credits: 0 },
+            { gift_id: giftRequired.required_gift_id, name: "לב", price_credits: 100 },
+          ],
           error: null,
         };
       }
-      if (name === "send_operator_gift_media_message") {
+      if (name === "send_operator_gift_media_message" || name === "send_operator_media_message") {
         return {
           data: { message: { id: attachment.message_id }, already_sent: false },
           error: null,
         };
       }
-      if (name === "release_character_media_reservation") {
+      if (
+        name === "release_character_media_reservation" ||
+        name === "release_admin_character_media_reservation"
+      ) {
         return { data: { released: true }, error: null };
       }
       throw new Error(`Unexpected RPC: ${name}`);
@@ -283,26 +509,70 @@ describe("WP07 Gift attachment flow", () => {
 
     render(
       <OperatorMediaPicker
+        actor={actor}
+        characterId="character-a"
         conversationId="00000000-0000-4000-8000-000000000707"
         expectedCycleId="00000000-0000-4000-8000-000000000708"
         open
+        onSent={() => true}
         onOpenChange={vi.fn()}
       />,
     );
     fireEvent.click(await screen.findByRole("button", { name: /Gift image/ }));
-    fireEvent.click(await screen.findByRole("button", { name: "במתנה" }));
-    fireEvent.change(await screen.findByLabelText("מתנה נדרשת לפתיחה"), {
+    await screen.findByRole("button", { name: "שלח מדיה" });
+    const open = screen.getByRole("button", { name: "תמונה פתוחה" });
+    expect(open).toHaveAttribute("aria-pressed", "true");
+    const gift = screen.getByRole("button", { name: "במתנה" });
+    fireEvent.click(gift);
+    expect(gift).toHaveAttribute("aria-pressed", "true");
+    const choices = await screen.findByLabelText("מתנה נדרשת לפתיחה");
+    expect(screen.getByRole("button", { name: "שלח מדיה" })).toBeDisabled();
+    expect(screen.queryByRole("spinbutton")).not.toBeInTheDocument();
+    expect(screen.queryByRole("option", { name: /חינם/ })).not.toBeInTheDocument();
+    expect(screen.getByRole("option", { name: /לב.*100 קרדיטים/ })).toBeVisible();
+    fireEvent.change(choices, {
       target: { value: giftRequired.required_gift_id },
     });
-    fireEvent.click(screen.getByRole("button", { name: "שלח מדיה" }));
+  }
 
-    await waitFor(() =>
-      expect(rpc).toHaveBeenCalledWith("send_operator_gift_media_message", {
-        _caption: "",
-        _expected_cycle_id: "00000000-0000-4000-8000-000000000708",
-        _gift_id: giftRequired.required_gift_id,
-        _reservation_id: "00000000-0000-4000-8000-000000000706",
-      }),
-    );
-  });
+  it.each(["operator", "admin"] as const)(
+    "%s binds the selected Gift to the reserved attachment send",
+    async (actor) => {
+      await selectGift(actor);
+      fireEvent.click(screen.getByRole("button", { name: "שלח מדיה" }));
+
+      await waitFor(() =>
+        expect(rpc).toHaveBeenCalledWith("send_operator_gift_media_message", {
+          _caption: "",
+          _expected_cycle_id: "00000000-0000-4000-8000-000000000708",
+          _gift_id: giftRequired.required_gift_id,
+          _reservation_id: "00000000-0000-4000-8000-000000000706",
+        }),
+      );
+      expect(rpc).not.toHaveBeenCalledWith("send_operator_media_message", expect.anything());
+    },
+  );
+
+  it.each([
+    ["admin", "תמונה פתוחה", "permanent"],
+    ["operator", "תמונה פתוחה", "permanent"],
+    ["operator", "צפייה חד-פעמית", "view_once"],
+  ] as const)(
+    "%s can switch from Gift to %s without binding a gift",
+    async (actor, label, mode) => {
+      await selectGift(actor);
+      fireEvent.click(screen.getByRole("button", { name: label }));
+      expect(screen.queryByLabelText("מתנה נדרשת לפתיחה")).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "שלח מדיה" }));
+      await waitFor(() =>
+        expect(rpc).toHaveBeenCalledWith("send_operator_media_message", {
+          _caption: "",
+          _expected_cycle_id: "00000000-0000-4000-8000-000000000708",
+          _reservation_id: "00000000-0000-4000-8000-000000000706",
+          _view_mode: mode,
+        }),
+      );
+      expect(rpc).not.toHaveBeenCalledWith("send_operator_gift_media_message", expect.anything());
+    },
+  );
 });

@@ -1,9 +1,6 @@
 import { useEffect, useRef } from "react";
 import { DiscoveryCard } from "@/components/discovery/DiscoveryCard";
-import type { Database } from "@/integrations/supabase/types";
-
-type DiscoveryCharacter =
-  Database["public"]["Functions"]["get_discovery_characters"]["Returns"][number];
+import type { DiscoveryCharacter } from "@/hooks/useDiscovery";
 
 type DiscoveryDeckProps = {
   character: DiscoveryCharacter;
@@ -27,12 +24,5 @@ export function DiscoveryDeck({ character, ...props }: DiscoveryDeckProps) {
     headingRef.current?.focus();
   }, [character.id]);
 
-  return (
-    <div className="mx-auto w-full max-w-md space-y-3">
-      <p className="text-center text-xs text-muted-foreground" aria-live="polite">
-        {character.is_recycled ? "דמות ממחזור קודם" : `מחזור גילוי ${character.cycle_number}`}
-      </p>
-      <DiscoveryCard character={character} headingRef={headingRef} {...props} />
-    </div>
-  );
+  return <DiscoveryCard character={character} headingRef={headingRef} {...props} />;
 }

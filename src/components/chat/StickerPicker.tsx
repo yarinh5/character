@@ -69,7 +69,7 @@ function StickerTile({
   onSelect: (sticker: ConversationSticker) => void;
 }) {
   const preview = useConversationStickerViewUrl(conversationId, sticker.sticker_id);
-  const label = `${sticker.collection_name}: ${sticker.name}`;
+  const label = showPrice ? sticker.name : `${sticker.collection_name}: ${sticker.name}`;
 
   return (
     <button
@@ -77,7 +77,7 @@ function StickerTile({
       className="flex min-h-24 flex-col items-center justify-center gap-1 rounded-md border border-border bg-card p-2 text-center text-xs hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
       onClick={() => onSelect(sticker)}
       disabled={disabled || preview.status !== "ready" || !preview.url}
-      aria-label={`שליחת סטיקר ${label}`}
+      aria-label={`${showPrice ? "שליחת מתנה" : "שליחת סטיקר"} ${label}`}
       title={label}
     >
       {preview.status === "ready" && preview.url ? (
@@ -95,9 +95,7 @@ function StickerTile({
       )}
       <span className="line-clamp-2 w-full">{sticker.name}</span>
       {showPrice && (
-        <span className="text-[11px] text-muted-foreground">
-          {sticker.price_credits > 0 ? `${sticker.price_credits} קרדיטים` : "חינם"}
-        </span>
+        <span className="text-[11px] text-muted-foreground">{sticker.price_credits} קרדיטים</span>
       )}
     </button>
   );
@@ -118,7 +116,7 @@ function PaidStickerConfirmation({
     <AlertDialog open={Boolean(sticker)} onOpenChange={(open) => !open && onCancel()}>
       <AlertDialogContent dir="rtl">
         <AlertDialogHeader>
-          <AlertDialogTitle>שליחת סטיקר בתשלום</AlertDialogTitle>
+          <AlertDialogTitle>שליחת מתנה</AlertDialogTitle>
           <AlertDialogDescription>
             {sticker ? `לשלוח את "${sticker.name}" תמורת ${sticker.price_credits} קרדיטים?` : ""}
           </AlertDialogDescription>
@@ -163,6 +161,14 @@ export function StickerPicker({
 }) {
   const isMobile = useIsMobile();
   const catalog = useConversationStickers(conversationId, open);
+  const isClient = role === "client";
+  const title = isClient ? "מתנות" : "סטיקרים";
+  const description = isClient ? "בחר מתנה לשליחה." : "בחר סטיקר לשליחה.";
+  const visibleItems = isClient
+    ? catalog.stickers.filter(
+        (item) => Number.isInteger(item.price_credits) && item.price_credits > 0,
+      )
+    : catalog.stickers;
   const sender = useStickerSend(
     conversationId,
     role,
@@ -230,7 +236,7 @@ export function StickerPicker({
   };
 
   const selectSticker = (sticker: ConversationSticker) => {
-    if (role === "client" && sticker.price_credits > 0) {
+    if (isClient) {
       setPendingSticker(sticker);
       return;
     }
@@ -245,29 +251,29 @@ export function StickerPicker({
           role="status"
         >
           <LoaderCircle className="h-4 w-4 animate-spin" />
-          טוען סטיקרים...
+          טוען {title}...
         </div>
       )}
       {catalog.status === "disabled" && (
         <div className="flex h-28 flex-col items-center justify-center gap-2 text-center text-sm text-muted-foreground">
           <Smile className="h-5 w-5" />
-          סטיקרים אינם זמינים כרגע.
+          {isClient ? "מתנות אינן זמינות כרגע." : "סטיקרים אינם זמינים כרגע."}
         </div>
       )}
       {catalog.status === "error" && (
         <div className="flex h-28 flex-col items-center justify-center gap-2 text-center text-sm text-muted-foreground">
-          <span>טעינת הסטיקרים נכשלה.</span>
+          <span>טעינת ה{title} נכשלה.</span>
           <Button type="button" variant="outline" size="sm" onClick={() => void catalog.refresh()}>
             נסה שוב
           </Button>
         </div>
       )}
-      {catalog.status === "ready" && catalog.stickers.length === 0 && (
+      {catalog.status === "ready" && visibleItems.length === 0 && (
         <div className="flex h-28 items-center justify-center text-center text-sm text-muted-foreground">
-          אין סטיקרים זמינים כרגע.
+          {isClient ? "אין מתנות זמינות כרגע." : "אין סטיקרים זמינים כרגע."}
         </div>
       )}
-      {catalog.status === "ready" && catalog.stickers.length > 0 && (
+      {catalog.status === "ready" && visibleItems.length > 0 && (
         <>
           {role === "client" && creditBalance !== undefined && creditBalance !== null && (
             <p className="mb-3 text-sm text-muted-foreground">
@@ -275,7 +281,7 @@ export function StickerPicker({
             </p>
           )}
           <div className="grid grid-cols-3 gap-2 sm:grid-cols-4">
-            {catalog.stickers.map((sticker) => (
+            {visibleItems.map((sticker) => (
               <StickerTile
                 key={sticker.sticker_id}
                 conversationId={conversationId}
@@ -312,8 +318,8 @@ export function StickerPicker({
         <Sheet open={open} onOpenChange={onOpenChange}>
           <SheetContent side="bottom" className="flex max-h-[80dvh] flex-col" dir="rtl">
             <SheetHeader>
-              <SheetTitle>סטיקרים</SheetTitle>
-              <SheetDescription>בחר סטיקר לשליחה.</SheetDescription>
+              <SheetTitle>{title}</SheetTitle>
+              <SheetDescription>{description}</SheetDescription>
             </SheetHeader>
             {content}
           </SheetContent>
@@ -328,8 +334,8 @@ export function StickerPicker({
       <Dialog open={open} onOpenChange={onOpenChange}>
         <DialogContent className="flex max-h-[70vh] max-w-md flex-col" dir="rtl">
           <DialogHeader>
-            <DialogTitle>סטיקרים</DialogTitle>
-            <DialogDescription>בחר סטיקר לשליחה.</DialogDescription>
+            <DialogTitle>{title}</DialogTitle>
+            <DialogDescription>{description}</DialogDescription>
           </DialogHeader>
           {content}
         </DialogContent>

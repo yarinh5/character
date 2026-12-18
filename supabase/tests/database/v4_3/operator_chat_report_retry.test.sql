@@ -30,6 +30,7 @@ SELECT ok(NOT has_table_privilege('authenticated', 'public.operator_client_repor
 
 SET LOCAL ROLE authenticated;
 SET LOCAL request.jwt.claims = '{"role":"authenticated","sub":"00000000-0000-4000-8000-0000000f3101"}';
+SELECT set_config('request.headers', set_config('fixture.worker_1', jsonb_build_object('x-operator-window', public.acquire_operator_work_window()->>'window_token')::text, true), true) IS NOT NULL;
 SELECT throws_ok(
   $$SELECT public.submit_operator_chat_report('00000000-0000-4000-8000-0000000f3102', '00000000-0000-4000-8000-0000000f3401', 'Report reason', NULL, NULL)$$,
   'P0001', 'operator_report_context_required', 'Request IDs are mandatory');
@@ -70,14 +71,17 @@ SELECT is((SELECT count(*) FROM public.notifications
 
 SET LOCAL ROLE authenticated;
 SET LOCAL request.jwt.claims = '{"role":"authenticated","sub":"00000000-0000-4000-8000-0000000f3103"}';
+SET LOCAL request.headers = '{}';
 SELECT is((public.admin_update_operator_client_report('00000000-0000-4000-8000-0000000f3501', 1, 'in_progress', NULL)->>'status'),
   'in_progress', 'The existing Admin moderation endpoint handles the accepted report');
 SET LOCAL request.jwt.claims = '{"role":"authenticated","sub":"00000000-0000-4000-8000-0000000f3101"}';
+SELECT set_config('request.headers', current_setting('fixture.worker_1'), true) IS NOT NULL;
 SELECT is(public.submit_operator_chat_report('00000000-0000-4000-8000-0000000f3102', '00000000-0000-4000-8000-0000000f3401',
     'Report reason', 'Notes', '00000000-0000-4000-8000-0000000f3501'),
   '00000000-0000-4000-8000-0000000f3501'::uuid, 'A retry after moderation returns the original receipt');
 
 SET LOCAL request.jwt.claims = '{"role":"authenticated","sub":"00000000-0000-4000-8000-0000000f3102"}';
+SET LOCAL request.headers = '{}';
 SELECT throws_ok(
   $$SELECT public.submit_operator_chat_report('00000000-0000-4000-8000-0000000f3102', '00000000-0000-4000-8000-0000000f3401',
       'Report reason', 'Notes', '00000000-0000-4000-8000-0000000f3501')$$,
@@ -88,6 +92,7 @@ DELETE FROM public.user_roles
 WHERE user_id = '00000000-0000-4000-8000-0000000f3101' AND role = 'operator';
 SET LOCAL ROLE authenticated;
 SET LOCAL request.jwt.claims = '{"role":"authenticated","sub":"00000000-0000-4000-8000-0000000f3101"}';
+SELECT set_config('request.headers', current_setting('fixture.worker_1'), true) IS NOT NULL;
 SELECT throws_ok(
   $$SELECT public.submit_operator_chat_report('00000000-0000-4000-8000-0000000f3102', '00000000-0000-4000-8000-0000000f3401',
       'Report reason', 'Notes', '00000000-0000-4000-8000-0000000f3501')$$,

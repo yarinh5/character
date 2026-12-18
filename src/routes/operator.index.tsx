@@ -13,6 +13,8 @@ import {
   Award,
   BarChart3,
   Bell,
+  Check,
+  ChevronLeft,
   Clock,
   MessageCircle,
   Send,
@@ -26,9 +28,17 @@ export const Route = createFileRoute("/operator/")({
 });
 
 const STATUS_OPTIONS = [
-  { value: "available", label: "זמין", cls: "bg-success text-success-foreground" },
-  { value: "busy", label: "עסוק", cls: "bg-warning text-warning-foreground" },
-  { value: "offline", label: "לא מחובר", cls: "bg-muted text-muted-foreground" },
+  {
+    value: "available",
+    label: "זמין",
+    cls: "bg-emerald-100 text-emerald-900 dark:bg-emerald-950 dark:text-emerald-200",
+  },
+  {
+    value: "busy",
+    label: "עסוק",
+    cls: "bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-200",
+  },
+  { value: "offline", label: "לא מחובר", cls: "bg-card text-foreground" },
 ] as const;
 
 type DashboardMessage = {
@@ -257,11 +267,11 @@ function OperatorDashboard() {
 
   const updateStatus = async (status: "available" | "busy" | "offline") => {
     if (!operator) return;
-    const { error } = await supabase
+    const { count, error } = await supabase
       .from("operators")
-      .update({ availability_status: status })
+      .update({ availability_status: status }, { count: "exact" })
       .eq("id", operator.id);
-    if (error) {
+    if (error || count !== 1) {
       toast.error("עדכון סטטוס נכשל");
       return;
     }
@@ -270,82 +280,52 @@ function OperatorDashboard() {
   };
 
   return (
-    <div className="max-w-6xl mx-auto p-4 md:p-8 space-y-6">
-      <header>
-        <h1 className="text-2xl md:text-3xl font-bold">דשבורד</h1>
-        <p className="text-sm text-muted-foreground mt-1">
-          ברוך הבא{operator ? `, ${operator.full_name}` : ""}
-        </p>
-      </header>
+    <div className="mx-auto max-w-6xl space-y-5 p-4 md:p-8">
+      <header className="flex flex-wrap items-center justify-between gap-4 border-b border-[var(--panel-line)] pb-4 md:pb-5">
+        <div>
+          <h1 className="panel-title">עמדת העבודה</h1>
+          <p className="text-sm text-muted-foreground mt-1">
+            ברוך הבא{operator ? `, ${operator.full_name}` : ""}
+          </p>
+        </div>
 
-      {operator && (
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-base">סטטוס זמינות</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <div className="flex flex-wrap gap-2">
+        {operator && (
+          <div className="min-w-0">
+            <div
+              className="mb-1 text-xs font-semibold text-muted-foreground"
+              id="operator-status-label"
+            >
+              סטטוס זמינות
+            </div>
+            <div
+              role="group"
+              aria-labelledby="operator-status-label"
+              className="inline-flex flex-wrap items-center gap-1 rounded-xl border bg-card p-1"
+            >
               {STATUS_OPTIONS.map((s) => (
                 <button
                   key={s.value}
+                  type="button"
+                  aria-pressed={operator.availability_status === s.value}
                   onClick={() => updateStatus(s.value)}
-                  className={`px-4 py-2 rounded-md text-sm font-medium border transition-all ${
+                  className={`inline-flex min-h-11 items-center justify-center gap-1.5 rounded-lg px-3 text-sm font-semibold transition-colors ${
                     operator.availability_status === s.value
-                      ? s.cls + " border-transparent"
-                      : "border-input hover:bg-accent"
+                      ? s.cls
+                      : "text-muted-foreground hover:bg-muted hover:text-foreground"
                   }`}
                 >
+                  {operator.availability_status === s.value && (
+                    <Check aria-hidden="true" className="size-4" />
+                  )}
                   {s.label}
                 </button>
               ))}
             </div>
-          </CardContent>
-        </Card>
-      )}
+          </div>
+        )}
+      </header>
 
-      {operator && (
-        <Card>
-          <CardContent className="p-4">
-            <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
-              <div>
-                <div className="text-sm font-medium">Operator Points</div>
-                <p className="text-xs text-muted-foreground mt-1">
-                  יתרת נקודות פנימית והשוואה חודשית; אין לנקודות יחס כספי.
-                </p>
-              </div>
-              <div className="grid grid-cols-2 gap-3 md:min-w-[250px]">
-                <QuickStat label="נקודות זמינות" value={stats?.walletBalance} loading={isLoading} />
-                <QuickStat
-                  label="נקודות מול חודש קודם"
-                  value={stats?.monthlyPointChange}
-                  signed
-                  loading={isLoading}
-                />
-              </div>
-              <Button variant="outline" asChild>
-                <Link to="/operator/analytics">
-                  <BarChart3 className="h-4 w-4 ml-2" />
-                  צפה באנליטיקה מלאה
-                </Link>
-              </Button>
-            </div>
-          </CardContent>
-        </Card>
-      )}
-
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <StatCard
-          label="נקודות זמינות"
-          value={stats?.walletBalance}
-          icon={Award}
-          loading={isLoading}
-        />
-        <StatCard
-          label="שיחות פעילות"
-          value={stats?.active}
-          icon={MessageCircle}
-          loading={isLoading}
-        />
+      <div className="grid grid-cols-2 gap-px overflow-hidden rounded-2xl border border-[var(--panel-line)] bg-[var(--panel-line)] shadow-sm lg:grid-cols-4">
         <StatCard
           label="ממתינות למענה"
           value={stats?.waiting}
@@ -354,11 +334,12 @@ function OperatorDashboard() {
           highlight
         />
         <StatCard
-          label="הודעות החודש"
-          value={stats?.sentThisMonth}
-          icon={Send}
+          label="שיחות פעילות"
+          value={stats?.active}
+          icon={MessageCircle}
           loading={isLoading}
         />
+        <StatCard label="הודעות שלא נקראו" value={stats?.unread} icon={Bell} loading={isLoading} />
         <StatCard
           label="זמן תגובה ממוצע"
           value={stats?.avgResponseSec}
@@ -367,12 +348,23 @@ function OperatorDashboard() {
           loading={isLoading}
         />
         <StatCard
+          label="הודעות החודש"
+          value={stats?.sentThisMonth}
+          icon={Send}
+          loading={isLoading}
+        />
+        <StatCard
+          label="נקודות זמינות"
+          value={stats?.walletBalance}
+          icon={Award}
+          loading={isLoading}
+        />
+        <StatCard
           label="פעולות מזכות"
           value={stats?.scoredMessages}
           icon={Sparkles}
           loading={isLoading}
         />
-        <StatCard label="הודעות שלא נקראו" value={stats?.unread} icon={Bell} loading={isLoading} />
         <StatCard label="נסגרו היום" value={stats?.closedToday} icon={Users} loading={isLoading} />
       </div>
 
@@ -388,24 +380,27 @@ function OperatorDashboard() {
       )}
 
       <Card>
-        <CardHeader>
-          <CardTitle className="text-base">השיחות האחרונות שלי</CardTitle>
+        <CardHeader className="flex-row items-center gap-2 space-y-0 border-b px-4 py-3.5 md:px-5">
+          <span className="panel-icon size-8 rounded-lg">
+            <MessageCircle aria-hidden="true" className="size-4" />
+          </span>
+          <CardTitle className="text-lg">השיחות האחרונות שלי</CardTitle>
         </CardHeader>
-        <CardContent>
+        <CardContent className="p-3">
           {isLoading && <Skeleton className="h-32" />}
           {!isLoading && stats && stats.recent.length === 0 && (
-            <p className="text-sm text-muted-foreground text-center py-6">
+            <p className="panel-empty">
               {isAdmin && !operator ? "אין שיחות במערכת" : "אין לך שיחות כרגע"}
             </p>
           )}
           {!isLoading && stats && stats.recent.length > 0 && (
-            <div className="space-y-2">
+            <div className="divide-y divide-border">
               {stats.recent.map((c) => (
                 <Link
                   key={c.id}
                   to="/operator/chat/$conversationId"
                   params={{ conversationId: c.id }}
-                  className="flex items-center gap-3 p-3 rounded-lg hover:bg-accent transition-colors"
+                  className="flex items-center gap-3 rounded-lg px-2 py-3 hover:bg-accent/60 transition-colors"
                 >
                   <div className="h-10 w-10 rounded-full bg-muted overflow-hidden shrink-0">
                     {c.characters?.avatar_url ? (
@@ -415,7 +410,7 @@ function OperatorDashboard() {
                         className="h-full w-full object-cover"
                       />
                     ) : (
-                      <div className="h-full w-full flex items-center justify-center text-sm font-semibold">
+                      <div className="h-full w-full flex items-center justify-center bg-accent text-sm font-semibold text-accent-foreground">
                         {c.characters?.name?.[0] ?? "?"}
                       </div>
                     )}
@@ -434,6 +429,10 @@ function OperatorDashboard() {
                       {c.operator_unread_count}
                     </span>
                   )}
+                  <ChevronLeft
+                    className="size-4 shrink-0 text-muted-foreground"
+                    aria-hidden="true"
+                  />
                 </Link>
               ))}
               <div className="pt-2">
@@ -445,6 +444,34 @@ function OperatorDashboard() {
           )}
         </CardContent>
       </Card>
+
+      {operator && (
+        <Card>
+          <CardContent className="grid items-center gap-4 p-4 xl:grid-cols-[1fr_auto_auto]">
+            <div>
+              <h2 className="font-bold">נקודות עובד</h2>
+              <p className="mt-1 text-sm text-muted-foreground">
+                יתרת נקודות פנימית והשוואה חודשית; אין לנקודות יחס כספי.
+              </p>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <QuickStat label="נקודות זמינות" value={stats?.walletBalance} loading={isLoading} />
+              <QuickStat
+                label="נקודות מול חודש קודם"
+                value={stats?.monthlyPointChange}
+                signed
+                loading={isLoading}
+              />
+            </div>
+            <Button variant="outline" asChild className="min-h-11">
+              <Link to="/operator/analytics">
+                <BarChart3 className="size-4" />
+                צפה באנליטיקה מלאה
+              </Link>
+            </Button>
+          </CardContent>
+        </Card>
+      )}
 
       <Card>
         <CardHeader>
@@ -577,25 +604,29 @@ function StatCard({
   loading?: boolean;
   highlight?: boolean;
 }) {
+  const waiting = highlight && value !== undefined && value > 0;
   return (
-    <Card className={highlight && value && value > 0 ? "border-warning" : undefined}>
-      <CardContent className="p-4">
-        <div className="flex items-center justify-between mb-2">
-          <span className="text-xs text-muted-foreground">{label}</span>
-          <Icon className="h-4 w-4 text-muted-foreground" />
+    <div className={waiting ? "bg-amber-50 dark:bg-amber-950/80" : "bg-card"}>
+      <div className="p-3.5 md:p-4">
+        <div className="mb-2 flex items-center gap-2">
+          <Icon
+            className={`size-4 shrink-0 ${waiting ? "text-amber-800 dark:text-amber-300" : "text-primary"}`}
+            aria-hidden="true"
+          />
+          <span className="text-sm font-medium text-muted-foreground">{label}</span>
         </div>
         {loading ? (
           <Skeleton className="h-8 w-12" />
         ) : (
-          <div className="text-2xl font-bold">
-            {value ?? 0}
+          <div className="text-3xl leading-none font-bold tabular-nums">
+            <bdi>{(value ?? 0).toLocaleString("he-IL")}</bdi>
             {suffix && (
               <span className="text-sm font-medium text-muted-foreground mr-1">{suffix}</span>
             )}
           </div>
         )}
-      </CardContent>
-    </Card>
+      </div>
+    </div>
   );
 }
 
@@ -614,11 +645,13 @@ function QuickStat({
 
   return (
     <div className="rounded-lg border border-border p-3 min-w-0">
-      <div className="text-xs text-muted-foreground truncate">{label}</div>
+      <div className="text-xs text-muted-foreground">{label}</div>
       {loading ? (
         <Skeleton className="h-7 w-12 mt-1" />
       ) : (
-        <div className="text-xl font-bold mt-1">{displayValue}</div>
+        <div className="text-xl font-bold mt-1 tabular-nums">
+          <bdi>{displayValue}</bdi>
+        </div>
       )}
     </div>
   );

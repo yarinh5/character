@@ -223,7 +223,7 @@ export function NotificationBell() {
   return (
     <Popover open={open && stateIdentity === identityId} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
-        <Button variant="ghost" size="icon" className="relative" aria-label="התראות">
+        <Button variant="ghost" size="icon" className="relative size-11" aria-label="התראות">
           <Bell className="h-5 w-5" />
           {unread > 0 && (
             <span className="absolute -top-1 -left-1 h-4 min-w-4 px-1 rounded-full bg-destructive text-destructive-foreground text-[10px] flex items-center justify-center font-bold">

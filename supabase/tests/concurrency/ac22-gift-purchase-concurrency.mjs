@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { assertConcurrencyMigrationVersions } from "./migration-inventory.mjs";
 import { discoverConcurrencyTarget, resolveConcurrencyBinding } from "./local-target.mjs";
+import { exerciseWorkerHeartbeats } from "./operator-work-window.mjs";
 
 const binding = resolveConcurrencyBinding();
 assert.ok(
@@ -31,6 +32,7 @@ const ids = Object.fromEntries(
     "purchaseKey",
     "emptyKey",
     "secondTabKey",
+    "activeWindowKey",
     "openKey",
     "adjustmentKey",
   ].map((name) => [name, randomUUID()]),
@@ -221,14 +223,6 @@ async function authenticate(session, userId = ids.client) {
   );
 }
 
-async function heartbeatFromTab(session) {
-  await authenticate(session, ids.operatorUser1);
-  const presence = await session.json("SELECT public.operator_heartbeat();");
-  assert.equal(presence.operator_id, ids.operator1);
-  assert.equal(presence.presence_status, "online");
-  await session.ok("COMMIT;");
-}
-
 const purchaseSql = (key) =>
   `SELECT public.purchase_attachment_gift(${quote(ids.attachment)},${quote(ids.gift)},${quote(key)});`;
 
@@ -415,7 +409,7 @@ try {
   await observer.ok(
     `UPDATE public.operators SET presence_status='offline' WHERE id=${quote(ids.operator1)};`,
   );
-  await Promise.all([heartbeatFromTab(first), heartbeatFromTab(second)]);
+  await exerciseWorkerHeartbeats(first, second, ids.operatorUser1, ids.operator1);
   await authenticate(first);
   await authenticate(second);
   const firstReceipt = await first.json(purchaseSql(ids.purchaseKey));
@@ -454,6 +448,21 @@ try {
   assert.equal(openReplay.session_id, opened.session_id);
   assert.equal(openReplay.expires_at, opened.expires_at);
   await second.ok("COMMIT;");
+
+  // A stale purchase button must reuse the open receipt until the original deadline.
+  await authenticate(second);
+  const duringWindow = await second.json(purchaseSql(ids.activeWindowKey));
+  assert.equal(duringWindow.already_purchased, true);
+  assert.equal(duringWindow.purchase_id, firstReceipt.purchase_id);
+  await second.ok("COMMIT;");
+  await assertLedgerTotals(observer, 1, 100, 100, 5);
+
+  // Wait outside any transaction, using the DB clock rather than rewriting the fixture.
+  const remainingMs = await observer.json(`SELECT to_json(ceil(extract(epoch from
+    (expires_at - clock_timestamp())) * 1000)) FROM private.gift_attachment_open_sessions
+    WHERE id=${quote(opened.session_id)} AND purchase_id=${quote(firstReceipt.purchase_id)};`);
+  assert.ok(remainingMs > 0 && remainingMs <= 60_000);
+  await delay(remainingMs);
 
   await observer.ok(
     `UPDATE public.operators SET presence_status='offline' WHERE id IN (${operators});`,

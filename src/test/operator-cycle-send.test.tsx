@@ -124,6 +124,7 @@ const mediaAsset = {
 };
 
 beforeEach(() => {
+  stickerOffer.price = 0;
   rpcMock.mockReset();
 });
 
@@ -875,6 +876,7 @@ describe("picker completion isolation", () => {
   });
 
   it("keeps the client sticker RPC free of operator cycle authority", async () => {
+    stickerOffer.price = 20;
     rpcMock.mockResolvedValue({ data: { message: { id: "client-message" } }, error: null });
     const onSent = vi.fn(
       (_result: unknown, _conversationId: string, _ticket?: OperatorSendTicket) => true,
@@ -889,14 +891,15 @@ describe("picker completion isolation", () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: /שליחת סטיקר אוסף: בדיקה/ }));
-
+    fireEvent.click(screen.getByRole("button", { name: /שליחת מתנה בדיקה/ }));
+    expect(rpcMock).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "שלח" }));
     await waitFor(() => expect(onSent).toHaveBeenCalledTimes(1));
     expect(rpcMock).toHaveBeenCalledWith(
       "send_client_sticker_message",
       expect.not.objectContaining({ _expected_cycle_id: expect.anything() }),
     );
-    expect(rpcMock.mock.calls[0][1]._accepted_price_credits).toBe(0);
+    expect(rpcMock.mock.calls[0][1]._accepted_price_credits).toBe(20);
   });
 
   it("refreshes a rejected quote and waits for the Client to confirm the new price", async () => {
@@ -916,7 +919,7 @@ describe("picker completion isolation", () => {
       );
       const view = render(picker);
       const select = () =>
-        fireEvent.click(screen.getByRole("button", { name: /שליחת סטיקר אוסף: בדיקה/ }));
+        fireEvent.click(screen.getByRole("button", { name: /שליחת מתנה בדיקה/ }));
       select();
       expect(screen.getByRole("alertdialog")).toHaveTextContent("90 קרדיטים");
       expect(rpcMock).not.toHaveBeenCalled();

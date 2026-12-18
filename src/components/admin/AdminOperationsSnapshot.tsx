@@ -107,7 +107,7 @@ function AdminOperationsSnapshotContent({ adminId }: { adminId: string }) {
     <section className="mb-6" dir="rtl" aria-labelledby="admin-operations-title">
       <div className="mb-3 flex min-h-9 flex-wrap items-center justify-between gap-2">
         <div>
-          <h2 id="admin-operations-title" className="text-lg font-semibold">
+          <h2 id="admin-operations-title" className="text-xl font-bold md:text-2xl">
             מצב תפעולי
           </h2>
           {snapshot && (
@@ -125,6 +125,7 @@ function AdminOperationsSnapshotContent({ adminId }: { adminId: string }) {
                 variant="outline"
                 size="icon"
                 aria-label="רענון מצב תפעולי"
+                className="size-11"
                 onClick={() => void refetch()}
                 disabled={isFetching}
               >
@@ -343,7 +344,7 @@ function AdminOperationsSnapshotContent({ adminId }: { adminId: string }) {
                 </div>
               )}
               {exceptionsError && exceptions && (
-                <div role="alert" className="col-span-full text-xs text-warning">
+                <div role="alert" className="col-span-full text-xs text-warning-ink">
                   רענון החריגים נכשל; מוצגים הנתונים האחרונים.
                 </div>
               )}
@@ -371,25 +372,27 @@ function OperationsGroup({
   children: React.ReactNode;
 }) {
   return (
-    <Card className="min-h-56">
-      <CardHeader className="flex-row items-start justify-between gap-3 space-y-0 p-4 pb-3">
+    <Card className="overflow-hidden">
+      <CardHeader className="flex-row flex-wrap items-center justify-between gap-2 space-y-0 border-b bg-muted/25 px-4 py-3">
         <div className="flex min-w-0 items-center gap-2">
-          <Icon className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+          <span className="panel-icon size-8 rounded-lg">
+            <Icon className="size-4" aria-hidden="true" />
+          </span>
           <div className="min-w-0">
-            <CardTitle className="text-sm">{title}</CardTitle>
+            <CardTitle className="text-sm font-bold leading-snug">{title}</CardTitle>
             {subtitle && <p className="mt-1 text-xs text-muted-foreground">{subtitle}</p>}
           </div>
         </div>
         <Link
           to={to}
-          className="flex shrink-0 items-center gap-1 text-xs text-primary hover:underline"
+          className="inline-flex min-h-11 shrink-0 items-center gap-1 text-xs font-semibold text-primary hover:underline"
         >
           {linkLabel}
           <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
         </Link>
       </CardHeader>
-      <CardContent className="p-4 pt-0">
-        <div className="grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-3">{children}</div>
+      <CardContent className="p-4">
+        <div className="grid grid-cols-2 gap-x-3 gap-y-4 sm:grid-cols-3">{children}</div>
       </CardContent>
     </Card>
   );
@@ -408,18 +411,18 @@ function Metric({
 }) {
   const toneClass = {
     default: "text-foreground",
-    normal: "text-emerald-700 dark:text-emerald-400",
-    warning: "text-warning",
+    normal: "text-success-ink",
+    warning: "text-warning-ink",
     critical: "text-destructive",
   }[tone];
 
   return (
     <div className="min-w-0">
-      <div className={`flex min-h-8 items-start gap-1 text-xs leading-4 ${toneClass}`}>
+      <div className={`flex items-start gap-1 text-xs leading-snug ${toneClass}`}>
         {Icon && <Icon className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />}
         <span className="min-w-0">{label}</span>
       </div>
-      <div className="mt-1 truncate text-lg font-semibold tabular-nums">{value}</div>
+      <div className="mt-1 break-words text-xl font-bold tabular-nums">{value}</div>
     </div>
   );
 }

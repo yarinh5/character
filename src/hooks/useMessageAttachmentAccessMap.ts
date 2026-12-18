@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
 
 export type MessageAttachmentAccess = {
+  interrupted?: true;
   access_mode: string;
   render_state: string;
   price_credits_snapshot: number | null;
@@ -14,9 +15,13 @@ export type MessageAttachmentAccess = {
   available_purchase_id: string | null;
 };
 
-export type MessageAttachmentAccessStatus = "loading" | "ready" | "error";
+export type MessageAttachmentAccessStatus = "loading" | "ready" | "error" | "offline";
 
 const ATTACHMENT_ACCESS_BATCH_SIZE = 100;
+
+function accessDenied(result: { status: number; error: { code: string } | null }) {
+  return result.status === 401 || result.status === 403 || result.error?.code === "42501";
+}
 
 function normalizeAttachmentIds(attachmentIds: readonly string[]) {
   return [...new Set(attachmentIds)].sort();
@@ -67,10 +72,9 @@ export function useMessageAttachmentAccessMap(
       latestRequestByAttachmentIdRef.current.set(attachmentId, requestVersion);
     });
     setIsLoading(true);
+    const batches = chunkAttachmentIds(normalizedAttachmentIds);
     const results = await Promise.all(
-      chunkAttachmentIds(normalizedAttachmentIds).map((attachmentIdBatch) =>
-        supabase.rpc("get_message_attachment_access", { _attachment_ids: attachmentIdBatch }),
-      ),
+      batches.map((ids) => supabase.rpc("get_message_attachment_access", { _attachment_ids: ids })),
     );
     if (
       requestVersion !== batchRequestVersionRef.current ||
@@ -83,15 +87,18 @@ export function useMessageAttachmentAccessMap(
     );
     const currentAttachmentIdSet = new Set(currentAttachmentIds);
 
-    if (results.some(({ error }) => error)) {
+    if (results.some(accessDenied)) {
       setAccessByAttachmentId({});
       setIsLoading(false);
       return;
     }
 
+    const offline = new Set(
+      results.flatMap(({ error, status }, index) => (error && status === 0 ? batches[index] : [])),
+    );
     const nextAccessByAttachmentId = Object.fromEntries(
       results
-        .flatMap(({ data }) => data ?? [])
+        .flatMap(({ data, error }) => (error ? [] : (data ?? [])))
         .filter((access) => currentAttachmentIdSet.has(access.attachment_id))
         .map((access) => [
           access.attachment_id,
@@ -111,7 +118,15 @@ export function useMessageAttachmentAccessMap(
     );
     setAccessByAttachmentId((previous) => {
       const next = { ...previous };
-      currentAttachmentIds.forEach((attachmentId) => delete next[attachmentId]);
+      for (const id of currentAttachmentIds) {
+        const prior = previous[id];
+        // Keep the mounted gift's identity, not permission to start another view.
+        if (offline.has(id) && prior?.required_gift_id && prior.view_mode === "paid_open") {
+          next[id] = { ...prior, interrupted: true };
+        } else {
+          delete next[id];
+        }
+      }
       return { ...next, ...nextAccessByAttachmentId };
     });
     setIsLoading(false);
@@ -123,20 +138,29 @@ export function useMessageAttachmentAccessMap(
       const requestVersion = ++requestSequenceRef.current;
       const requestAccessGeneration = accessGeneration;
       latestRequestByAttachmentIdRef.current.set(attachmentId, requestVersion);
-      const { data, error } = await supabase.rpc("get_message_attachment_access", {
+      const result = await supabase.rpc("get_message_attachment_access", {
         _attachment_ids: [attachmentId],
       });
       if (
         latestRequestByAttachmentIdRef.current.get(attachmentId) !== requestVersion ||
-        requestAccessGeneration !== accessGenerationRef.current ||
-        error
+        requestAccessGeneration !== accessGenerationRef.current
       ) {
-        if (error) setAccessByAttachmentId({});
         return null;
       }
 
-      const access = data?.[0];
-      if (!access) return null;
+      if (accessDenied(result)) {
+        setAccessByAttachmentId({});
+        return null;
+      }
+      const access = result.data?.[0];
+      if (result.error || access?.attachment_id !== attachmentId) {
+        setAccessByAttachmentId((previous) => {
+          const next = { ...previous };
+          delete next[attachmentId];
+          return next;
+        });
+        return null;
+      }
       const resolvedAccess: MessageAttachmentAccess = {
         access_mode: access.access_mode,
         render_state: access.render_state,
@@ -157,6 +181,7 @@ export function useMessageAttachmentAccessMap(
 
   const getAccessStatus = useCallback(
     (attachmentId: string): MessageAttachmentAccessStatus => {
+      if (accessByAttachmentId[attachmentId]?.interrupted) return "offline";
       if (accessByAttachmentId[attachmentId]) return "ready";
       if (isLoading) return "loading";
       return "error";

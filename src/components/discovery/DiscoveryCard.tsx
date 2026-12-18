@@ -1,11 +1,8 @@
 import type { RefObject } from "react";
 import { Card, CardContent } from "@/components/ui/card";
-import type { Database } from "@/integrations/supabase/types";
+import type { DiscoveryCharacter } from "@/hooks/useDiscovery";
 import { useSwipeGesture } from "@/hooks/useSwipeGesture";
 import { DiscoveryActionBar } from "@/components/discovery/DiscoveryActionBar";
-
-type DiscoveryCharacter =
-  Database["public"]["Functions"]["get_discovery_characters"]["Returns"][number];
 
 type DiscoveryCardProps = {
   character: DiscoveryCharacter;
@@ -44,29 +41,35 @@ export function DiscoveryCard({
     onSwipeRight: onLike,
   });
   const dragProgress = Math.min(1, Math.abs(dragX) / 96);
+  const interests = character.interests ?? [];
+  const preview = character.short_description?.trim();
 
   return (
     <Card
       {...handlers}
-      className="touch-pan-y select-none overflow-hidden shadow-sm transition-transform duration-200 motion-reduce:transition-none"
+      className="touch-pan-y select-none overflow-hidden rounded-3xl border-[var(--panel-line)] shadow-elegant transition-transform duration-200 motion-reduce:transition-none"
       style={{
         transform: `translateX(${dragX}px) rotate(${dragX / 18}deg)`,
         transition: isDragging ? "none" : undefined,
       }}
     >
-      <div className="relative aspect-[4/3] bg-muted">
+      <div className="discovery-photo relative isolate">
         {character.avatar_url ? (
           <img
             src={character.avatar_url}
             alt={character.name}
-            className="h-full w-full object-cover"
+            className="absolute inset-0 h-full w-full object-cover object-[center_34%]"
             draggable={false}
           />
         ) : (
-          <div className="flex h-full w-full items-center justify-center text-5xl font-bold text-muted-foreground">
-            {character.name[0]}
+          <div className="discovery-initials" aria-hidden="true">
+            <span>{character.name[0]}</span>
           </div>
         )}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 bg-linear-to-t from-black/85 via-black/5 via-55% to-transparent"
+        />
         <div
           aria-hidden="true"
           className="absolute inset-y-0 right-0 flex w-1/2 items-center justify-center bg-rose-600/75 text-sm font-semibold text-white"
@@ -81,42 +84,54 @@ export function DiscoveryCard({
         >
           אהבתי
         </div>
-        <span
-          className={`absolute left-3 top-3 rounded-full px-2 py-1 text-xs font-medium ${
-            character.availability_status === "available"
-              ? "bg-success text-success-foreground"
-              : "bg-background/85 text-muted-foreground"
-          }`}
-        >
+        <span className="absolute start-4 top-4 inline-flex items-center gap-1.5 rounded-full bg-white px-3 py-1 text-xs font-semibold text-slate-800 shadow-sm">
+          <span
+            aria-hidden="true"
+            className={`size-2 rounded-full ${character.availability_status === "available" ? "bg-emerald-700" : "bg-slate-500"}`}
+          />
           {character.availability_status === "available" ? "זמינה" : "לא זמינה כרגע"}
         </span>
         {isLiked && (
-          <span className="absolute right-3 top-3 rounded-full bg-rose-600 px-2 py-1 text-xs font-medium text-white">
+          <span className="absolute end-4 top-4 rounded-full bg-rose-700 px-2.5 py-1 text-xs font-semibold text-white">
             אהבת
           </span>
         )}
-      </div>
-      <CardContent className="space-y-4 p-5">
-        <div className="space-y-1">
-          <div className="flex items-baseline justify-between gap-3">
-            <h2 ref={headingRef} tabIndex={-1} className="text-xl font-semibold outline-none">
+        <div className="absolute inset-x-0 bottom-0 px-5 pb-5 text-white md:px-7 md:pb-6">
+          {(character.radius_status === "outside" || character.radius_status === "unknown") && (
+            <p
+              className="mb-2 w-fit rounded-md bg-black/75 px-2 py-1 text-sm font-semibold text-white"
+              role="status"
+            >
+              {character.radius_status === "outside" ? "מחוץ לטווח המרחק שנבחר" : "המרחק אינו ידוע"}
+            </p>
+          )}
+          <div className="flex flex-wrap items-baseline gap-x-3">
+            <h2
+              ref={headingRef}
+              tabIndex={-1}
+              className="min-w-0 max-w-full break-words text-4xl leading-tight font-extrabold outline-none md:text-5xl"
+            >
               {character.name}
             </h2>
-            {character.fictional_age && (
-              <span className="text-sm text-muted-foreground">גיל {character.fictional_age}</span>
+            {character.fictional_age != null && (
+              <span className="text-base font-medium">גיל {character.fictional_age}</span>
             )}
           </div>
-          {character.category && <p className="text-sm text-primary">{character.category}</p>}
+          {character.category && <p className="mt-0.5 text-sm font-medium">{character.category}</p>}
         </div>
-        {character.short_description && (
-          <p className="text-sm leading-6 text-muted-foreground">{character.short_description}</p>
+      </div>
+      <CardContent className="space-y-4 p-4 sm:p-6">
+        {preview && (
+          <p className="line-clamp-3 text-base leading-relaxed text-card-foreground [overflow-wrap:anywhere]">
+            {preview}
+          </p>
         )}
-        {character.interests.length > 0 && (
+        {interests.length > 0 && (
           <div className="flex flex-wrap gap-1.5">
-            {character.interests.slice(0, 3).map((interest) => (
+            {interests.slice(0, 3).map((interest) => (
               <span
                 key={interest}
-                className="rounded-full bg-accent px-2 py-1 text-xs text-accent-foreground"
+                className="max-w-full break-words rounded-full bg-accent/70 px-3 py-1 text-xs font-medium text-accent-foreground"
               >
                 {interest}
               </span>

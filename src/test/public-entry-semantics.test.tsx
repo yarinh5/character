@@ -78,6 +78,22 @@ describe("public entry-page semantics", () => {
     expect(io.navigate).toHaveBeenCalledWith({ to: "/", resetScroll: false });
   });
 
+  it("focuses the login heading and closes only for a click outside the card or on close", () => {
+    render(<LoginPage />);
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).getByRole("heading")).toHaveFocus();
+    const email = within(dialog).getByLabelText("אימייל");
+    fireEvent.change(email, { target: { value: "draft@example.test" } });
+    fireEvent.click(email);
+    expect(io.navigate).not.toHaveBeenCalled();
+    expect(email).toHaveValue("draft@example.test");
+    fireEvent.click(dialog.parentElement!);
+    expect(io.navigate).toHaveBeenCalledWith({ to: "/", resetScroll: false });
+    io.navigate.mockClear();
+    fireEvent.click(within(dialog).getByRole("button", { name: "סגירה" }));
+    expect(io.navigate).toHaveBeenCalledWith({ to: "/", resetScroll: false });
+  });
+
   it("does not permit a credential submission before hydration", () => {
     const root = document.createElement("div");
     root.innerHTML = renderToStaticMarkup(<LoginPage />);
@@ -132,9 +148,12 @@ describe("public entry-page semantics", () => {
     io.auth = { user: { id: "fixture-id" }, role: null, loading: true };
     const view = render(<LoginPage />);
     expect(io.navigate).not.toHaveBeenCalled();
+    expect(screen.getByRole("status")).toHaveTextContent("פותחים את הפאנל");
+    expect(screen.queryByLabelText("סיסמה")).not.toBeInTheDocument();
     io.auth = { ...io.auth, role, loading: false };
     view.rerender(<LoginPage />);
     expect(io.navigate).toHaveBeenCalledWith({ to, replace: true });
+    expect(screen.queryByLabelText("סיסמה")).not.toBeInTheDocument();
   });
 
   it("connects the shared skip link to each protected workspace landmark", () => {

@@ -2,7 +2,8 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
 import { Bar, BarChart, CartesianGrid, XAxis, YAxis } from "recharts";
-import { Award, BarChart3, Clock, RefreshCw, Sparkles, Users } from "lucide-react";
+import { Award, BarChart3, Clock, Gift, RefreshCw, Sparkles, Users } from "lucide-react";
+import { useMediaViewUrl } from "@/hooks/useMediaViewUrl";
 import { useOperator } from "@/components/operator/OperatorLayout";
 import { useAuth } from "@/lib/auth";
 import { supabase } from "@/integrations/supabase/client";
@@ -19,9 +20,11 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import {
+  fetchOperatorGiftSales,
   fetchOperatorPerformance,
   formatChange,
   formatResponseTime,
+  type GiftSalesViewer,
   type OperatorPerformanceSummary,
 } from "@/lib/operatorPerformance";
 
@@ -102,7 +105,7 @@ function OperatorAnalyticsPage() {
       {unavailableSummary && (
         <UnavailablePerformanceState message="לא נמצאו נתוני עובד עבור החשבון הפעיל." />
       )}
-      {currentData && (
+      {operator && currentData && (
         <>
           {refreshing && !refreshError && (
             <div
@@ -120,7 +123,10 @@ function OperatorAnalyticsPage() {
               onRetry={() => void performanceQuery.refetch()}
             />
           )}
-          <AnalyticsContent data={currentData} />
+          <AnalyticsContent
+            data={currentData}
+            viewer={{ role: "operator", userId: operator.user_id }}
+          />
         </>
       )}
     </div>
@@ -172,7 +178,13 @@ function UnavailablePerformanceState({ message }: { message: string }) {
   );
 }
 
-export function AnalyticsContent({ data }: { data: OperatorPerformanceSummary }) {
+export function AnalyticsContent({
+  data,
+  viewer,
+}: {
+  data: OperatorPerformanceSummary;
+  viewer: GiftSalesViewer;
+}) {
   const hasHistory = data.monthlyHistory.length > 0;
 
   return (
@@ -187,6 +199,14 @@ export function AnalyticsContent({ data }: { data: OperatorPerformanceSummary })
           icon={Clock}
         />
       </div>
+
+      {data.operator && (
+        <GiftSalesPanel
+          key={`${viewer.role}:${viewer.userId}:${data.operator.id}`}
+          operatorId={data.operator.id}
+          viewer={viewer}
+        />
+      )}
 
       <Card>
         <CardHeader>
@@ -309,6 +329,116 @@ export function AnalyticsContent({ data }: { data: OperatorPerformanceSummary })
         </Card>
       </div>
     </>
+  );
+}
+
+function GiftSalesPanel({ operatorId, viewer }: { operatorId: string; viewer: GiftSalesViewer }) {
+  const admin = viewer.role === "admin";
+  const sales = useQuery({
+    queryKey: admin
+      ? ["admin-operator-performance", viewer.userId, operatorId, "gift-sales", "lifetime"]
+      : ["operator-performance", operatorId, viewer.userId, "gift-sales", "lifetime"],
+    queryFn: () => fetchOperatorGiftSales(operatorId),
+    retry: false,
+    gcTime: 0,
+    refetchOnMount: "always",
+  });
+  const report = sales.data;
+
+  return (
+    <section aria-label="מתנות שהתקבלו" className="min-w-0 space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="flex items-center gap-2 text-base font-semibold">
+          <Gift aria-hidden className="h-4 w-4 text-primary" />
+          מתנות שהתקבלו מתחילת העבודה
+        </h2>
+        <div className="flex items-center gap-2">
+          <Button
+            type="button"
+            size="icon"
+            variant="outline"
+            aria-label="רענון מתנות שהתקבלו"
+            title="רענון מתנות שהתקבלו"
+            disabled={sales.isFetching}
+            onClick={() => void sales.refetch()}
+          >
+            <RefreshCw className={sales.isFetching ? "motion-safe:animate-spin" : undefined} />
+          </Button>
+        </div>
+      </div>
+      {sales.isFetching ? (
+        <Skeleton role="status" aria-label="טוען מתנות שהתקבלו" className="h-20" />
+      ) : sales.isError || !report ? (
+        <p role="alert" aria-label="שגיאת מתנות שהתקבלו" className="text-sm text-destructive">
+          טעינת מכירות המתנות נכשלה.
+        </p>
+      ) : !report.rows.length ? (
+        <p className="text-sm text-muted-foreground">טרם התקבלו מתנות.</p>
+      ) : (
+        <>
+          <div className="flex flex-wrap gap-x-6 gap-y-1 text-lg font-semibold tabular-nums">
+            <span>{report.quantity.toLocaleString("he-IL")} מתנות</span>
+            <span>{report.credits.toLocaleString("he-IL")} קרדיטים</span>
+          </div>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead className="text-right">מתנה</TableHead>
+                <TableHead className="text-right">כמות</TableHead>
+                <TableHead className="text-right">שווי בקרדיטים</TableHead>
+                <TableHead className="text-right">לקוחות משלמים</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {report.rows.map((row) => (
+                <TableRow key={row.gift_id}>
+                  <TableCell>
+                    <div className="flex items-center gap-2">
+                      <GiftSalePreview admin={admin} targetId={row.gift_id} name={row.gift_name} />
+                      <bdi className="min-w-0 [overflow-wrap:anywhere]">{row.gift_name}</bdi>
+                    </div>
+                  </TableCell>
+                  <TableCell>{row.quantity.toLocaleString("he-IL")}</TableCell>
+                  <TableCell>{row.value_credits.toLocaleString("he-IL")}</TableCell>
+                  <TableCell className="max-w-64 whitespace-normal [overflow-wrap:anywhere]">
+                    {row.customer_names.length ? row.customer_names.join(", ") : "לא זמין"}
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </>
+      )}
+    </section>
+  );
+}
+
+function GiftSalePreview({
+  admin,
+  targetId,
+  name,
+}: {
+  admin: boolean;
+  targetId: string | null;
+  name: string;
+}) {
+  const preview = useMediaViewUrl(
+    admin ? "admin_sticker_preview" : "reward_sticker",
+    targetId ?? undefined,
+  );
+  return (
+    <div className="grid h-10 w-10 shrink-0 place-items-center rounded-md bg-muted">
+      {preview.url ? (
+        <img
+          src={preview.url}
+          alt={name}
+          className="h-9 w-9 object-contain"
+          onError={preview.retryAfterImageError}
+        />
+      ) : (
+        <Gift aria-label="אין תמונה" className="h-5 w-5 text-muted-foreground" />
+      )}
+    </div>
   );
 }
 

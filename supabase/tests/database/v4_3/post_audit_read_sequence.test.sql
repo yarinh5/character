@@ -21,6 +21,7 @@ VALUES (md5('read-seq-1')::uuid,md5('read-seq-chat')::uuid,'client',
   md5('read-seq-user-2')::uuid,'Initial message','2026-01-02'::timestamptz);
 SET LOCAL ROLE authenticated;
 SELECT set_config('request.jwt.claim.sub',md5('read-seq-user-1')::uuid::text,true);
+SELECT set_config('request.headers', set_config('fixture.worker_1', jsonb_build_object('x-operator-window', public.acquire_operator_work_window()->>'window_token')::text, true), true) IS NOT NULL;
 SELECT public.mark_conversation_read(md5('read-seq-chat')::uuid,'operator');
 SELECT is((SELECT unread_count FROM public.get_my_conversation_unread_counts(
   ARRAY[md5('read-seq-chat')::uuid])),0,'Initial message is read');

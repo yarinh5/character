@@ -156,6 +156,83 @@ it("keeps the identity-change intent when DB fails after Auth and lets a retry f
   ]);
 });
 
+describe("combined activation and operator promotion", () => {
+  const userId = "00000000-0000-4000-8000-000000000002";
+  const request = () => ({
+    data: { user_id: userId, status: "active", role: "operator" },
+    context: context(),
+  });
+
+  beforeEach(() => {
+    io.from.mockImplementation((table: string) => {
+      const query = {
+        select: () => query,
+        eq: () => query,
+        not: () => query,
+        is: () => query,
+        limit: () => query,
+        maybeSingle:
+          table === "user_roles"
+            ? io.role
+            : async () => ({
+                data: table === "profiles" ? { deleted_at: null, pii_archived_at: null } : null,
+                error: null,
+              }),
+      };
+      return query;
+    });
+    io.role
+      .mockResolvedValueOnce({ data: { role: "admin" }, error: null })
+      .mockResolvedValueOnce({ data: null, error: null });
+    io.rpc.mockResolvedValue({ data: true, error: null });
+    io.authUpdate.mockResolvedValue({ data: { user: { id: userId } }, error: null });
+  });
+
+  it("finishes only this worker's assignments after both promotion and Auth unban", async () => {
+    await expect(update(request())).resolves.toEqual({ ok: true });
+    expect(io.rpc.mock.calls.map(([name]) => name)).toEqual([
+      "admin_update_user_db",
+      "admin_complete_operator_activation",
+    ]);
+    expect(io.rpc).toHaveBeenLastCalledWith("admin_complete_operator_activation", {
+      _user_id: userId,
+    });
+    expect(io.authUpdate).toHaveBeenCalledExactlyOnceWith(userId, { ban_duration: "none" });
+    expect(io.rpc.mock.invocationCallOrder[0]).toBeLessThan(
+      io.authUpdate.mock.invocationCallOrder[0],
+    );
+    expect(io.authUpdate.mock.invocationCallOrder[0]).toBeLessThan(
+      io.rpc.mock.invocationCallOrder[1],
+    );
+  });
+
+  it("does not unban or assign after failed promotion", async () => {
+    io.rpc.mockResolvedValueOnce({ data: false, error: null });
+    await expect(update(request())).rejects.toThrow("user_update_not_confirmed");
+    expect(io.authUpdate).not.toHaveBeenCalled();
+    expect(io.rpc).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { error: { message: "unban failed" } },
+    { data: { user: { id: "another" } }, error: null },
+    { data: null, error: null },
+  ])("never finishes on a failed or unconfirmed unban %#", async (response) => {
+    io.authUpdate.mockResolvedValueOnce(response);
+    await expect(update(request())).rejects.toThrow();
+    expect(io.rpc).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { data: null, error: { message: "assignment failed" } },
+    { data: false, error: null },
+  ])("surfaces failed assignment completion %#", async (response) => {
+    io.rpc.mockResolvedValueOnce({ data: true, error: null }).mockResolvedValueOnce(response);
+    await expect(update(request())).rejects.toThrow();
+    expect(io.rpc).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe("admin user directory server boundary", () => {
   it("pages through the authenticated RPC and preserves a missing role", async () => {
     const orphan = { user_id: "orphan", role: null, created_at: "2026-11-26T00:00:00Z" };

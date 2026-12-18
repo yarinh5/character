@@ -19,6 +19,8 @@ import type {
 } from "@/hooks/useMessageAttachmentAccessMap";
 import { useMessageAttachmentUrl } from "@/hooks/useMessageAttachmentUrl";
 import { supabase } from "@/integrations/supabase/client";
+import { GiftPhoto } from "./GiftPhoto";
+import type { StickerMessage } from "@/hooks/useStickerSend";
 import { createChatUuid } from "@/lib/chatUuid";
 
 export type ChatMessageAttachment = {
@@ -40,9 +42,44 @@ type MessageAttachmentProps = {
   enabled?: boolean;
   accessGeneration?: number;
   actorUserId?: string;
+  conversationId?: string;
+  onGiftSent?: (message: StickerMessage) => void;
 };
 
-export function MessageAttachment({
+export function MessageAttachment(props: MessageAttachmentProps) {
+  const { access, attachment, accessGeneration = 0, actorUserId } = props;
+  if (
+    attachment.kind === "image" &&
+    access?.view_mode === "paid_open" &&
+    access.required_gift_id &&
+    access.render_state !== "paid_open_staff"
+  ) {
+    if (
+      props.enabled === false ||
+      (props.accessStatus !== "ready" && props.accessStatus !== "offline") ||
+      !["paid_open_active", "gift_purchased", "gift_purchase_required"].includes(
+        access.render_state,
+      )
+    )
+      return null;
+    return (
+      <GiftPhoto
+        key={`${actorUserId}:${attachment.id}:${access.required_gift_id}:${accessGeneration}`}
+        access={access}
+        attachmentId={attachment.id}
+        accessGeneration={accessGeneration}
+        actorUserId={actorUserId}
+        conversationId={props.conversationId}
+        onGiftSent={props.onGiftSent}
+        refreshAccess={props.refreshAccess}
+        onBalanceChange={props.onBalanceChange}
+      />
+    );
+  }
+  return <StandardAttachment {...props} />;
+}
+
+function StandardAttachment({
   attachment,
   access,
   accessStatus,
@@ -50,7 +87,6 @@ export function MessageAttachment({
   onBalanceChange,
   enabled = true,
   accessGeneration = 0,
-  actorUserId,
 }: MessageAttachmentProps) {
   const [unlocking, setUnlocking] = useState(false);
   const [viewOnceOpening, setViewOnceOpening] = useState(false);
@@ -108,10 +144,6 @@ export function MessageAttachment({
         expiredViewOnceSessionKey !== activeViewOnceSessionKey));
   const canOpenLegacyPaid =
     accessStatus === "ready" && isPaidOpen && access?.render_state === "paid_open_available";
-  const canPurchaseGift =
-    accessStatus === "ready" && isPaidOpen && access?.render_state === "gift_purchase_required";
-  const canOpenPurchasedGift =
-    accessStatus === "ready" && isPaidOpen && access?.render_state === "gift_purchased";
   const activePaidSessionKey =
     access?.render_state === "paid_open_active" && access.session_expires_at
       ? `${attachment.id}:${access.session_expires_at}`
@@ -285,52 +317,17 @@ export function MessageAttachment({
   };
 
   const openPaidAttachment = async () => {
-    if ((!canOpenLegacyPaid && !canPurchaseGift && !canOpenPurchasedGift) || paidOpenPurchasing)
-      return;
-
-    const unconfirmedMessage = canPurchaseGift
-      ? "לא התקבל אישור לרכישת המתנה. נסו שוב לבדיקת התוצאה."
-      : "לא ניתן לפתוח את התמונה כרגע.";
-    const purchaseSlot =
-      canPurchaseGift && actorUserId && access?.required_gift_id
-        ? `gift-purchase:${actorUserId}:${attachment.id}:${access.required_gift_id}`
-        : null;
-    let storedKey: string | null = null;
-    try {
-      storedKey = purchaseSlot ? sessionStorage.getItem(purchaseSlot) : null;
-    } catch {
-      toast.error(unconfirmedMessage);
-      return;
-    }
-    const idempotencyKey = paidOpenIdempotencyKeyRef.current ?? storedKey ?? createChatUuid();
+    if (!canOpenLegacyPaid || paidOpenPurchasing) return;
+    const unconfirmedMessage = "לא ניתן לפתוח את התמונה כרגע.";
+    const idempotencyKey = paidOpenIdempotencyKeyRef.current ?? createChatUuid();
     paidOpenIdempotencyKeyRef.current = idempotencyKey;
-    if (purchaseSlot) {
-      try {
-        sessionStorage.setItem(purchaseSlot, idempotencyKey);
-      } catch {
-        toast.error(unconfirmedMessage);
-        return;
-      }
-    }
     setPaidOpenPurchasing(true);
     let rpcResponse: Awaited<ReturnType<typeof supabase.rpc>>;
     try {
-      rpcResponse = canPurchaseGift
-        ? await supabase.rpc("purchase_attachment_gift", {
-            _attachment_id: attachment.id,
-            _gift_id: access?.required_gift_id ?? "",
-            _idempotency_key: idempotencyKey,
-          })
-        : canOpenPurchasedGift
-          ? await supabase.rpc("open_attachment_gift_purchase", {
-              _attachment_id: attachment.id,
-              _purchase_id: access?.available_purchase_id ?? "",
-              _idempotency_key: idempotencyKey,
-            })
-          : await supabase.rpc("open_paid_message_attachment", {
-              _attachment_id: attachment.id,
-              _idempotency_key: idempotencyKey,
-            });
+      rpcResponse = await supabase.rpc("open_paid_message_attachment", {
+        _attachment_id: attachment.id,
+        _idempotency_key: idempotencyKey,
+      });
     } catch {
       toast.error(unconfirmedMessage);
       return;
@@ -342,8 +339,6 @@ export function MessageAttachment({
       const message = error.message ?? "";
       if (message.includes("insufficient_credits")) {
         toast.error("אין מספיק קרדיטים לפתיחת התמונה.");
-      } else if (message.includes("gift_does_not_unlock_attachment")) {
-        toast.error("המתנה הזו אינה פותחת את התמונה.");
       } else if (message.includes("paid_image_requires_operator_context")) {
         toast.error("תמונה בתשלום זמינה רק לאחר שעובד הצטרף לשיחה.");
       } else if (message.includes("paid_image_open_rate_limited")) {
@@ -357,26 +352,11 @@ export function MessageAttachment({
     const response = (data ?? {}) as {
       session_id?: unknown;
       balance?: unknown;
-      purchase_id?: unknown;
     };
-    if (canPurchaseGift && typeof response.purchase_id !== "string") {
-      toast.error(unconfirmedMessage);
-      return;
-    }
-    if ((canPurchaseGift || canOpenLegacyPaid) && typeof response.balance === "number") {
-      onBalanceChange?.(response.balance);
-    }
+    if (typeof response.balance === "number") onBalanceChange?.(response.balance);
     paidOpenSessionIdRef.current =
-      canOpenLegacyPaid && typeof response.session_id === "string" ? response.session_id : null;
+      typeof response.session_id === "string" ? response.session_id : null;
     paidOpenIdempotencyKeyRef.current = null;
-    if (purchaseSlot) {
-      try {
-        if (sessionStorage.getItem(purchaseSlot) === idempotencyKey)
-          sessionStorage.removeItem(purchaseSlot);
-      } catch {
-        // The server receipt remains authoritative after local storage becomes unavailable.
-      }
-    }
     setPaidOpenConfirmOpen(false);
     await refreshAccess();
   };
@@ -411,53 +391,29 @@ export function MessageAttachment({
   }
 
   if (isPaidOpen && !canRenderPaid) {
-    const giftFlow = access?.required_gift_id !== null;
-    const price = giftFlow ? access?.required_gift_price_credits : access?.price_credits_snapshot;
-    const giftName = access?.required_gift_name;
+    const price = access?.price_credits_snapshot;
     return (
       <AlertDialog open={paidOpenConfirmOpen} onOpenChange={setPaidOpenConfirmOpen}>
         <div className="mt-2 flex aspect-[4/3] w-full min-w-48 flex-col items-center justify-center gap-3 rounded-md border border-border bg-muted/30 px-4 text-center">
           <LockKeyhole className="h-5 w-5 text-muted-foreground" />
-          <p className="text-sm font-medium">
-            {giftFlow ? "תמונה נעולה במתנה" : "תמונה לפתיחה בתשלום"}
-          </p>
+          <p className="text-sm font-medium">תמונה לפתיחה בתשלום</p>
           {typeof price === "number" && (
-            <p className="text-xs text-muted-foreground">
-              {giftFlow
-                ? `${giftName ?? "המתנה שנבחרה"}: ${price} קרדיטים`
-                : `פתיחה אחת: ${price} קרדיטים`}
-            </p>
+            <p className="text-xs text-muted-foreground">פתיחה אחת: {price} קרדיטים</p>
           )}
           <AlertDialogTrigger asChild>
-            <Button
-              size="sm"
-              disabled={
-                (!canOpenLegacyPaid && !canPurchaseGift && !canOpenPurchasedGift) ||
-                paidOpenPurchasing
-              }
-            >
+            <Button size="sm" disabled={!canOpenLegacyPaid || paidOpenPurchasing}>
               {paidOpenPurchasing && <LoaderCircle className="h-4 w-4 animate-spin" />}
-              {canOpenPurchasedGift
-                ? "פתח ל-60 שניות"
-                : canPurchaseGift
-                  ? "רכוש מתנה"
-                  : "פתח תמונה"}
+              פתח תמונה
             </Button>
           </AlertDialogTrigger>
         </div>
         <AlertDialogContent dir="rtl">
           <AlertDialogHeader>
-            <AlertDialogTitle>
-              {canPurchaseGift ? "לרכוש את המתנה?" : "לפתוח את התמונה?"}
-            </AlertDialogTitle>
+            <AlertDialogTitle>לפתוח את התמונה?</AlertDialogTitle>
             <AlertDialogDescription>
-              {canOpenPurchasedGift
-                ? "הפתיחה תתחיל חלון צפייה של 60 שניות."
-                : typeof price === "number"
-                  ? giftFlow
-                    ? `רכישת ${giftName ?? "המתנה"} תחייב ${price} קרדיטים. הפתיחה מתבצעת בנפרד.`
-                    : `פתיחה זו תחייב ${price} קרדיטים ותאפשר צפייה קצרה אחת.`
-                  : "הפעולה תחייב קרדיטים לפי ההצעה שנשמרה."}
+              {typeof price === "number"
+                ? `פתיחה זו תחייב ${price} קרדיטים ותאפשר צפייה קצרה אחת.`
+                : "הפעולה תחייב קרדיטים לפי ההצעה שנשמרה."}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -467,7 +423,7 @@ export function MessageAttachment({
               disabled={paidOpenPurchasing}
             >
               {paidOpenPurchasing && <LoaderCircle className="h-4 w-4 animate-spin" />}
-              {canPurchaseGift ? "רכוש מתנה" : "פתח תמונה"}
+              פתח תמונה
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

@@ -9,6 +9,7 @@ import {
   Settings,
   LogOut,
   Radio,
+  UserRound,
   MoreHorizontal,
 } from "lucide-react";
 import { useAuth } from "@/lib/auth";
@@ -18,7 +19,11 @@ import { Button } from "@/components/ui/button";
 import { NotificationBell } from "@/components/common/NotificationBell";
 import { ImpersonationBanner } from "@/components/common/ImpersonationBanner";
 import { useOperatorNewSlaSummary } from "@/hooks/useOperatorNewQueue";
+import { createGiftAlerts } from "./giftAlerts";
+import { useOperatorWorkWindow } from "@/hooks/useOperatorWorkWindow";
 import { SkipLink } from "@/components/common/SkipLink";
+import { PanelBrand } from "@/components/common/PanelBrand";
+import { PanelLoading } from "@/components/common/PanelLoading";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -69,14 +74,6 @@ const NAV: NavItem[] = [
   { to: "/operator/settings", label: "הגדרות", icon: Settings },
 ];
 
-function Spinner() {
-  return (
-    <div className="min-h-screen flex items-center justify-center bg-background">
-      <div className="h-8 w-8 rounded-full border-2 border-primary border-t-transparent animate-spin" />
-    </div>
-  );
-}
-
 function Forbidden({ title, message }: { title: string; message: string }) {
   const navigate = useNavigate();
   return (
@@ -99,6 +96,12 @@ export function RequireOperator({ children }: { children: ReactNode }) {
   const [refreshFailed, setRefreshFailed] = useState(false);
 
   const isAdmin = role === "admin";
+  const worker =
+    role === "operator" && operator?.is_active && operator.user_id === session?.user.id
+      ? operator
+      : null;
+  const workWindow = useOperatorWorkWindow(worker?.user_id, worker?.id, !loading && !session);
+  const admitted = isAdmin || (worker !== null && workWindow.phase === "active");
 
   const refresh = async () => {
     if (!session?.user) return;
@@ -111,13 +114,15 @@ export function RequireOperator({ children }: { children: ReactNode }) {
       if (operatorResult.error) throw operatorResult.error;
 
       const operatorData = operatorResult.data as OperatorRecord | null;
-      const walletResult = operatorData
-        ? await supabase
-            .from("operator_point_wallets")
-            .select("balance")
-            .eq("operator_id", operatorData.id)
-            .maybeSingle()
-        : { data: null, error: null };
+      // Only the worker identity is needed to request a lease.
+      const walletResult =
+        operatorData && admitted
+          ? await supabase
+              .from("operator_point_wallets")
+              .select("balance")
+              .eq("operator_id", operatorData.id)
+              .maybeSingle()
+          : { data: null, error: null };
       if (walletResult.error) throw walletResult.error;
 
       setOperator(operatorData ?? null);
@@ -138,21 +143,18 @@ export function RequireOperator({ children }: { children: ReactNode }) {
       navigate({ to: "/app/characters" });
       return;
     }
+    if (worker && !admitted) return;
     (async () => {
       await refresh();
       setOpLoading(false);
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [loading, session, role]);
+  }, [loading, session, role, admitted]);
 
   useEffect(() => {
-    if (
-      !session?.user ||
-      role === "client" ||
-      !operator?.id ||
-      operator.user_id !== session.user.id
-    )
+    if (!session?.user || !admitted || !operator?.id || operator.user_id !== session.user.id)
       return;
+    const gifts = role === "operator" ? createGiftAlerts(operator.id) : null;
     const channel = supabase
       .channel(`operator-points-${session.user.id}`)
       .on(
@@ -163,31 +165,23 @@ export function RequireOperator({ children }: { children: ReactNode }) {
           table: "operator_point_wallets",
           filter: `operator_id=eq.${operator.id}`,
         },
-        () => {
+        (event) => {
+          void gifts?.walletUpdated(event.new.updated_at);
           void refresh();
         },
       )
-      .subscribe();
+      .subscribe((status) => {
+        if (status === "SUBSCRIBED") void gifts?.joined();
+      });
 
     return () => {
+      gifts?.close();
       void supabase.removeChannel(channel);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [session?.user?.id, role, operator?.id, operator?.user_id]);
+  }, [session?.user?.id, role, admitted, operator?.id, operator?.user_id]);
 
-  useEffect(() => {
-    if (role !== "operator" || !operator?.id) return;
-
-    const heartbeat = async () => {
-      await supabase.rpc("operator_heartbeat");
-    };
-
-    void heartbeat();
-    const interval = window.setInterval(() => void heartbeat(), 45_000);
-    return () => window.clearInterval(interval);
-  }, [operator?.id, role]);
-
-  if (loading || opLoading) return <Spinner />;
+  if (loading || opLoading) return <PanelLoading label="טוען את עמדת העבודה" />;
   if (!session) return null;
   if (role !== "operator" && role !== "admin") {
     return <Forbidden title="אין הרשאה" message="גישה לפאנל העובד מותרת לעובדים בלבד." />;
@@ -224,34 +218,73 @@ export function RequireOperator({ children }: { children: ReactNode }) {
   if (role === "operator" && operator && !operator.is_active) {
     return <Forbidden title="חשבון לא פעיל" message="חשבון העובד שלך אינו פעיל." />;
   }
+  const handleLogout = async () => {
+    if (isAdmin) {
+      await signOut();
+    } else {
+      if (!(await workWindow.close())) return;
+      try {
+        await signOut();
+      } catch {
+        workWindow.logoutFailed();
+        return;
+      }
+    }
+    navigate({ to: "/login" });
+  };
+
+  if (!admitted) {
+    if (!worker || workWindow.phase === "checking") {
+      return <PanelLoading label="מאמת את חלון העבודה" />;
+    }
+    const displaced = workWindow.phase === "displaced";
+    const logoutFailed = workWindow.phase === "logoutFailed";
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-background px-4" dir="rtl">
+        <div role="alert" className="max-w-md space-y-4 text-center">
+          <h1 className="text-xl font-bold">
+            {logoutFailed
+              ? "ההתנתקות נכשלה"
+              : displaced
+                ? "עמדת העבודה הועברה לחלון אחר"
+                : "החיבור לעמדת העבודה הופסק"}
+          </h1>
+          <p className="text-sm text-muted-foreground">
+            {logoutFailed
+              ? "החשבון עדיין מחובר. נסו להתנתק שוב."
+              : displaced
+                ? "העבודה נמשכת בחלון או במכשיר אחר. העברתה לכאן תפסיק את העבודה שם."
+                : "לא ניתן לאמת את חלון העבודה. בדקו את החיבור ונסו שוב."}
+          </p>
+          <Button type="button" onClick={logoutFailed ? handleLogout : workWindow.retry}>
+            {displaced ? "העברת העבודה לכאן" : "נסה שוב"}
+          </Button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <OperatorCtx.Provider value={{ operator, isAdmin, walletBalance, refreshFailed, refresh }}>
-      <OperatorShell signOut={signOut}>{children}</OperatorShell>
+      <OperatorShell handleLogout={handleLogout}>{children}</OperatorShell>
     </OperatorCtx.Provider>
   );
 }
 
 function OperatorShell({
   children,
-  signOut,
+  handleLogout,
 }: {
   children: ReactNode;
-  signOut: () => Promise<void>;
+  handleLogout: () => Promise<void>;
 }) {
   const pathname = useRouterState({ select: (s) => s.location.pathname });
-  const navigate = useNavigate();
   const { operator, isAdmin, walletBalance, refreshFailed, refresh } = useOperator();
   const newSla = useOperatorNewSlaSummary(operator?.id);
 
   const isChatWorkspace = pathname.startsWith("/operator/chat/");
   const isActive = (to: string, exact?: boolean) =>
     exact ? pathname === to : pathname.startsWith(to);
-
-  const handleLogout = async () => {
-    await signOut();
-    navigate({ to: "/login" });
-  };
 
   const statusColor =
     operator?.availability_status === "available"
@@ -262,52 +295,53 @@ function OperatorShell({
 
   return (
     <div
-      className={cn("bg-background flex flex-col", isChatWorkspace ? "h-dvh" : "min-h-screen")}
+      className={cn("panel-shell flex flex-col", isChatWorkspace ? "h-dvh" : "min-h-screen")}
       dir="rtl"
     >
       <SkipLink />
       <ImpersonationBanner />
       <div className="flex flex-1 min-h-0">
-        <aside className="hidden md:flex w-64 shrink-0 flex-col border-l border-border bg-card">
-          <div className="h-16 px-6 flex items-center border-b border-border">
-            <Link to="/operator" className="font-bold text-lg">
-              פאנל עובד
+        <aside className="panel-sidebar">
+          <div className="panel-brand">
+            <Link to="/operator" aria-label="פאנל עובד">
+              <PanelBrand />
             </Link>
           </div>
-          <div className="px-4 py-4 border-b border-border">
-            <div className="text-sm font-medium truncate">
-              {operator?.full_name ?? (isAdmin ? "מנהל מערכת" : "-")}
-            </div>
-            {operator && (
-              <div className="mt-1 space-y-1">
-                <div className="flex items-center gap-2">
-                  <span className={cn("h-2 w-2 rounded-full", statusColor)} />
-                  <span className="text-xs text-muted-foreground">
-                    {operator.availability_status === "available"
-                      ? "זמין"
-                      : operator.availability_status === "busy"
-                        ? "עסוק"
-                        : "לא מחובר"}
-                  </span>
-                </div>
-                <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                  <Coins className="h-3.5 w-3.5" />
-                  <span>{(walletBalance ?? 0).toLocaleString("he-IL")} נקודות</span>
-                </div>
+          <div className="panel-account">
+            <span className="panel-icon" aria-hidden="true">
+              <UserRound className="size-4" />
+            </span>
+            <div className="min-w-0">
+              <div className="text-sm font-medium truncate">
+                {operator?.full_name ?? (isAdmin ? "מנהל מערכת" : "-")}
               </div>
-            )}
+              {operator && (
+                <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1">
+                  <div className="flex items-center gap-2">
+                    <span className={cn("h-2 w-2 rounded-full", statusColor)} />
+                    <span className="text-xs text-muted-foreground">
+                      {operator.availability_status === "available"
+                        ? "זמין"
+                        : operator.availability_status === "busy"
+                          ? "עסוק"
+                          : "לא מחובר"}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                    <Coins className="h-3.5 w-3.5" />
+                    <span>{(walletBalance ?? 0).toLocaleString("he-IL")} נקודות</span>
+                  </div>
+                </div>
+              )}
+            </div>
           </div>
-          <nav className="flex-1 p-4 space-y-1">
+          <nav className="panel-rail-nav" aria-label="ניווט עובד">
             {NAV.map(({ to, label, icon: Icon, exact }) => (
               <Link
                 key={to}
                 to={to}
-                className={cn(
-                  "flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors",
-                  isActive(to, exact)
-                    ? "bg-primary text-primary-foreground"
-                    : "text-muted-foreground hover:bg-accent hover:text-foreground",
-                )}
+                className="panel-rail-link"
+                aria-current={isActive(to, exact) ? "page" : undefined}
               >
                 <span className="flex min-w-0 items-center gap-3">
                   <Icon className="h-4 w-4" />
@@ -332,20 +366,29 @@ function OperatorShell({
         <main
           id="main-content"
           tabIndex={-1}
-          className={cn("flex-1 min-w-0 pb-20 md:pb-0 flex flex-col", isChatWorkspace && "min-h-0")}
+          className={cn("panel-main flex-1 min-w-0 flex flex-col", isChatWorkspace && "min-h-0")}
         >
-          <header className="h-14 border-b border-border bg-card flex items-center justify-between md:justify-end px-4 gap-2 shrink-0">
-            <Button variant="ghost" size="sm" className="md:hidden gap-2" onClick={handleLogout}>
-              <LogOut className="h-4 w-4" />
-              יציאה
-            </Button>
+          <header className="panel-toolbar">
+            <span className="me-auto flex items-center gap-2 text-sm font-semibold">
+              <LayoutDashboard className="size-4 text-primary" aria-hidden="true" />
+              פאנל עובד
+            </span>
             {operator && (
-              <div className="inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs text-muted-foreground">
+              <div className="inline-flex items-center gap-1.5 rounded-full bg-accent px-3 py-1.5 text-xs font-semibold text-accent-foreground">
                 <Coins className="h-3.5 w-3.5" />
                 <span>{(walletBalance ?? 0).toLocaleString("he-IL")} נקודות</span>
               </div>
             )}
             <NotificationBell />
+            <Button
+              variant="ghost"
+              size="sm"
+              className="h-11 px-2 md:hidden"
+              onClick={handleLogout}
+            >
+              <LogOut className="size-4" />
+              יציאה
+            </Button>
           </header>
           {refreshFailed && (
             <div
@@ -361,15 +404,13 @@ function OperatorShell({
           <div className="flex-1 min-h-0">{children}</div>
         </main>
 
-        <nav
-          aria-label="ניווט עובד במובייל"
-          className="md:hidden fixed bottom-0 inset-x-0 bg-card border-t border-border z-40"
-        >
+        <nav aria-label="ניווט עובד במובייל" className="panel-mobile-nav">
           <div className="grid grid-cols-5">
             {NAV.slice(0, 4).map(({ to, label, icon: Icon, exact }) => (
               <Link
                 key={to}
                 to={to}
+                aria-current={isActive(to, exact) ? "page" : undefined}
                 className={cn(
                   "relative flex min-h-14 min-w-0 flex-col items-center justify-center gap-1 text-xs",
                   isActive(to, exact) ? "text-primary" : "text-muted-foreground",
@@ -388,6 +429,7 @@ function OperatorShell({
               <DropdownMenuTrigger asChild>
                 <button
                   type="button"
+                  data-active={NAV.slice(4).some(({ to, exact }) => isActive(to, exact))}
                   className={cn(
                     "flex min-h-14 min-w-0 flex-col items-center justify-center gap-1 text-xs",
                     NAV.slice(4).some(({ to, exact }) => isActive(to, exact))
@@ -420,8 +462,8 @@ function OperatorShell({
 export function ConversationStatusBadge({ status }: { status: string }) {
   const map: Record<string, { label: string; cls: string }> = {
     open: { label: "פתוחה", cls: "bg-primary/10 text-primary" },
-    waiting: { label: "ממתינה", cls: "bg-warning/15 text-warning" },
-    answered: { label: "נענתה", cls: "bg-success/15 text-success" },
+    waiting: { label: "ממתינה", cls: "bg-warning/15 text-warning-ink" },
+    answered: { label: "נענתה", cls: "bg-success/15 text-success-ink" },
     closed: { label: "סגורה", cls: "bg-muted text-muted-foreground" },
     reported: { label: "דווחה", cls: "bg-destructive/15 text-destructive" },
   };

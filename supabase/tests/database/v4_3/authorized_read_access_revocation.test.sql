@@ -67,6 +67,7 @@ SELECT ok(NOT EXISTS (
 SET LOCAL ROLE authenticated;
 SET LOCAL "request.jwt.claim.role" = 'authenticated';
 SET LOCAL "request.jwt.claim.sub" = '00000000-0000-4000-8000-0000000c0103';
+SELECT set_config('request.headers', set_config('fixture.worker_1', jsonb_build_object('x-operator-window', public.acquire_operator_work_window()->>'window_token')::text, true), true) IS NOT NULL;
 SELECT is((SELECT allowed FROM public.get_conversation_read_access('00000000-0000-4000-8000-0000000c3101')), true, 'Assigned non-owner has read access');
 SELECT is((SELECT count(*) FROM public.messages WHERE conversation_id = '00000000-0000-4000-8000-0000000c3101'), 1::bigint, 'Assigned non-owner reads history through RLS');
 SELECT lives_ok($$SELECT * FROM public.get_operator_conversation_client_profile('00000000-0000-4000-8000-0000000c3101')$$, 'Assigned reader uses current-access profile RPC');
@@ -99,10 +100,12 @@ SELECT is((SELECT array_agg(column_name::text COLLATE "default" ORDER BY ordinal
 SET LOCAL ROLE authenticated;
 SELECT results_eq($$SELECT user_id, display_name FROM public.get_conversation_presence('00000000-0000-4000-8000-0000000c3101')$$, $$VALUES ('00000000-0000-4000-8000-0000000c0103'::uuid, 'WP01.5 reader'::text)$$, 'Authorized staff retain the internal presence view');
 SET LOCAL "request.jwt.claim.sub" = '00000000-0000-4000-8000-0000000c0101';
+SET LOCAL request.headers = '{}';
 SELECT results_eq($$SELECT user_id, role, display_name, is_typing FROM public.get_conversation_presence('00000000-0000-4000-8000-0000000c3101')$$, $$VALUES ('00000000-0000-4000-8000-0000000c2101'::uuid, 'character'::text, 'WP01.5 character'::text, true)$$, 'Customer receives a single typing character');
 SELECT is((SELECT count(*) FROM public.conversation_presence_updates WHERE conversation_id='00000000-0000-4000-8000-0000000c3101'),1::bigint,'Conversation reader receives the scoped refresh signal');
 RESET ROLE;
 SET LOCAL "request.jwt.claim.sub" = '00000000-0000-4000-8000-0000000c0103';
+SELECT set_config('request.headers', current_setting('fixture.worker_1'), true) IS NOT NULL;
 
 -- Exercise the RPC as real caller identities, including staff with a retained client role.
 INSERT INTO public.user_roles (user_id, role) VALUES
@@ -113,6 +116,7 @@ SET LOCAL ROLE authenticated;
 SELECT throws_ok($$SELECT public.record_client_app_activity()$$,
   '42501', 'client_context_required', 'Operator cannot publish app activity with a retained client role');
 SET LOCAL "request.jwt.claim.sub" = '00000000-0000-4000-8000-0000000c0104';
+SET LOCAL request.headers = '{}';
 SELECT throws_ok($$SELECT public.record_client_app_activity()$$,
   '42501', 'client_context_required', 'Admin cannot publish app activity with a retained client role');
 SET LOCAL "request.jwt.claim.sub" = '00000000-0000-4000-8000-0000000c0105';
@@ -165,6 +169,7 @@ SELECT ok(
 );
 SET LOCAL ROLE authenticated;
 SET LOCAL "request.jwt.claim.sub" = '00000000-0000-4000-8000-0000000c0103';
+SELECT set_config('request.headers', current_setting('fixture.worker_1'), true) IS NOT NULL;
 SELECT is(
   (SELECT client_online FROM public.get_operator_online_context(ARRAY['00000000-0000-4000-8000-0000000c3101'::uuid])),
   true, 'Assigned reader sees a fresh client heartbeat'
@@ -178,12 +183,14 @@ SELECT is(
   false, 'A known heartbeat becomes offline after two minutes, without any cleanup'
 );
 SET LOCAL "request.jwt.claim.sub" = '00000000-0000-4000-8000-0000000c0101';
+SET LOCAL request.headers = '{}';
 SELECT lives_ok($$SELECT public.record_client_app_activity()$$, 'A client can renew expired activity');
 RESET ROLE;
 
 UPDATE public.discovery_cities SET is_active = false WHERE slug = 'wp03-fixture-city';
 SET LOCAL ROLE authenticated;
 SET LOCAL "request.jwt.claim.sub" = '00000000-0000-4000-8000-0000000c0103';
+SELECT set_config('request.headers', current_setting('fixture.worker_1'), true) IS NOT NULL;
 SELECT results_eq(
   $$SELECT client_age, client_city FROM public.get_operator_online_context(ARRAY['00000000-0000-4000-8000-0000000c3101'::uuid])$$,
   $$VALUES (29, NULL::text)$$, 'Retired cities are not disclosed by the ONLINE projection'
@@ -200,6 +207,7 @@ SELECT is(
   NULL::boolean, 'Confirmed account deletion hides activity even before the profile status changes'
 );
 SET LOCAL "request.jwt.claim.sub" = '00000000-0000-4000-8000-0000000c0101';
+SET LOCAL request.headers = '{}';
 SELECT throws_like($$SELECT public.record_client_app_activity()$$, 'client_account_inactive', 'Confirmed account deletion denies heartbeats');
 RESET ROLE;
 SELECT set_config('wp03.reader_version', (SELECT version::text FROM public.user_conversation_access_versions WHERE user_id = '00000000-0000-4000-8000-0000000c0103'), true);
@@ -207,6 +215,7 @@ UPDATE public.profiles SET status = 'deletion_requested' WHERE user_id = '000000
 SELECT ok((SELECT version FROM public.user_conversation_access_versions WHERE user_id = '00000000-0000-4000-8000-0000000c0103') > current_setting('wp03.reader_version')::bigint, 'Client status change invalidates previously authorized ONLINE context');
 SET LOCAL ROLE authenticated;
 SET LOCAL "request.jwt.claim.sub" = '00000000-0000-4000-8000-0000000c0103';
+SELECT set_config('request.headers', current_setting('fixture.worker_1'), true) IS NOT NULL;
 SELECT results_eq(
   $$SELECT client_age, client_city, client_online FROM public.get_operator_online_context(ARRAY['00000000-0000-4000-8000-0000000c3101'::uuid])$$,
   $$VALUES (NULL::integer, NULL::text, NULL::boolean)$$, 'Client deletion state hides profile context without exposing a deletion reason'
@@ -219,6 +228,7 @@ UPDATE public.profiles SET status = 'active' WHERE user_id = '00000000-0000-4000
 SET LOCAL ROLE authenticated;
 SET LOCAL "request.jwt.claim.role" = 'authenticated';
 SET LOCAL "request.jwt.claim.sub" = '00000000-0000-4000-8000-0000000c0102';
+SELECT set_config('request.headers', jsonb_build_object('x-operator-window', public.acquire_operator_work_window()->>'window_token')::text, true) IS NOT NULL;
 SELECT is(
   (SELECT client_online FROM public.get_operator_online_context(ARRAY['00000000-0000-4000-8000-0000000c3101'::uuid])),
   NULL::boolean, 'Reactivating the profile does not revive pre-deletion activity'
@@ -238,6 +248,7 @@ SELECT ok((SELECT version FROM public.user_conversation_access_versions WHERE us
 SET LOCAL ROLE authenticated;
 SET LOCAL "request.jwt.claim.role" = 'authenticated';
 SET LOCAL "request.jwt.claim.sub" = '00000000-0000-4000-8000-0000000c0103';
+SELECT set_config('request.headers', current_setting('fixture.worker_1'), true) IS NOT NULL;
 SELECT is((SELECT allowed FROM public.get_conversation_read_access('00000000-0000-4000-8000-0000000c3101')), false, 'Revoked assignment denies new reads');
 SELECT is((SELECT count(*) FROM public.messages WHERE conversation_id = '00000000-0000-4000-8000-0000000c3101'), 0::bigint, 'RLS withholds history after revoke');
 SELECT throws_like($$SELECT public.set_conversation_presence('00000000-0000-4000-8000-0000000c3101','operator','reader',true,false)$$, 'conversation_read_forbidden', 'Revoked operator cannot renew presence');
@@ -249,6 +260,7 @@ UPDATE public.operators SET is_active = false WHERE id = '00000000-0000-4000-800
 SET LOCAL ROLE authenticated;
 SET LOCAL "request.jwt.claim.role" = 'authenticated';
 SET LOCAL "request.jwt.claim.sub" = '00000000-0000-4000-8000-0000000c0102';
+SET LOCAL request.headers = '{}';
 SELECT is((SELECT allowed FROM public.get_conversation_read_access('00000000-0000-4000-8000-0000000c3101')), false, 'Inactive operator is denied');
 SELECT is((SELECT count(*) FROM public.customer_info_entries WHERE conversation_id = '00000000-0000-4000-8000-0000000c3101'), 0::bigint, 'CRM author exception does not survive activity revoke');
 SELECT throws_like($$SELECT * FROM public.get_operator_online_context(ARRAY['00000000-0000-4000-8000-0000000c3101'::uuid])$$, 'operator_profile_required', 'Inactive operator cannot query ONLINE context');
@@ -349,9 +361,11 @@ SELECT ok((SELECT version FROM public.user_conversation_access_versions WHERE us
 SET LOCAL ROLE authenticated;
 SET LOCAL "request.jwt.claim.role" = 'authenticated';
 SET LOCAL "request.jwt.claim.sub" = '00000000-0000-4000-8000-0000000c0103';
+SELECT set_config('request.headers', current_setting('fixture.worker_1'), true) IS NOT NULL;
 SELECT throws_ok($$SELECT * FROM public.get_operator_online_context(ARRAY['00000000-0000-4000-8000-0000000c3101'::uuid])$$,
   '42501', 'system_recovery_blocked', 'ONLINE context fails closed under recovery');
 SET LOCAL "request.jwt.claim.sub" = '00000000-0000-4000-8000-0000000c0101';
+SET LOCAL request.headers = '{}';
 SELECT throws_ok($$SELECT public.record_client_app_activity()$$,
   '42501', 'system_recovery_blocked', 'Heartbeat fails closed under recovery');
 RESET ROLE;

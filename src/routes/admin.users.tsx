@@ -44,6 +44,7 @@ import {
   adminSoftDeleteUser,
 } from "@/lib/admin-users.functions";
 import { adminOpenSupportView, adminSendPasswordReset } from "@/lib/impersonation.functions";
+import { usersQuery } from "@/lib/admin-directory-queries";
 import { useAuth } from "@/lib/auth";
 
 export const Route = createFileRoute("/admin/users")({
@@ -87,25 +88,9 @@ function UsersPage() {
     return () => clearTimeout(timeout);
   }, [search]);
 
-  const listQuery = useInfiniteQuery({
-    queryKey: ["admin-users", user?.id, committedSearch, roleFilter, statusFilter],
-    initialPageParam: null as { created_at: string; user_id: string } | null,
-    queryFn: ({ pageParam }) =>
-      listFn({
-        data: {
-          search: committedSearch,
-          role: roleFilter,
-          status: statusFilter,
-          before_created_at: pageParam?.created_at ?? null,
-          before_user_id: pageParam?.user_id ?? null,
-          page_size: 101,
-        },
-      }),
-    getNextPageParam: (page) =>
-      page.length > 100
-        ? { created_at: page[99].created_at, user_id: page[99].user_id }
-        : undefined,
-  });
+  const listQuery = useInfiniteQuery(
+    usersQuery(listFn, user?.id, committedSearch, roleFilter, statusFilter),
+  );
   const rows = listQuery.data?.pages.flatMap((page) => page.slice(0, 100)) ?? [];
   const searchPending = search.trim() !== committedSearch;
 

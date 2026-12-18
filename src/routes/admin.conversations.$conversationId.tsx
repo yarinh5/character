@@ -16,7 +16,8 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { toast } from "sonner";
-import { ArrowRight, FileText, ImagePlus, Info, Send, Smile } from "lucide-react";
+import { ArrowRight, FileText, ImagePlus, Send, Smile } from "lucide-react";
+import { CustomerInfoPanel, useCustomerInfo } from "@/components/chat/CustomerInfoPanel";
 import { useAuth } from "@/lib/auth";
 import { createChatUuid } from "@/lib/chatUuid";
 import { useActiveConversation } from "@/lib/activeConversation";
@@ -208,14 +209,14 @@ function AdminConversation({ conversationId }: { conversationId: string }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const { user } = useAuth();
   const [noteInput, setNoteInput] = useState("");
-  const [customerInfoInput, setCustomerInfoInput] = useState("");
   const [messageInput, setMessageInput] = useState("");
   const [savingNote, setSavingNote] = useState(false);
-  const [savingCustomerInfo, setSavingCustomerInfo] = useState(false);
   const [sendingMessage, setSendingMessage] = useState(false);
   const [takingConversation, setTakingConversation] = useState(false);
   const pendingText = useRef<{ content: string; cycle: string; key: string } | null>(null);
   const [reassignReason, setReassignReason] = useState("");
+  const [transferring, setTransferring] = useState(false);
+  const pendingTransfer = useRef<{ opId: string; reason: string; key: string } | null>(null);
   const [mediaPickerOpen, setMediaPickerOpen] = useState(false);
   const mediaPickerOpener = useRef<HTMLButtonElement>(null);
   const [stickerPickerOpen, setStickerPickerOpen] = useState(false);
@@ -322,7 +323,6 @@ function AdminConversation({ conversationId }: { conversationId: string }) {
         { data: client },
         { data: cprof },
         { data: notes },
-        { data: customerInfo },
         { data: reports },
         { data: charOps },
         { data: currentOperator },
@@ -345,11 +345,6 @@ function AdminConversation({ conversationId }: { conversationId: string }) {
           .eq("conversation_id", conversationId)
           .order("created_at", { ascending: false }),
         supabase
-          .from("customer_info_entries")
-          .select("id, content, created_at, operator_id, created_by_user_id, operators(full_name)")
-          .eq("client_id", conv.client_id)
-          .order("created_at", { ascending: false }),
-        supabase
           .from("reports")
           .select("id, reason, status, created_at")
           .eq("conversation_id", conversationId),
@@ -358,7 +353,11 @@ function AdminConversation({ conversationId }: { conversationId: string }) {
           .select("operator_id, operators(id, full_name, is_active, availability_status)")
           .eq("character_id", conv.character_id),
         user?.id
-          ? supabase.from("operators").select("id, full_name").eq("user_id", user.id).maybeSingle()
+          ? supabase
+              .from("operators")
+              .select("id, full_name, is_active, deleted_at")
+              .eq("user_id", user.id)
+              .maybeSingle()
           : Promise.resolve({ data: null }),
         supabase
           .from("system_settings")
@@ -390,7 +389,6 @@ function AdminConversation({ conversationId }: { conversationId: string }) {
         client,
         cprof,
         notes: notes ?? [],
-        customerInfo: customerInfo ?? [],
         reports: reports ?? [],
         currentOperator,
         concurrencyMode: mode === "warning" || mode === "lock" ? mode : "open",
@@ -401,6 +399,14 @@ function AdminConversation({ conversationId }: { conversationId: string }) {
           .filter((operator): operator is AvailableOperator => Boolean(operator?.is_active)),
       };
     },
+  });
+
+  const customerInfo = useCustomerInfo({
+    conversationId,
+    clientId: data?.conv.id === conversationId ? data.conv.client_id : undefined,
+    userId: user?.id,
+    admin: true,
+    canEdit: !!data?.currentOperator?.is_active && !data.currentOperator.deleted_at,
   });
 
   useEffect(() => {
@@ -607,21 +613,11 @@ function AdminConversation({ conversationId }: { conversationId: string }) {
         },
         () => qc.invalidateQueries({ queryKey: ["admin-conv", conversationId] }),
       )
-      .on(
-        "postgres_changes",
-        {
-          event: "*",
-          schema: "public",
-          table: "customer_info_entries",
-          filter: data?.conv.client_id ? `client_id=eq.${data.conv.client_id}` : undefined,
-        },
-        () => qc.invalidateQueries({ queryKey: ["admin-conv", conversationId] }),
-      )
       .subscribe();
     return () => {
       supabase.removeChannel(ch);
     };
-  }, [conversationId, data?.conv.client_id, qc]);
+  }, [conversationId, qc]);
 
   useEffect(() => {
     if (!scrollRef.current || loadingOlderRef.current) return;
@@ -636,45 +632,67 @@ function AdminConversation({ conversationId }: { conversationId: string }) {
   }, [messages.length]);
 
   const reassign = async (opId: string, enteredReason: string) => {
+    if (transferring) return;
     const reason = enteredReason.trim();
     if (reason.length < 3) {
       toast.error("יש להזין סיבה להעברת הטיפול.");
       return;
     }
-    const { data: receipt, error } = await supabase.rpc("admin_reassign_conversation", {
-      _conversation_id: conversationId,
-      _operator_id: opId,
-      _reason: reason,
-    });
-    if (error) {
-      toast.error("עדכון שיוך legacy נכשל: " + error.message);
-      return;
-    }
-    const transfer = receipt as {
-      conversation_id?: string;
-      cycle_id?: string;
-      operator_id?: string;
-    } | null;
-    if (
-      transfer?.conversation_id !== conversationId ||
-      transfer.operator_id !== opId ||
-      !transfer.cycle_id
-    ) {
+    const intent =
+      pendingTransfer.current?.opId === opId && pendingTransfer.current.reason === reason
+        ? pendingTransfer.current
+        : { opId, reason, key: createChatUuid() };
+    pendingTransfer.current = intent;
+    setTransferring(true);
+    try {
+      const { data: receipt, error } = await supabase.rpc("admin_reassign_conversation_once", {
+        _conversation_id: conversationId,
+        _operator_id: opId,
+        _reason: reason,
+        _idempotency_key: intent.key,
+      });
+      if (error?.message.includes("admin_transfer_superseded")) {
+        pendingTransfer.current = null;
+        setReassignReason("");
+        qc.invalidateQueries({ queryKey: ["admin-conv", conversationId] });
+        toast.error("הטיפול כבר הועבר שוב. השיוך הנוכחי נשמר.");
+        return;
+      }
+      if (error) {
+        toast.error("העברת הטיפול נכשלה: " + error.message);
+        return;
+      }
+      const transfer = receipt as {
+        conversation_id?: string;
+        cycle_id?: string;
+        operator_id?: string;
+      } | null;
+      if (
+        transfer?.conversation_id !== conversationId ||
+        transfer.operator_id !== opId ||
+        !transfer.cycle_id
+      ) {
+        toast.error("לא התקבל אישור להעברת הטיפול");
+        return;
+      }
+      pendingTransfer.current = null;
+      qc.setQueryData<typeof data>(
+        ["admin-conv", conversationId, user?.id],
+        (current) =>
+          current && {
+            ...current,
+            conv: { ...current.conv, assigned_operator_id: opId },
+            ownedCycleId: opId === current.currentOperator?.id ? transfer.cycle_id! : null,
+          },
+      );
+      setReassignReason("");
+      toast.success("הטיפול הועבר ותועד");
+      qc.invalidateQueries({ queryKey: ["admin-conv", conversationId] });
+    } catch {
       toast.error("לא התקבל אישור להעברת הטיפול");
-      return;
+    } finally {
+      setTransferring(false);
     }
-    qc.setQueryData<typeof data>(
-      ["admin-conv", conversationId, user?.id],
-      (current) =>
-        current && {
-          ...current,
-          conv: { ...current.conv, assigned_operator_id: opId },
-          ownedCycleId: opId === current.currentOperator?.id ? transfer.cycle_id! : null,
-        },
-    );
-    setReassignReason("");
-    toast.success("הטיפול הועבר ותועד");
-    qc.invalidateQueries({ queryKey: ["admin-conv", conversationId] });
   };
 
   const takeConversation = async () => {
@@ -724,7 +742,14 @@ function AdminConversation({ conversationId }: { conversationId: string }) {
               late_claim_expires_at: late_claim_expires_at ?? null,
               operators: { id: operator_id, full_name: operator_name },
             },
-            currentOperator: { id: operator_id, full_name: operator_name },
+            currentOperator: {
+              id: operator_id,
+              full_name: operator_name,
+              // Takeover alone does not grant access to edit internal records.
+              is_active:
+                current.currentOperator?.id === operator_id && current.currentOperator.is_active,
+              deleted_at: current.currentOperator?.deleted_at ?? null,
+            },
             ownedCycleId: cycle_id,
             lock: null,
           },
@@ -856,28 +881,6 @@ function AdminConversation({ conversationId }: { conversationId: string }) {
     qc.invalidateQueries({ queryKey: ["admin-conv", conversationId] });
   };
 
-  const saveCustomerInfo = async () => {
-    const text = customerInfoInput.trim();
-    if (!text || savingCustomerInfo || !user || !data) return;
-    if (!data.currentOperator?.id) {
-      toast.error("כדי לשמור מידע לקוח צריך רשומת עובד פעילה לאדמין הזה.");
-      return;
-    }
-    setSavingCustomerInfo(true);
-    const { error } = await supabase.rpc("admin_add_customer_info_entry", {
-      _conversation_id: conversationId,
-      _content: text,
-    });
-    setSavingCustomerInfo(false);
-    if (error) {
-      toast.error("שמירת מידע לקוח נכשלה");
-      return;
-    }
-    setCustomerInfoInput("");
-    toast.success("מידע הלקוח נשמר");
-    qc.invalidateQueries({ queryKey: ["admin-conv", conversationId] });
-  };
-
   const deadline = data?.conv.late_claim_expires_at ?? data?.conv.inactivity_expires_at;
   const [clock, setClock] = useState(Date.now);
   useEffect(() => {
@@ -907,7 +910,7 @@ function AdminConversation({ conversationId }: { conversationId: string }) {
     data.ownedCycleId && deadline && Date.parse(deadline) > clock ? data.ownedCycleId : null;
   const composerDisabled =
     sendingMessage || !ownedCycleId || Boolean(lockHeldByOther) || data.conv.status === "closed";
-  const canSendMedia =
+  const canSendSticker =
     Boolean(data.conv.inactivity_expires_at) &&
     data.availableOps.some((operator) => operator.id === data.currentOperator?.id);
 
@@ -1082,7 +1085,7 @@ function AdminConversation({ conversationId }: { conversationId: string }) {
                       variant="outline"
                       className="h-10 w-10 shrink-0"
                       onClick={() => setMediaPickerOpen(true)}
-                      disabled={composerDisabled || !canSendMedia}
+                      disabled={composerDisabled}
                       title="בחירת מדיה"
                       ref={mediaPickerOpener}
                       aria-label="בחירת מדיה"
@@ -1095,7 +1098,7 @@ function AdminConversation({ conversationId }: { conversationId: string }) {
                       variant="outline"
                       className="h-10 w-10 shrink-0"
                       onClick={() => setStickerPickerOpen(true)}
-                      disabled={composerDisabled || !canSendMedia}
+                      disabled={composerDisabled || !canSendSticker}
                       title="בחירת סטיקר"
                       aria-label="בחירת סטיקר"
                     >
@@ -1148,12 +1151,17 @@ function AdminConversation({ conversationId }: { conversationId: string }) {
                 <Input
                   id="admin-transfer-reason"
                   className="mb-2 mt-1"
+                  disabled={transferring}
                   value={reassignReason}
                   onChange={(event) => setReassignReason(event.target.value)}
                   placeholder="לדוגמה: העברה לפי החלטת מנהל"
                   maxLength={500}
                 />
-                <Select onValueChange={(opId) => void reassign(opId, reassignReason)}>
+                <Select
+                  value=""
+                  disabled={transferring}
+                  onValueChange={(opId) => void reassign(opId, reassignReason)}
+                >
                   <SelectTrigger>
                     <SelectValue placeholder="בחר עובד לקבלת הטיפול" />
                   </SelectTrigger>
@@ -1273,49 +1281,7 @@ function AdminConversation({ conversationId }: { conversationId: string }) {
             </CardContent>
           </Card>
 
-          <Card>
-            <CardHeader>
-              <CardTitle className="text-sm flex items-center gap-2">
-                <Info className="h-4 w-4" /> מידע פנימי על הלקוח
-              </CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-3">
-              <div className="space-y-2">
-                <Textarea
-                  value={customerInfoInput}
-                  onChange={(e) => setCustomerInfoInput(e.target.value)}
-                  placeholder="לדוגמה: רווק, עובד בהייטק, אוהב ספורט..."
-                  rows={2}
-                  maxLength={2000}
-                  className="resize-none text-sm"
-                />
-                <Button
-                  onClick={saveCustomerInfo}
-                  disabled={savingCustomerInfo || !customerInfoInput.trim()}
-                  size="sm"
-                  className="w-full"
-                >
-                  {savingCustomerInfo ? "שומר..." : "שמור מידע"}
-                </Button>
-              </div>
-              <div className="space-y-2 max-h-64 overflow-y-auto">
-                {data.customerInfo.length === 0 && (
-                  <p className="text-xs text-muted-foreground text-center py-2">
-                    אין מידע פנימי עדיין
-                  </p>
-                )}
-                {data.customerInfo.map((entry) => (
-                  <div key={entry.id} className="text-xs p-2 rounded bg-muted">
-                    <div className="text-muted-foreground mb-1">
-                      {entry.operators?.full_name ?? "מנהל"} ·{" "}
-                      {new Date(entry.created_at).toLocaleString("he-IL")}
-                    </div>
-                    <div className="whitespace-pre-wrap break-words">{entry.content}</div>
-                  </div>
-                ))}
-              </div>
-            </CardContent>
-          </Card>
+          <CustomerInfoPanel info={customerInfo} />
 
           {data.reports.length > 0 && (
             <Card>
@@ -1339,27 +1305,28 @@ function AdminConversation({ conversationId }: { conversationId: string }) {
           )}
         </div>
       </div>
-      {ownedCycleId && canSendMedia && (
-        <>
-          <OperatorMediaPicker
-            key={`media-${ownedCycleId}`}
-            expectedCycleId={ownedCycleId}
-            actor="admin"
-            conversationId={conversationId}
-            open={mediaPickerOpen}
-            onOpenChange={setMediaPickerOpen}
-            returnFocusRef={mediaPickerOpener}
-          />
-          <StickerPicker
-            key={`sticker-${ownedCycleId}`}
-            expectedCycleId={ownedCycleId}
-            conversationId={conversationId}
-            open={stickerPickerOpen}
-            onOpenChange={setStickerPickerOpen}
-            role="admin"
-            onSent={handleStickerSent}
-          />
-        </>
+      {ownedCycleId && (
+        <OperatorMediaPicker
+          key={`media-${ownedCycleId}`}
+          expectedCycleId={ownedCycleId}
+          actor="admin"
+          conversationId={conversationId}
+          characterId={data.conv.character_id}
+          open={mediaPickerOpen}
+          onOpenChange={setMediaPickerOpen}
+          returnFocusRef={mediaPickerOpener}
+        />
+      )}
+      {ownedCycleId && canSendSticker && (
+        <StickerPicker
+          key={`sticker-${ownedCycleId}`}
+          expectedCycleId={ownedCycleId}
+          conversationId={conversationId}
+          open={stickerPickerOpen}
+          onOpenChange={setStickerPickerOpen}
+          role="admin"
+          onSent={handleStickerSent}
+        />
       )}
     </div>
   );

@@ -17,6 +17,7 @@ import { supabase } from "@/integrations/supabase/client";
 import type { Database } from "@/integrations/supabase/types";
 import { useMediaViewUrl } from "@/hooks/useMediaViewUrl";
 import { signedMediaUploadUrl } from "@/lib/signed-browser-storage-url";
+import { MediaFolderFilter, type MediaFolder } from "@/components/operator/OperatorMediaPicker";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -434,6 +435,7 @@ export function CharacterMediaDialog({
     {},
   );
   const [selectedTagId, setSelectedTagId] = useState("all");
+  const [folder, setFolder] = useState<MediaFolder>("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [tagToDelete, setTagToDelete] = useState<MediaTag | null>(null);
   const [assetToHardDelete, setAssetToHardDelete] = useState<MediaAsset | null>(null);
@@ -446,7 +448,9 @@ export function CharacterMediaDialog({
         _character_id: character.id,
       });
       if (error) throw error;
-      return data ?? [];
+      return (data ?? []).filter(
+        (asset) => asset.is_global || asset.character_ids.includes(character.id),
+      );
     },
   });
   const tagsQuery = useQuery({
@@ -467,13 +471,16 @@ export function CharacterMediaDialog({
     () =>
       assets.filter(
         (asset) =>
+          (folder !== "global" || asset.is_global) &&
+          (folder !== "character" || asset.character_ids.includes(character.id)) &&
           (selectedTagId === "all" || assetTags(asset).some((tag) => tag.id === selectedTagId)) &&
           (!normalizedSearch ||
             (asset.display_name ?? "").toLocaleLowerCase().includes(normalizedSearch)),
       ),
-    [assets, normalizedSearch, selectedTagId],
+    [assets, character.id, folder, normalizedSearch, selectedTagId],
   );
-  const hasActiveFilters = selectedTagId !== "all" || normalizedSearch.length > 0;
+  const hasActiveFilters =
+    folder !== "all" || selectedTagId !== "all" || normalizedSearch.length > 0;
   const assetsInitialLoading = assetsQuery.isLoading && assetsQuery.data === undefined;
   const tagsInitialLoading = tagsQuery.isLoading && tagsQuery.data === undefined;
   const assetsRefreshing = assetsQuery.isFetching && assetsQuery.data !== undefined;
@@ -482,6 +489,7 @@ export function CharacterMediaDialog({
   useEffect(() => {
     setSearchQuery("");
     setSelectedTagId("all");
+    setFolder("all");
     setNewTagName("");
     setTagDrafts({});
     setTagToDelete(null);
@@ -995,6 +1003,7 @@ export function CharacterMediaDialog({
           )}
         </section>
 
+        <MediaFolderFilter value={folder} onChange={setFolder} />
         <div className="relative min-w-0 sm:max-w-md">
           <Search className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
           <Input
@@ -1127,6 +1136,7 @@ export function CharacterMediaDialog({
                 onClick={() => {
                   setSearchQuery("");
                   setSelectedTagId("all");
+                  setFolder("all");
                 }}
               >
                 איפוס מסננים

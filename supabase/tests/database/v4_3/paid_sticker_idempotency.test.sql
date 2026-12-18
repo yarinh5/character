@@ -131,7 +131,7 @@ SET
   lifetime_earned = EXCLUDED.lifetime_earned,
   lifetime_spent = EXCLUDED.lifetime_spent;
 
-SELECT plan(21);
+SELECT plan(28);
 
 SET LOCAL ROLE authenticated;
 SET LOCAL "request.jwt.claim.role" = 'authenticated';
@@ -147,14 +147,73 @@ SELECT throws_like(
 );
 
 SET LOCAL "request.jwt.claim.sub" = '00000000-0000-4000-8000-000000000301';
+SELECT is_empty($$ SELECT 1 FROM public.get_conversation_stickers('00000000-0000-4000-8000-000000004401')
+  WHERE sticker_id = '00000000-0000-4000-8000-000000008801' $$, 'A legacy non-gift item is not a Client purchase option');
+SELECT throws_like(
+  $$ SELECT public.send_client_sticker_message('00000000-0000-4000-8000-000000004401', '00000000-0000-4000-8000-000000008801',
+    '00000000-0000-4000-8000-000000009909', 7) $$,
+  'sticker_not_available', 'A stale catalog cannot create a non-gift payout');
+RESET ROLE;
+UPDATE public.stickers SET price_credits = 0 WHERE id = '00000000-0000-4000-8000-000000008801';
+SET LOCAL ROLE authenticated;
+SELECT is_empty($$ SELECT 1 FROM public.get_conversation_stickers('00000000-0000-4000-8000-000000004401')
+  WHERE sticker_id = '00000000-0000-4000-8000-000000008801' $$, 'No zero-price item in the Client picker');
+SELECT throws_like(
+  $$ SELECT public.send_client_sticker_message('00000000-0000-4000-8000-000000004401', '00000000-0000-4000-8000-000000008801',
+    '00000000-0000-4000-8000-000000009905') $$,
+  'sticker_not_available', 'A legacy request cannot send a free sticker');
+SELECT throws_like(
+  $$ SELECT public.send_client_sticker_message('00000000-0000-4000-8000-000000004401', '00000000-0000-4000-8000-000000008801',
+    '00000000-0000-4000-8000-000000009906', 0) $$,
+  'sticker_not_available', 'A quoted zero cannot enable a free purchase');
+RESET ROLE;
+SELECT is_empty($$ SELECT 1 FROM private.sticker_send_attempts WHERE conversation_id =
+  '00000000-0000-4000-8000-000000004401' $$, 'Rejected requests do not reserve payment or send keys');
+UPDATE public.stickers SET price_credits = 7, is_gift = true WHERE id = '00000000-0000-4000-8000-000000008801';
+SET LOCAL ROLE authenticated;
+SELECT results_eq($$ SELECT price_credits FROM public.get_conversation_stickers('00000000-0000-4000-8000-000000004401')
+  WHERE sticker_id = '00000000-0000-4000-8000-000000008801' $$, $$ VALUES (7) $$, 'The priced Gift is available for confirmation');
+RESET ROLE;
+
+-- A settled receipt from before the change. No production function may mint a
+-- new legacy payout now; retain the original charge, payout and retry assertions.
+UPDATE public.stickers SET is_gift = false WHERE id = '00000000-0000-4000-8000-000000008801';
+DO $legacy$
+DECLARE
+  _conversation uuid := '00000000-0000-4000-8000-000000004401';
+  _item uuid := '00000000-0000-4000-8000-000000008801';
+  _client uuid := '00000000-0000-4000-8000-000000000301';
+  _worker uuid := '00000000-0000-4000-8000-000000000401';
+  _operator uuid := '00000000-0000-4000-8000-000000002401';
+  _message uuid;
+  _debit uuid;
+  _payout uuid;
+BEGIN
+  INSERT INTO public.messages(conversation_id, sender_type, sender_id, content)
+    VALUES (_conversation, 'client', _client, '[sticker]') RETURNING id INTO _message;
+  UPDATE public.credit_wallets SET balance = 13, lifetime_spent = 7 WHERE user_id = _client;
+  UPDATE public.credit_wallets SET balance = 7, lifetime_earned = 7 WHERE user_id = _worker;
+  INSERT INTO public.credit_transactions(user_id, amount, balance_after, type, reason, message_id)
+    VALUES (_client, -7, 13, 'sticker_spend', 'paid_sticker_send', _message) RETURNING id INTO _debit;
+  INSERT INTO public.credit_transactions(user_id, amount, balance_after, type, reason, message_id)
+    VALUES (_worker, 7, 7, 'sticker_payout', 'paid_sticker_payout', _message) RETURNING id INTO _payout;
+  INSERT INTO public.message_stickers(message_id, sticker_id, sticker_name_snapshot,
+    collection_name_snapshot, price_credits_snapshot, payer_client_id,
+    charged_transaction_id, payout_operator_id, payout_transaction_id)
+    VALUES (_message, _item, 'V4-3 paid sticker', 'V4-3 paid stickers', 7, _client, _debit, _operator, _payout);
+  INSERT INTO private.sticker_send_attempts(actor_user_id, actor_kind, conversation_id,
+    sticker_id, idempotency_key, request_fingerprint, message_id, status,
+    price_credits_snapshot, charged_transaction_id, payout_operator_id, payout_transaction_id)
+    VALUES (_client, 'client', _conversation, _item, '00000000-0000-4000-8000-000000009901',
+      format('sticker:client:%s:%s', _conversation, _item), _message, 'succeeded', 7, _debit, _operator, _payout);
+  PERFORM set_config('v4_3.legacy_message', _message::text, true);
+END;
+$legacy$;
+SET LOCAL ROLE authenticated;
 SELECT set_config(
   'v4_3.first_send_response',
-  public.send_client_sticker_message(
-    '00000000-0000-4000-8000-000000004401'::uuid,
-    '00000000-0000-4000-8000-000000008801'::uuid,
-    '00000000-0000-4000-8000-000000009901'::uuid
-  )::text,
-  TRUE
+  public.send_client_sticker_message('00000000-0000-4000-8000-000000004401', '00000000-0000-4000-8000-000000008801',
+    '00000000-0000-4000-8000-000000009901')::text, true
 );
 SELECT set_config(
   'v4_3.retry_send_response',
@@ -167,8 +226,8 @@ SELECT set_config(
 );
 SELECT is(
   (current_setting('v4_3.first_send_response')::jsonb ->> 'already_sent')::boolean,
-  FALSE,
-  'Eligible owner creates a paid sticker message'
+  TRUE,
+  'Owner can still retrieve a pre-transition paid sticker receipt'
 );
 SELECT is(
   (current_setting('v4_3.retry_send_response')::jsonb ->> 'already_sent')::boolean,
@@ -176,7 +235,7 @@ SELECT is(
   'Retry with the same idempotency key returns the original send'
 );
 SELECT ok(
-  (current_setting('v4_3.first_send_response')::jsonb -> 'message' ->> 'id') IS NOT NULL
+  (current_setting('v4_3.first_send_response')::jsonb -> 'message' ->> 'id') = current_setting('v4_3.legacy_message')
     AND (current_setting('v4_3.retry_send_response')::jsonb -> 'message' ->> 'id') IS NOT NULL,
   'First send and retry both return a message ID'
 );
@@ -274,6 +333,7 @@ WHERE id = '00000000-0000-4000-8000-000000006601';
 
 SET LOCAL ROLE authenticated;
 SET LOCAL "request.jwt.claim.sub" = '00000000-0000-4000-8000-000000000401';
+SELECT set_config('request.headers', jsonb_build_object('x-operator-window', public.acquire_operator_work_window()->>'window_token')::text, true) IS NOT NULL;
 SELECT lives_ok(
   $$SELECT public.send_operator_sticker_message('00000000-0000-4000-8000-000000004401',
     '00000000-0000-4000-8000-000000008801', '00000000-0000-4000-8000-000000009903',
@@ -300,6 +360,7 @@ UPDATE public.stickers SET is_gift = true, price_credits = 100
 WHERE id = '00000000-0000-4000-8000-000000008801';
 SET LOCAL ROLE authenticated;
 SET LOCAL "request.jwt.claim.sub" = '00000000-0000-4000-8000-000000000301';
+SET LOCAL request.headers = '{}';
 SELECT is(public.send_client_sticker_message('00000000-0000-4000-8000-000000004401',
   '00000000-0000-4000-8000-000000008801', '00000000-0000-4000-8000-000000009901')->'message'->>'id',
   current_setting('v4_3.first_send_response')::jsonb->'message'->>'id',

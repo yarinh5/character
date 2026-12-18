@@ -17,3 +17,19 @@
 - Change: registration inputs, submit button, navigation/legal links and consent labels now have a 44px minimum height. Registration fields also have stable `name` and `autocomplete` values. Registration behavior and server admission were not changed.
 - Verification: focused public-entry/registration tests 15/15, full Vitest 790/790, typecheck, changed-file lint and format, and client/SSR build passed. A 375x812 in-app browser measurement after the edit found all three text inputs, the submit button and all four visible links at 44px; consent labels measured 88px and 44px. The document did not scroll horizontally, and the screenshot showed no overlap. The server used loopback-only placeholders; no credentials were submitted and no account was created. The updated build's local Worker returned `/register` HTTP 200 with a rendered heading, named email field and `autocomplete="new-password"`, without the app error boundary. The temporary Vite/Worker servers and browser tab were stopped/closed.
 - Remaining: live registration/Auth, protected mobile journeys, keyboard/disconnection states and integrated Product acceptance are still open. The Vite development SSR error described in `wp12-acceptance-status.md` is separate; local Worker rendering is not deployment acceptance.
+
+## 2026-12-16 — Login and protected panels
+
+The visual update gives the three RTL workspaces shared navigation, loading states and typography. The client discovery screen emphasizes character portraits. The operator dashboard prioritizes the queue and work metrics. The admin panel starts fetching the first users and clients pages after admin access is confirmed. Opening either page reuses its existing account-scoped query.
+
+The login dialog closes on a backdrop click, its close button or Escape. Initial keyboard focus lands on the heading. After password acceptance the dialog shows a transition message while the existing role check resolves and the router opens the appropriate panel.
+
+| Local browser check                                                    | Desktop (1440 × 900) | Mobile emulation (390 × 844) |
+| ---------------------------------------------------------------------- | -------------------- | ---------------------------- |
+| Client password login, discovery data and direct reload                | Passed               | Passed                       |
+| Operator password login, dashboard data and direct reload              | Passed               | Passed                       |
+| Admin password login, dashboard data, direct reload and directory rows | Passed               | Passed                       |
+
+Each run started in a fresh Chromium context and read data from the local Supabase stack. All six reached their role's panel without the page-load error or a horizontal scrollbar. The visual comparison below uses fixed demonstration data for comparable screenshots.
+
+![Client, operator and admin panels before and after on desktop and mobile](./panel-design-comparison.png)

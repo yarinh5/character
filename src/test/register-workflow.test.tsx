@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { CloserRegistration } from "@/components/closer/CloserRegistration";
@@ -161,7 +161,9 @@ describe("registration wizard", () => {
     button("אישה").focus();
     await user.keyboard("{Enter}");
     await screen.findByRole("button", { name: "נשים" });
-    expect(screen.getByRole("heading", { name: "עם מי היית רוצה לדבר?" })).toHaveFocus();
+    // The new step renders before its effect transfers keyboard focus.
+    const title = screen.getByRole("heading", { name: "עם מי היית רוצה לדבר?" });
+    await waitFor(() => expect(title).toHaveFocus());
     expect(screen.getByText("שלב 2 מתוך 5")).toBeInTheDocument();
     fireEvent.click(button(/חזרה/));
     expect(button("אישה")).toHaveAttribute("aria-pressed", "true");

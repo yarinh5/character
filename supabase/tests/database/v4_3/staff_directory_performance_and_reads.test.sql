@@ -39,6 +39,7 @@ $$;
 SET LOCAL ROLE authenticated;
 SET LOCAL "request.jwt.claim.role" = 'authenticated';
 SELECT set_config('request.jwt.claim.sub', md5('directory-user-1')::uuid::text, true);
+SELECT set_config('request.headers', set_config('fixture.worker_1', jsonb_build_object('x-operator-window', public.acquire_operator_work_window()->>'window_token')::text, true), true) IS NOT NULL;
 SELECT results_eq($$SELECT conversation_id FROM public.get_staff_conversation_directory_page(true,'A20 Oldest client')$$,
   $$VALUES (md5('directory-chat-305')::uuid)$$,'assigned operator finds the client beyond 300');
 SELECT results_eq($$SELECT conversation_id FROM public.get_staff_conversation_directory_page(true,'oldest city')$$,
@@ -67,11 +68,13 @@ $$,$$VALUES (305::bigint,305::bigint)$$,'all 305 authorized rows appear once acr
 SELECT throws_like($$SELECT * FROM public.get_staff_conversation_directory_page(false)$$,
   'admin_required','an operator cannot read the admin directory');
 SELECT set_config('request.jwt.claim.sub', md5('directory-user-5')::uuid::text, true);
+SELECT set_config('request.headers', set_config('fixture.worker_2', jsonb_build_object('x-operator-window', public.acquire_operator_work_window()->>'window_token')::text, true), true) IS NOT NULL;
 SELECT is((SELECT count(*) FROM public.get_staff_conversation_directory_page(true,'A20 Oldest client')),0::bigint,
   'another operator cannot discover the matching unassigned client');
 SELECT is((SELECT count(*) FROM public.get_staff_conversation_directory_page(true)),0::bigint,
   'the batched unfiltered directory has no rows for a staff member without assignments');
 SELECT set_config('request.jwt.claim.sub', md5('directory-user-2')::uuid::text, true);
+SET LOCAL request.headers = '{}';
 SELECT results_eq($$SELECT conversation_id FROM public.get_staff_conversation_directory_page(false,'A20 Oldest client')$$,
   $$VALUES (md5('directory-chat-305')::uuid)$$,'admin finds the client beyond 200');
 RESET ROLE;
@@ -85,10 +88,12 @@ INSERT INTO public.operator_point_transactions (operator_id,amount,balance_after
   (md5('directory-operator-1')::uuid,-2,11.5,'correction','synthetic correction');
 SET LOCAL ROLE authenticated;
 SELECT set_config('request.jwt.claim.sub', md5('directory-user-1')::uuid::text, true);
+SELECT set_config('request.headers', current_setting('fixture.worker_1'), true) IS NOT NULL;
 SELECT results_eq($$SELECT points,scored_messages FROM public.get_operator_performance_months(
   md5('directory-operator-1')::uuid,date_trunc('month',current_date)::date)$$,
   $$VALUES (13.5::numeric,2::bigint)$$,'gift, adjustment and correction are separate from qualifying replies');
 SELECT set_config('request.jwt.claim.sub', md5('directory-user-5')::uuid::text, true);
+SELECT set_config('request.headers', current_setting('fixture.worker_2'), true) IS NOT NULL;
 SELECT is((SELECT count(*) FROM public.get_operator_performance_months(md5('directory-operator-1')::uuid,
   date_trunc('month',current_date)::date)),0::bigint,'another operator cannot read the first operator’s totals');
 RESET ROLE;
@@ -98,6 +103,7 @@ VALUES (md5('directory-read-message')::uuid, md5('directory-chat-1')::uuid, 'cli
         md5('directory-user-3')::uuid,'Synthetic unread');
 SET LOCAL ROLE authenticated;
 SELECT set_config('request.jwt.claim.sub', md5('directory-user-1')::uuid::text, true);
+SELECT set_config('request.headers', current_setting('fixture.worker_1'), true) IS NOT NULL;
 SELECT is((SELECT unread_count FROM public.get_my_conversation_unread_counts(ARRAY[md5('directory-chat-1')::uuid])),
   1,'incoming message starts unread');
 SELECT public.mark_conversation_read(md5('directory-chat-1')::uuid,'operator');

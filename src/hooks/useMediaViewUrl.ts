@@ -6,6 +6,7 @@ export type MediaViewKind =
   | "message_attachment"
   | "message_sticker"
   | "conversation_sticker"
+  | "reward_sticker"
   | "admin_sticker_preview"
   | "reserved_preview"
   | "admin_asset_preview"
@@ -36,8 +37,13 @@ export function useMediaViewUrl(
   const accessGenerationRef = useRef(accessGeneration);
   accessGenerationRef.current = accessGeneration;
   const retriedRef = useRef(false);
+  const ephemeralUrl = useRef<string | null>(null);
 
   const load = useCallback(async () => {
+    if (ephemeralUrl.current) {
+      URL.revokeObjectURL(ephemeralUrl.current);
+      ephemeralUrl.current = null;
+    }
     if (!targetId || !enabled) {
       setState({ status: "idle", url: null });
       return;
@@ -56,7 +62,7 @@ export function useMediaViewUrl(
             ? conversationId
               ? { kind, conversation_id: conversationId, sticker_id: targetId }
               : null
-            : kind === "admin_sticker_preview"
+            : kind === "admin_sticker_preview" || kind === "reward_sticker"
               ? { kind, sticker_id: targetId }
               : kind === "reserved_preview"
                 ? { kind, reservation_id: targetId }
@@ -74,6 +80,13 @@ export function useMediaViewUrl(
     )
       return;
 
+    if (kind === "message_attachment" && !error && data instanceof Blob && data.size > 0) {
+      // A final fractional second cannot be represented by a signed Storage URL.
+      const url = URL.createObjectURL(new Blob([data], { type: "image/webp" }));
+      ephemeralUrl.current = url;
+      setState({ status: "ready", url });
+      return;
+    }
     const response = (data ?? {}) as ViewUrlResponse;
     const url = signedMediaViewUrl(response.url);
     if (error || !url || typeof response.expires_at !== "string") {
@@ -89,6 +102,10 @@ export function useMediaViewUrl(
     void load();
     return () => {
       requestVersionRef.current += 1;
+      if (ephemeralUrl.current) {
+        URL.revokeObjectURL(ephemeralUrl.current);
+        ephemeralUrl.current = null;
+      }
     };
   }, [load]);
 

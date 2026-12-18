@@ -68,6 +68,28 @@ export function useOperatorNewSlaSummary(operatorId?: string | null) {
   return { ...query, summary: query.data ?? EMPTY_SLA_SUMMARY };
 }
 
+// Only conversations is published and RLS-filtered for this audience.
+// Re-read the authorized queue, never use row contents as an access grant.
+export function watchQueueAssignments(name: string, refresh: () => void) {
+  let scheduled: ReturnType<typeof setTimeout> | undefined;
+  let disposed = false;
+  const channel = supabase
+    .channel(name)
+    .on("postgres_changes", { event: "*", schema: "public", table: "conversations" }, () => {
+      if (disposed || scheduled !== undefined) return;
+      scheduled = setTimeout(() => {
+        scheduled = undefined;
+        refresh();
+      }, 250);
+    })
+    .subscribe();
+  return () => {
+    disposed = true;
+    clearTimeout(scheduled);
+    void supabase.removeChannel(channel);
+  };
+}
+
 export function useOperatorNewQueue(operatorId?: string | null) {
   const queryClient = useQueryClient();
   const [claimingId, setClaimingId] = useState<string | null>(null);
@@ -93,28 +115,7 @@ export function useOperatorNewQueue(operatorId?: string | null) {
       void queryClient.invalidateQueries({ queryKey: ["operator-new-sla-summary", operatorId] });
     };
 
-    const channel = supabase
-      .channel(`operator-new-sla-${operatorId}`)
-      .on(
-        "postgres_changes",
-        { event: "*", schema: "public", table: "conversation_work_items" },
-        refreshQueue,
-      )
-      .on(
-        "postgres_changes",
-        { event: "*", schema: "public", table: "conversation_handling_cycles" },
-        refreshQueue,
-      )
-      .on(
-        "postgres_changes",
-        { event: "*", schema: "public", table: "operator_client_blocks" },
-        refreshQueue,
-      )
-      .subscribe();
-
-    return () => {
-      void supabase.removeChannel(channel);
-    };
+    return watchQueueAssignments(`operator-new-sla-${operatorId}`, refreshQueue);
   }, [operatorId, queryClient]);
 
   const claimConversation = async (workItemId: string): Promise<ClaimResult> => {
