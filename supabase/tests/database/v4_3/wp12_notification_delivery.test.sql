@@ -70,5 +70,23 @@ SELECT is(count(*),2::bigint,'Distinct inbox keys stay distinct') FROM public.no
 WHERE user_id='a7000000-0000-4000-8000-000000000003' AND title='dedupe';
 SELECT is(count(*),2::bigint,'Distinct analytics keys stay distinct') FROM public.analytics_events
 WHERE actor_user_id='a7000000-0000-4000-8000-000000000003' AND event_name='new_available';
+
+-- Competing heartbeats must not wait for each other's rows after allocation.
+WITH body AS (
+  SELECT pg_get_functiondef('public.operator_heartbeat()'::regprocedure) AS def
+), positions AS (
+  SELECT strpos(def,'private.return_stale_work_items_to_new(_operator_id)') AS stale,
+         strpos(def,'FOR NO KEY UPDATE') AS own_row,
+         strpos(def,'private.allocate_new_conversations(50, _operator_id)') AS allocate
+  FROM body
+)
+SELECT ok(stale > 0 AND stale < own_row AND own_row < allocate,
+  'Heartbeat reserves its own row between stale-cycle recovery and cross-worker allocation')
+FROM positions;
+SELECT ok(
+  (SELECT prosrc LIKE '%FOR UPDATE OF conversation SKIP LOCKED%'
+      AND prosrc LIKE '%FOR UPDATE OF operator SKIP LOCKED%'
+   FROM pg_proc WHERE oid='private.allocate_new_conversations(integer,uuid)'::regprocedure),
+  'Allocator never waits on another heartbeat owner or a locked conversation');
 SELECT * FROM finish();
 ROLLBACK;
