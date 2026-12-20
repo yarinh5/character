@@ -132,6 +132,60 @@ const baselineSql = `SELECT json_build_object(
   'storage', (SELECT count(*) FROM storage.objects)
 );`;
 
+// Model the second allocator holding our caller's row. While heartbeat is
+// waiting it must not own the other worker: that would complete a wait cycle.
+async function heartbeatLockOrder(observer, a, b, worker, ownerId, otherId) {
+  await a.ok(`BEGIN; SELECT id FROM public.operators WHERE id=${quote(ownerId)} FOR UPDATE;`);
+  await worker.begin(b);
+  const pending = b.json("SELECT public.operator_heartbeat();");
+  pending.catch(() => {});
+  try {
+    const deadline = Date.now() + 5000;
+    let waiting = false;
+    while (Date.now() < deadline) {
+      waiting = await observer.json(`SELECT to_json(${a.pid} = ANY(pg_blocking_pids(${b.pid}))); `);
+      if (waiting) break;
+      await delay(25);
+    }
+    assert.equal(waiting, true, "heartbeat waits for its own operator row");
+    const unlocked = await a.ok(
+      `SELECT id FROM public.operators WHERE id=${quote(otherId)} FOR UPDATE NOWAIT;`,
+    );
+    assert.deepEqual(unlocked, [otherId], "other operator is free while heartbeat waits");
+  } finally {
+    await a.ok("ROLLBACK;");
+    await pending.catch(() => {});
+    await b.ok("ROLLBACK;");
+  }
+  const result = await pending;
+  assert.equal(result.operator_id, ownerId);
+  assert.equal(result.presence_status, "online");
+  assert.equal(result.allocated_work_items, 1, "resumes the pending allocation exactly once");
+  console.log("PASS: heartbeat waits before allocating across operators, no retries.");
+}
+
+// The send path checks an operator FK while a stale sweep holds this row.
+// Both lock probes run on a different backend; neither may wait or retry.
+async function cycleOperatorReference(a, b, conversation, owner) {
+  const row = `FROM public.operators WHERE id=${quote(owner)}`;
+  await a.ok("BEGIN;");
+  try {
+    const result = await a.json(`SELECT private.finish_handling_cycle(
+      conversation_id, operator_id, 'timeout', now() + interval '1 day', id)
+      FROM public.conversation_handling_cycles
+      WHERE conversation_id=${quote(conversation)} AND ended_at IS NULL;`);
+    assert.equal(result.released, true);
+    const reference = await b.query(`SELECT id ${row} FOR KEY SHARE NOWAIT;`);
+    assert.equal(reference.sqlstate, "00000", "concurrent notification FK can reference operator");
+    assert.deepEqual(reference.lines, [owner]);
+    const writer = await b.query(`SELECT id ${row} FOR NO KEY UPDATE NOWAIT;`);
+    assert.equal(writer.sqlstate, "55P03", "concurrent operator writers remain excluded");
+  } finally {
+    await a.ok("ROLLBACK;");
+  }
+  console.log("PASS: cycle timeout admits operator references and excludes concurrent writers.");
+}
+
 async function scenario(observer, label, reversed) {
   const ids = Object.fromEntries(
     [
@@ -182,6 +236,16 @@ async function scenario(observer, label, reversed) {
     const winner = reversed ? ids.operator2 : ids.operator1;
     const firstWorker = await acquireWorkerWindow(a, reversed ? ids.user2 : ids.user1);
     const secondWorker = await acquireWorkerWindow(b, reversed ? ids.user1 : ids.user2);
+    if (binding.engineId && baseline.migrations.includes("20261218170000")) {
+      await heartbeatLockOrder(
+        observer,
+        a,
+        b,
+        secondWorker,
+        reversed ? ids.operator1 : ids.operator2,
+        winner,
+      );
+    }
     await firstWorker.begin(a);
     await secondWorker.begin(b);
     for (const actor of [a, b]) {
@@ -220,6 +284,9 @@ async function scenario(observer, label, reversed) {
     assert.equal(retry.already_claimed, true);
     assert.equal(retry.work_item_id, first.work_item_id);
     await a.ok("COMMIT;");
+    if (binding.engineId && baseline.migrations.includes("20261220152000")) {
+      await cycleOperatorReference(a, b, ids.conversation, winner);
+    }
     const state = await observer.json(`SELECT json_build_object(
       'items',(SELECT count(*) FROM public.conversation_work_items WHERE conversation_id=${quote(ids.conversation)}),
       'responsible',(SELECT responsible_operator_id FROM public.conversation_work_items WHERE id=${quote(ids.item)}),

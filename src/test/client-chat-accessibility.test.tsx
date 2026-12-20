@@ -20,7 +20,8 @@ const realtime = vi.hoisted(() => ({
   pendingMessages: null as null | Promise<{ data: unknown[]; error: { message: string } | null }>,
   message: null as null | ((payload: { eventType: string; new: unknown }) => void),
   status: null as null | ((status: string) => void),
-  system: null as null | ((payload: { extension: string; status: string }) => void),
+  signal: null as null | ((event: string, payload: { id: string; content?: string }) => void),
+  subscribe: vi.fn(),
 }));
 
 vi.mock("@tanstack/react-router", () => ({
@@ -100,8 +101,23 @@ vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 vi.mock("@/integrations/supabase/client", () => {
   const channel = {
     on: vi.fn((type: string, _filter: unknown, callback: (...args: unknown[]) => void) => {
-      if (type === "system") realtime.system = callback as typeof realtime.system;
-      if (type === "postgres_changes") realtime.message = callback as typeof realtime.message;
+      if (type === "broadcast") {
+        const event = (_filter as { event: string }).event;
+        const prev = realtime.signal;
+        realtime.signal = (key, payload) => {
+          if (key === event) callback({ payload });
+          else prev?.(key, payload);
+        };
+        // Publish just the hint after the fixture's database row is visible.
+        realtime.message = ({ eventType, new: value }) => {
+          const row = value as { id: string; handling_sequence?: number };
+          const rows = realtime.messages as (typeof row)[];
+          const index = rows.findIndex((item) => item.id === row.id);
+          if (index < 0) rows.push({ handling_sequence: rows.length + 1, ...row });
+          else rows[index] = { ...rows[index], ...row };
+          realtime.signal?.(eventType, { id: row.id });
+        };
+      }
       return channel;
     }),
     subscribe: vi.fn((callback?: (status: string) => void) => {
@@ -173,7 +189,7 @@ vi.mock("@/integrations/supabase/client", () => {
                 (ascending ? 1 : -1),
             );
           return (
-            realtime.pendingMessages ??
+            (afterSequence === undefined ? realtime.pendingMessages : null) ??
             Promise.resolve({ data: sorted.slice(0, size), error: null })
           );
         },
@@ -222,7 +238,10 @@ vi.mock("@/integrations/supabase/client", () => {
           };
         return Promise.resolve({ data: null, error: null });
       }),
-      channel: () => channel,
+      channel: (name: string, config: unknown) => {
+        realtime.subscribe(name, config);
+        return channel;
+      },
       removeChannel: vi.fn(),
     },
   };
@@ -253,7 +272,7 @@ beforeEach(() => {
   realtime.pendingMessages = null;
   realtime.message = null;
   realtime.status = null;
-  realtime.system = null;
+  realtime.signal = null;
 });
 
 function renderChat(strict = false) {
@@ -269,6 +288,56 @@ function renderChat(strict = false) {
 }
 
 describe("client chat accessibility regressions", () => {
+  it("rechecks an empty ordered page once when a private insert precedes row visibility", async () => {
+    renderChat();
+    await screen.findByRole("textbox", { name: "הודעה" });
+    const row = {
+      id: "early",
+      handling_sequence: 1,
+      conversation_id: "conversation-a",
+      sender_type: "operator",
+      content: "visible after first read",
+      is_read: false,
+      created_at: "2026-11-27T10:00:00.000Z",
+    };
+    await act(async () => {
+      realtime.signal?.("INSERT", { id: row.id });
+    });
+    expect(screen.queryByText(row.content)).not.toBeInTheDocument();
+    realtime.messages = [row];
+    await screen.findByText(row.content);
+    expect(screen.getAllByText(row.content)).toHaveLength(1);
+    await waitFor(() => expect(io.executedRead).toHaveBeenCalledTimes(1));
+  });
+
+  it("never renders a signal body and recovers ordered rows on reconnect or duplicate hints", async () => {
+    renderChat();
+    await screen.findByRole("textbox", { name: "הודעה" });
+    expect(realtime.subscribe).toHaveBeenCalledWith("client-chat:client-a:conversation-a", {
+      config: { private: true },
+    });
+    act(() => realtime.signal?.("INSERT", { id: "unknown", content: "untrusted body" }));
+    const row = {
+      id: "verified",
+      handling_sequence: 1,
+      conversation_id: "conversation-a",
+      sender_type: "operator",
+      content: "verified text",
+      is_read: false,
+      created_at: "2026-11-27T10:00:00.000Z",
+    };
+    realtime.messages = [row];
+    act(() => {
+      realtime.signal?.("INSERT", { id: row.id });
+      realtime.signal?.("INSERT", { id: row.id });
+      window.dispatchEvent(new Event("online"));
+    });
+    await screen.findByText(row.content);
+    expect(screen.queryByText("untrusted body")).not.toBeInTheDocument();
+    expect(screen.getAllByText(row.content)).toHaveLength(1);
+    await waitFor(() => expect(io.executedRead).toHaveBeenCalledTimes(1));
+  });
+
   it("bounds read-summary refreshes during a receipt burst without losing a later update", async () => {
     const row = {
       id: "receipt-burst",
@@ -291,11 +360,11 @@ describe("client chat accessibility regressions", () => {
         realtime.message?.({ eventType: "UPDATE", new: { ...row, is_read: true } });
       }
     });
-    expect(screen.getByText("נראה")).toBeInTheDocument();
+    expect(await screen.findByText("נראה")).toBeInTheDocument();
     await waitFor(() => expect(fetchReadSummary).toHaveBeenCalledTimes(1));
 
     act(() => realtime.message?.({ eventType: "UPDATE", new: { ...row, is_read: false } }));
-    expect(screen.getByText("נשלח")).toBeInTheDocument();
+    expect(await screen.findByText("נשלח")).toBeInTheDocument();
     await waitFor(() => expect(fetchReadSummary).toHaveBeenCalledTimes(2));
   });
 
@@ -531,7 +600,7 @@ describe("client chat accessibility regressions", () => {
     expect(await screen.findByText("Message before initial load")).toBeInTheDocument();
   });
 
-  it("reconciles a message missed before postgres changes became ready", async () => {
+  it("reconciles a message missed before the private channel became ready", async () => {
     renderChat();
     await screen.findByRole("textbox", { name: "הודעה" });
     realtime.messages = [
@@ -552,7 +621,6 @@ describe("client chat accessibility regressions", () => {
     expect(screen.queryByText("Catch-up message")).not.toBeInTheDocument();
     act(() => {
       realtime.status?.("SUBSCRIBED");
-      realtime.system?.({ extension: "postgres_changes", status: "ok" });
     });
     expect(await screen.findByText("Catch-up message")).toBeInTheDocument();
   });
@@ -578,7 +646,6 @@ describe("client chat accessibility regressions", () => {
     act(() => {
       realtime.message?.({ eventType: "INSERT", new: rows[123] });
       realtime.status?.("SUBSCRIBED");
-      realtime.system?.({ extension: "postgres_changes", status: "ok" });
     });
     await waitFor(() => expect(screen.getAllByText(/^Replay row /)).toHaveLength(124));
     expect(screen.getAllByText(/^Replay row /).map((node) => node.textContent)).toEqual(
@@ -623,7 +690,6 @@ describe("client chat accessibility regressions", () => {
     realtime.messages = [{ ...row, is_read: true }];
     act(() => {
       realtime.status?.("SUBSCRIBED");
-      realtime.system?.({ extension: "postgres_changes", status: "ok" });
     });
     expect(await screen.findByText("נראה")).toBeInTheDocument();
     expect(screen.getAllByText("Read after disconnect")).toHaveLength(1);
