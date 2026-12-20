@@ -71,6 +71,34 @@ WHERE user_id='a7000000-0000-4000-8000-000000000003' AND title='dedupe';
 SELECT is(count(*),2::bigint,'Distinct analytics keys stay distinct') FROM public.analytics_events
 WHERE actor_user_id='a7000000-0000-4000-8000-000000000003' AND event_name='new_available';
 
+-- Both event types are hints, not a second copy of chat content.
+INSERT INTO public.characters(id,name,is_active,is_visible,availability_status)
+VALUES ('a7000000-0000-4000-8000-000000000004','WP12 probe',true,true,'available');
+INSERT INTO public.conversations(id,client_id,character_id,status)
+VALUES ('a7000000-0000-4000-8000-000000000005','a7000000-0000-4000-8000-000000000003',
+  'a7000000-0000-4000-8000-000000000004','open');
+INSERT INTO public.messages(id,conversation_id,sender_type,sender_id,content)
+VALUES ('a7000000-0000-4000-8000-000000000006','a7000000-0000-4000-8000-000000000005',
+  'client','a7000000-0000-4000-8000-000000000003','Synthetic private text');
+UPDATE public.messages SET is_read=true WHERE id='a7000000-0000-4000-8000-000000000006';
+SET LOCAL "realtime.topic" = 'client-chat:a7000000-0000-4000-8000-000000000003:a7000000-0000-4000-8000-000000000005';
+SELECT is(array_agg(event ORDER BY event),ARRAY['INSERT','UPDATE']::text[],
+  'Only the message id is broadcast for inserts and updates')
+FROM realtime.messages WHERE topic=realtime.topic() AND private AND extension='broadcast'
+AND payload='{"id":"a7000000-0000-4000-8000-000000000006"}'::jsonb;
+SET LOCAL ROLE authenticated;
+SET LOCAL "request.jwt.claims" = '{"role":"authenticated","sub":"a7000000-0000-4000-8000-000000000003"}';
+SELECT is(count(*),2::bigint,'Owner can receive chat hints for the current topic')
+FROM realtime.messages WHERE topic=realtime.topic();
+SET LOCAL "request.jwt.claims" = '{"role":"authenticated","sub":"a7000000-0000-4000-8000-000000000002"}';
+SELECT is(count(*),0::bigint,'Another subscriber cannot receive chat hints')
+FROM realtime.messages WHERE topic=realtime.topic();
+SET LOCAL "request.jwt.claims" = '{"role":"authenticated","sub":"a7000000-0000-4000-8000-000000000003"}';
+SET LOCAL "realtime.topic" = 'client-chat:a7000000-0000-4000-8000-000000000003:a7000000-0000-4000-8000-000000000099';
+SELECT is(count(*),0::bigint,'Different conversation topic cannot read the hints')
+FROM realtime.messages WHERE topic='client-chat:a7000000-0000-4000-8000-000000000003:a7000000-0000-4000-8000-000000000005';
+RESET ROLE;
+
 -- Competing heartbeats must not wait for each other's rows after allocation.
 WITH body AS (
   SELECT pg_get_functiondef('public.operator_heartbeat()'::regprocedure) AS def

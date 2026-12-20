@@ -307,8 +307,8 @@ function ClientChat({
 
   // Realtime
   useEffect(() => {
+    if (!user?.id) return;
     let disposed = false;
-    let joined = false;
     let summaryTimer: ReturnType<typeof setTimeout> | undefined;
     let summaryEventVersion = 0;
     const scheduleReadSummary = () => {
@@ -342,6 +342,7 @@ function ClientChat({
         setMessages((prev) => mergeMessagesById(prev, rows));
         if (rows.some((row) => row.sender_type !== "client") && rows.length)
           void markRead(rows.at(-1)!.id).catch(() => undefined);
+        else if (rows.length) scheduleReadSummary();
       },
       () => disposed,
       () => toast.error("שגיאה בטעינת הודעות"),
@@ -367,53 +368,74 @@ function ClientChat({
         );
       }
     };
-    const channel = supabase
-      .channel(`chat-${conversationId}`)
-      .on(
-        "postgres_changes",
-        {
-          event: "*",
-          schema: "public",
-          table: "messages",
-          filter: `conversation_id=eq.${conversationId}`,
-        },
-        (payload) => {
-          if (disposed || payload.eventType === "DELETE") return;
-          const newMsg = payload.new as Msg;
-          shouldStickToBottomRef.current = isNearScrollBottom(scrollRef.current);
-          setMessages((prev) => {
-            if (payload.eventType === "UPDATE") {
-              return prev.map((m) => (m.id === newMsg.id ? { ...m, ...newMsg } : m));
-            }
-            return mergeMessagesById(prev, [newMsg]);
-          });
-          if (payload.eventType !== "UPDATE") {
-            void hydrateMessageDecorations(newMsg).then((hydrated) => {
-              setMessages((prev) => mergeMessagesById(prev, [hydrated]));
-            });
+    // The private channel only invalidates. RLS and the ordered replay cursor
+    // decide which messages can enter the UI, including a gap before the hint.
+    const updates = new Set<string>();
+    let updateTimer: ReturnType<typeof setTimeout> | undefined;
+    let readingUpdates = false;
+    const flushUpdates = async () => {
+      updateTimer = undefined;
+      if (readingUpdates || disposed) return;
+      readingUpdates = true;
+      try {
+        while (updates.size && !disposed) {
+          const ids = Array.from(updates).slice(0, MESSAGE_PAGE_SIZE);
+          for (const id of ids) updates.delete(id);
+          const { data, error } = await supabase
+            .from("messages")
+            .select("*")
+            .eq("conversation_id", conversationId)
+            .in("id", ids);
+          if (disposed) return;
+          if (error) {
+            void refreshDisplayedReceipts();
+            continue;
           }
-          if (payload.eventType === "INSERT" && newMsg.sender_type !== "client") {
-            void markRead(newMsg.id).catch(() => undefined);
-          } else {
-            scheduleReadSummary();
-          }
-        },
-      )
-      .on("system", {}, (payload: { extension?: string; status?: string }) => {
-        if (joined && payload.extension === "postgres_changes" && payload.status === "ok") {
-          void reconcileMessages();
-          void refreshDisplayedReceipts();
+          const byId = new Map((data ?? []).map((row) => [row.id, row]));
+          setMessages((prev) =>
+            prev.map((m) => {
+              const row = byId.get(m.id);
+              return row ? { ...m, ...row } : m;
+            }),
+          );
         }
+      } finally {
+        readingUpdates = false;
+      }
+    };
+    const catchUp = () => {
+      if (disposed) return;
+      reconcileMessages();
+      void refreshDisplayedReceipts();
+    };
+    const channel = supabase
+      .channel(`client-chat:${user.id}:${conversationId}`, { config: { private: true } })
+      .on("broadcast", { event: "INSERT" }, () => {
+        if (disposed) return;
+        shouldStickToBottomRef.current = isNearScrollBottom(scrollRef.current);
+        reconcileMessages();
+      })
+      .on("broadcast", { event: "UPDATE" }, ({ payload }) => {
+        if (disposed || typeof payload?.id !== "string") return;
+        updates.add(payload.id);
+        if (!readingUpdates && updateTimer === undefined)
+          updateTimer = setTimeout(flushUpdates, 25);
+        scheduleReadSummary();
       })
       .subscribe((status) => {
-        joined = status === "SUBSCRIBED";
+        if (status === "SUBSCRIBED") catchUp();
       });
+    window.addEventListener("online", catchUp);
+    window.addEventListener("focus", catchUp);
     return () => {
       disposed = true;
+      window.removeEventListener("online", catchUp);
+      window.removeEventListener("focus", catchUp);
+      clearTimeout(updateTimer);
       clearTimeout(summaryTimer);
       supabase.removeChannel(channel);
     };
-  }, [conversationId, replay]);
+  }, [conversationId, replay, user?.id]);
 
   // Auto-scroll only on initial load or when the user is already at the bottom.
   useEffect(() => {
