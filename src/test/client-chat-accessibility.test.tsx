@@ -288,6 +288,28 @@ function renderChat(strict = false) {
 }
 
 describe("client chat accessibility regressions", () => {
+  it("rechecks an empty ordered page once when a private insert precedes row visibility", async () => {
+    renderChat();
+    await screen.findByRole("textbox", { name: "הודעה" });
+    const row = {
+      id: "early",
+      handling_sequence: 1,
+      conversation_id: "conversation-a",
+      sender_type: "operator",
+      content: "visible after first read",
+      is_read: false,
+      created_at: "2026-11-27T10:00:00.000Z",
+    };
+    await act(async () => {
+      realtime.signal?.("INSERT", { id: row.id });
+    });
+    expect(screen.queryByText(row.content)).not.toBeInTheDocument();
+    realtime.messages = [row];
+    await screen.findByText(row.content);
+    expect(screen.getAllByText(row.content)).toHaveLength(1);
+    await waitFor(() => expect(io.executedRead).toHaveBeenCalledTimes(1));
+  });
+
   it("never renders a signal body and recovers ordered rows on reconnect or duplicate hints", async () => {
     renderChat();
     await screen.findByRole("textbox", { name: "הודעה" });

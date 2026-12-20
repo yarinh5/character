@@ -324,6 +324,8 @@ function ClientChat({
           .catch(() => undefined);
       }, 100);
     };
+    const pendingInserts = new Set<string>();
+    let visibilityTimer: ReturnType<typeof setTimeout> | undefined;
     const reconcileMessages = replay.connect<Msg>(
       async (after) => {
         const { data, error } = await supabase
@@ -336,7 +338,18 @@ function ClientChat({
           .order("handling_sequence", { ascending: true })
           .limit(MESSAGE_PAGE_SIZE);
         if (error) throw error;
-        return (data ?? []) as Msg[];
+        const rows = (data ?? []) as Msg[];
+        for (const row of rows) pendingInserts.delete(row.id);
+        // An INSERT hint may arrive before the first authorized read sees the row.
+        // Check once more after draining the page, never poll an inaccessible ID.
+        if (!disposed && rows.length < MESSAGE_PAGE_SIZE && pendingInserts.size) {
+          pendingInserts.clear();
+          visibilityTimer ??= setTimeout(() => {
+            visibilityTimer = undefined;
+            if (!disposed) reconcileMessages();
+          }, 100);
+        }
+        return rows;
       },
       (rows) => {
         setMessages((prev) => mergeMessagesById(prev, rows));
@@ -410,8 +423,9 @@ function ClientChat({
     };
     const channel = supabase
       .channel(`client-chat:${user.id}:${conversationId}`, { config: { private: true } })
-      .on("broadcast", { event: "INSERT" }, () => {
+      .on("broadcast", { event: "INSERT" }, ({ payload }) => {
         if (disposed) return;
+        if (typeof payload?.id === "string") pendingInserts.add(payload.id);
         shouldStickToBottomRef.current = isNearScrollBottom(scrollRef.current);
         reconcileMessages();
       })
@@ -431,6 +445,7 @@ function ClientChat({
       disposed = true;
       window.removeEventListener("online", catchUp);
       window.removeEventListener("focus", catchUp);
+      clearTimeout(visibilityTimer);
       clearTimeout(updateTimer);
       clearTimeout(summaryTimer);
       supabase.removeChannel(channel);
