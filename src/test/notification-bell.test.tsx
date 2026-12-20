@@ -26,6 +26,7 @@ type Reply<T> = { data: T; error: unknown; count?: number | null };
 
 type TestChannel = {
   name: string;
+  options?: unknown;
   handlers: Record<string, () => void>;
   on: ReturnType<typeof vi.fn>;
   subscribe: ReturnType<typeof vi.fn>;
@@ -116,9 +117,10 @@ vi.mock("@/integrations/supabase/client", () => ({
       };
       return query;
     },
-    channel: (name: string) => {
+    channel: (name: string, options?: unknown) => {
       const channel = {
         name,
+        options,
         handlers: {},
         on: vi.fn(),
         subscribe: vi.fn(),
@@ -186,6 +188,52 @@ beforeEach(() => {
 });
 
 describe("NotificationBell", () => {
+  it("reads at the start and end of a queue burst and cancels pending work on logout", async () => {
+    vi.useFakeTimers();
+    try {
+      const view = render(<NotificationBell />);
+      await act(async () => vi.advanceTimersByTimeAsync(1));
+      const signal = io.channels[0].handlers.QUEUE;
+      act(() => signal());
+      await act(async () => vi.advanceTimersByTimeAsync(200));
+      expect(io.readUnreadCount).toHaveBeenCalledTimes(2);
+      await act(async () => vi.advanceTimersByTimeAsync(2200));
+      expect(io.readUnreadCount).toHaveBeenCalledTimes(3);
+      act(() => signal());
+      io.auth.userId = null;
+      view.rerender(<NotificationBell />);
+      await act(async () => vi.advanceTimersByTimeAsync(3000));
+      expect(io.readUnreadCount).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("coalesces a burst and drains changes received during the refresh", async () => {
+    const pending = deferred<Reply<NotificationRow[] | null>>();
+    io.readNotifications
+      .mockResolvedValueOnce({ data: [unreadA], error: null })
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValue({ data: [readB], error: null });
+    render(<NotificationBell />);
+    openBell();
+    expect(await screen.findByText(unreadA.title)).toBeInTheDocument();
+    const channel = io.channels[0];
+    act(() => {
+      for (let i = 0; i < 100; i++) channel.handlers.INSERT();
+    });
+    await waitFor(() => expect(io.readNotifications).toHaveBeenCalledTimes(2));
+    act(() => {
+      for (let i = 0; i < 100; i++) channel.handlers.UPDATE();
+    });
+    await act(async () => pending.resolve({ data: [unreadA], error: null }));
+    expect(await screen.findByText(readB.title)).toBeInTheDocument();
+    expect(io.readNotifications).toHaveBeenCalledTimes(3);
+    expect(io.readUnreadCount).toHaveBeenCalledTimes(3);
+    expect(channel.options).toEqual({ config: { private: true } });
+    expect(channel.on).toHaveBeenCalledWith("broadcast", { event: "INSERT" }, expect.any(Function));
+  });
+
   it("shows seven-minute wait alerts as active or resolved without forcing read state", async () => {
     io.readNotifications.mockResolvedValue({
       data: [

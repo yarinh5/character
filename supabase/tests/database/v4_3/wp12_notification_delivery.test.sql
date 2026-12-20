@@ -1,0 +1,74 @@
+BEGIN;
+CREATE EXTENSION IF NOT EXISTS pgtap WITH SCHEMA extensions;
+SET LOCAL search_path = extensions, public, pg_catalog;
+SELECT no_plan();
+
+SELECT ok(NOT EXISTS (SELECT FROM pg_publication_tables WHERE pubname='supabase_realtime'
+  AND schemaname='public' AND tablename='notifications'), 'Bell rows do not queue ahead of chat messages');
+SELECT ok(EXISTS (SELECT FROM pg_publication_tables WHERE pubname='supabase_realtime'
+  AND schemaname='public' AND tablename='messages'), 'Message replication stays enabled');
+INSERT INTO public.notifications(user_id,type,title,body)
+SELECT 'a7000000-0000-4000-8000-000000000001','new_message','Test','Private text'
+FROM generate_series(1,3);
+UPDATE public.notifications SET is_read=true WHERE user_id='a7000000-0000-4000-8000-000000000001';
+SELECT is(count(*),3::bigint,'No rows collapsed in the inbox') FROM public.notifications
+WHERE user_id='a7000000-0000-4000-8000-000000000001' AND is_read;
+SELECT is(array_agg(event ORDER BY event), ARRAY['INSERT','UPDATE']::text[],
+  'One private signal per statement and owner; no content in the payload')
+FROM realtime.messages WHERE topic='notif-a7000000-0000-4000-8000-000000000001'
+  AND private AND extension='broadcast' AND payload - 'id' = '{}'::jsonb;
+SET LOCAL ROLE authenticated;
+SET LOCAL "request.jwt.claims" = '{"role":"authenticated","sub":"a7000000-0000-4000-8000-000000000001"}';
+SET LOCAL "realtime.topic" = 'notif-a7000000-0000-4000-8000-000000000001';
+SELECT is(count(*),2::bigint,'Owner receives both signals') FROM realtime.messages
+WHERE topic='notif-a7000000-0000-4000-8000-000000000001';
+SET LOCAL "request.jwt.claims" = '{"role":"authenticated","sub":"a7000000-0000-4000-8000-000000000002"}';
+SELECT is(count(*),0::bigint,'Foreign subscriber cannot read signals') FROM realtime.messages
+WHERE topic='notif-a7000000-0000-4000-8000-000000000001';
+RESET ROLE;
+INSERT INTO auth.users (id,aud,role,email,email_confirmed_at,raw_app_meta_data,raw_user_meta_data)
+VALUES ('a7000000-0000-4000-8000-000000000003','authenticated','authenticated','wp12-alerts@example.invalid',now(),'{}','{}');
+DO $$
+BEGIN
+  FOR i IN 1..20 LOOP
+    INSERT INTO public.notifications(user_id,type,title,link)
+    VALUES ('a7000000-0000-4000-8000-000000000003',
+      CASE WHEN i%2=0 THEN 'new_message' ELSE 'new_available' END, 'test', '/operator/chat/test');
+  END LOOP;
+END;
+$$;
+SELECT is(count(*),20::bigint,'Every queue notification remains in the inbox') FROM public.notifications
+WHERE user_id='a7000000-0000-4000-8000-000000000003' AND title='test';
+SELECT is(count(*),1::bigint,'Queue fan-out is bounded across separate insert statements')
+FROM realtime.messages WHERE topic='notif-a7000000-0000-4000-8000-000000000003'
+AND event='QUEUE' AND private AND extension='broadcast' AND payload - 'id' = '{}'::jsonb;
+
+-- Replaying a semantic key must return the existing ID, not just suppress a row.
+DO $test$
+DECLARE
+  _actor uuid := 'a7000000-0000-4000-8000-000000000003';
+  _meta jsonb;
+BEGIN
+  FOR i IN 1..2 LOOP
+    _meta := jsonb_build_object('dedupe_key', 'wp12-key-' || i);
+    PERFORM public.create_notification(_actor, 'new_available', 'dedupe', _metadata => _meta);
+    PERFORM private.create_analytics_event('new_available', _actor, 'operator', _metadata => _meta);
+  END LOOP;
+END;
+$test$;
+SELECT is(public.create_notification('a7000000-0000-4000-8000-000000000003',
+    'new_available', 'dedupe', _metadata => '{"dedupe_key":"wp12-key-1"}'),
+  (SELECT id FROM public.notifications WHERE user_id='a7000000-0000-4000-8000-000000000003'
+    AND type='new_available' AND metadata->>'dedupe_key'='wp12-key-1'),
+  'Inbox retry returns the same notification');
+SELECT is(private.create_analytics_event('new_available',
+    'a7000000-0000-4000-8000-000000000003', 'operator', _metadata => '{"dedupe_key":"wp12-key-1"}'),
+  (SELECT id FROM public.analytics_events WHERE event_name='new_available'
+    AND metadata->>'dedupe_key'='wp12-key-1'),
+  'Analytics retry returns the same event');
+SELECT is(count(*),2::bigint,'Distinct inbox keys stay distinct') FROM public.notifications
+WHERE user_id='a7000000-0000-4000-8000-000000000003' AND title='dedupe';
+SELECT is(count(*),2::bigint,'Distinct analytics keys stay distinct') FROM public.analytics_events
+WHERE actor_user_id='a7000000-0000-4000-8000-000000000003' AND event_name='new_available';
+SELECT * FROM finish();
+ROLLBACK;

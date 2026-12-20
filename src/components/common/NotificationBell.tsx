@@ -143,35 +143,49 @@ export function NotificationBell() {
     if (!identityId) return;
 
     void fetchItems();
+    let scheduled: ReturnType<typeof setTimeout> | undefined;
+    let running = false;
+    let dirty = false;
+    // Bound the wait from the first signal. Changes during a read get a trailing read.
+    const invalidate = () => {
+      if (generationRef.current !== generation) return;
+      dirty = true;
+      if (scheduled !== undefined || running) return;
+      scheduled = setTimeout(async () => {
+        scheduled = undefined;
+        dirty = false;
+        running = true;
+        try {
+          await fetchItems();
+        } finally {
+          running = false;
+          if (dirty) invalidate();
+        }
+      }, 150);
+    };
+
+    let trailing: ReturnType<typeof setTimeout> | undefined;
+    const queueChanged = () => {
+      if (generationRef.current !== generation) return;
+      invalidate();
+      // The server emits the first signal in each two-second window. Always
+      // reconcile that window, even if no subsequent event arrives.
+      clearTimeout(trailing);
+      trailing = setTimeout(invalidate, 2000);
+    };
     const channel = supabase
-      .channel(`notif-${identityId}`)
-      .on(
-        "postgres_changes",
-        {
-          event: "INSERT",
-          schema: "public",
-          table: "notifications",
-          filter: `user_id=eq.${identityId}`,
-        },
-        () => {
-          void fetchItems();
-        },
-      )
-      .on(
-        "postgres_changes",
-        {
-          event: "UPDATE",
-          schema: "public",
-          table: "notifications",
-          filter: `user_id=eq.${identityId}`,
-        },
-        () => {
-          void fetchItems();
-        },
-      )
-      .subscribe();
+      .channel(`notif-${identityId}`, { config: { private: true } })
+      .on("broadcast", { event: "INSERT" }, invalidate)
+      .on("broadcast", { event: "UPDATE" }, invalidate)
+      .on("broadcast", { event: "QUEUE" }, queueChanged)
+      .subscribe((status) => {
+        // Include changes between the initial fetch and joining, and after reconnects.
+        if (status === "SUBSCRIBED") invalidate();
+      });
 
     return () => {
+      clearTimeout(scheduled);
+      clearTimeout(trailing);
       if (generationRef.current === generation) {
         generationRef.current += 1;
         requestRef.current += 1;
