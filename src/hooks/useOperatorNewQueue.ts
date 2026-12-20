@@ -90,6 +90,35 @@ export function watchQueueAssignments(name: string, refresh: () => void) {
   };
 }
 
+async function fetchNewQueue() {
+  // The gateway can cap a successful RPC response. Use the first page's
+  // actual length and the server's stable pending_since / work-item order.
+  const read = () => supabase.rpc("get_operator_new_queue", undefined, { count: "exact" });
+  const { data, count, error } = await read();
+  if (error) throw error;
+  if (!data || count === null || data.length > count) throw new Error("queue_count_missing");
+  const size = data.length;
+  if (size === count) return data as OperatorNewQueueItem[];
+  if (!size) throw new Error("queue_page_missing");
+
+  const items = data.slice() as OperatorNewQueueItem[];
+  const seen = new Set(items.map((row) => row.work_item_id));
+  while (items.length < count) {
+    const end = Math.min(items.length + size, count);
+    const page = await read().range(items.length, end - 1);
+    if (page.error) throw page.error;
+    if (page.count !== count || page.data?.length !== end - items.length) {
+      throw new Error("queue_changed_during_read");
+    }
+    for (const row of page.data as OperatorNewQueueItem[]) {
+      if (seen.has(row.work_item_id)) throw new Error("queue_changed_during_read");
+      seen.add(row.work_item_id);
+      items.push(row);
+    }
+  }
+  return items;
+}
+
 export function useOperatorNewQueue(operatorId?: string | null) {
   const queryClient = useQueryClient();
   const [claimingId, setClaimingId] = useState<string | null>(null);
@@ -98,11 +127,7 @@ export function useOperatorNewQueue(operatorId?: string | null) {
   const query = useQuery({
     queryKey: ["operator-new-queue", operatorId],
     enabled: Boolean(operatorId),
-    queryFn: async () => {
-      const { data, error } = await supabase.rpc("get_operator_new_queue");
-      if (error) throw error;
-      return (data ?? []) as OperatorNewQueueItem[];
-    },
+    queryFn: fetchNewQueue,
     refetchInterval: 15_000,
     refetchIntervalInBackground: true,
   });
