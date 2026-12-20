@@ -1,6 +1,12 @@
 # AC01-AC34 acceptance ledger
 
-### WP12 local evidence | 2026-12-20 | launch gate open
+### WP12 | cd9ba3a | local load passed, launch gate open
+
+**Local mixed load passed on `cd9ba3a`; hosted readiness is still open.** Two complete waves at 300/30 and 1,000/100 and a complete 2,000/100 boundary observation. The boundary is not a sustained or contracted capacity. [Final metrics and limits](wp12-acceptance-status.md#final-queue-aware-run-on-cd9ba3a). See the intervening results for the transport, locking, configuration and queue failures. No production, hosted Supabase or QA actions, no merge or push.
+
+Isolated M250: 3,300 sends in six waves, 3,303 correct debits with controls, no missing or repeated sender signals or authorized reads by cutoff, no deadlocks, no incorrect ownership or over-capacity allocation. Private client ID hints and authorized replay; staff keep per-delivery RLS. Queue pagination verified for all 156,044 permitted worker/item pairs in the last wave. One open recipient chat per tier; separate six-pair browser sample 204/204 successful sends visible once, two additional stale-context requests rejected. SQL 180, HTTP 62, six contention runners on M250. Scoped UI, build and regression details and historical failures in [WP12](wp12-acceptance-status.md). Local runtime and quota prerequisites are not hosted proof. No replacement of prior feature, commercial, recovery or contractual gates.
+
+### Historical M248 WP12 local evidence | 2026-12-20 | launch gate open
 
 [Full results and evidence references](wp12-acceptance-status.md#local-mixed-load-2026-12-20). Branch `codex/wp12-realtime-delivery`, code `27f1610`, 248 local migrations. **300/30 passed** both original waves, accounting, delivery, queue visibility and the single open recipient chat probe. **1,000/100 failed** the delivery deadline: 827/1,000 sender events in-window; all 173 others arrived only in the diagnostic tail. Accounting matched separately. **2,000/100 not run.** No change to the historical feature receipts, launch decision or hosted database.
 
