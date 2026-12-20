@@ -290,6 +290,7 @@ VALUES
   ('private.assert_message_sticker_marker()', 'cutover_safe_non_handling', 'validates sticker message markers only'),
   ('private.assert_message_gift_marker()', 'cutover_safe_non_handling', 'legacy validation trigger; Gifts remain removed'),
   ('private.emit_v2_33_new_available_on_work_item()', 'cutover_safe_non_handling', 'emits semantic-deduped notifications only'),
+  ('private.signal_client_chat_message()', 'cutover_safe_non_handling', 'reads the recipient and sends a private message ID hint without changing handling state'),
   ('private.record_v2_33_handling_cycle_started()', 'cutover_safe_non_handling', 'records analytics for an already-written cycle'),
   ('private.record_v2_33_handling_cycle_ended()', 'cutover_safe_non_handling', 'records analytics for an already-written cycle'),
   ('private.record_v2_33_outreach_replied()', 'cutover_safe_non_handling', 'records outreach analytics only');
@@ -2972,6 +2973,14 @@ SELECT is(
 );
 
 -- End legacy claim contract. These are serial assertions, not cross-session race evidence.
+
+SELECT ok(
+  (SELECT procedure.prosrc !~* '\m(insert|update|delete|merge|truncate|execute)\M'
+     AND procedure.prosrc LIKE '%realtime.send(%'
+   FROM pg_proc procedure
+   WHERE procedure.oid = 'private.signal_client_chat_message()'::regprocedure),
+  'The M249 client hint trigger must be reclassified if it starts writing or executing dynamic SQL'
+);
 
 SELECT * FROM finish();
 ROLLBACK;

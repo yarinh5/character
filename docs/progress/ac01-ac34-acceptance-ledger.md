@@ -1,5 +1,9 @@
 # AC01-AC34 acceptance ledger
 
+### M250 | 2026-12-21 | local SQL rehearsal passed, live stack acceptance open
+
+[Upgrade, recovery, compatibility and infrastructure evidence](wp12-acceptance-status.md#m250-upgrade-rehearsal--2026-12-21) on main `f228f2f` with a test-only handling inventory correction. Fresh install and populated upgrades from M223 and M246 converged. M238 interruption, separate T0 and T1 restores, replay, financial checks, private SQL hints and D03 handoff verified locally. T0 logical replay changed identity; prefer forward repair after writes. Old and new notification protocols require a coordinated cutover. Offline browser transport is not live Realtime. 2,492 SQL, 1,285 Vitest, 104 Offline and 39 safety checks passed; typecheck/build passed. Full pinned CLI DB wrapper, HTTP, six concurrency runners and live browser cutover remain open. No hosted change, commercial capacity sign-off or release approval.
+
 ### WP12 | cd9ba3a | local load passed, launch gate open
 
 **Local mixed load passed on `cd9ba3a`; hosted readiness is still open.** Two complete waves at 300/30 and 1,000/100 and a complete 2,000/100 boundary observation. The boundary is not a sustained or contracted capacity. [Final metrics and limits](wp12-acceptance-status.md#final-queue-aware-run-on-cd9ba3a). See the intervening results for the transport, locking, configuration and queue failures. No production, hosted Supabase or QA actions, no merge or push.

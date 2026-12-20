@@ -406,11 +406,11 @@ test("no_plan accounts for the contract scenarios and maps the original assertio
     fixture.indexOf("CREATE OR REPLACE FUNCTION pg_temp.wp01_handling_writer_candidates"),
   );
   assert.equal((helperBody.match(/RETURN NEXT (?:is|ok)\(/g) ?? []).length, 4);
-  assert.equal(assertions.length, 200);
+  assert.equal(assertions.length, 201);
   assert.equal(helpers.length, 14);
   assert.equal(
     assertions.length + helpers.length * 4,
-    256,
+    257,
     "static full-fixture count; not a live TAP result",
   );
   for (const [number, description] of [
@@ -422,6 +422,7 @@ test("no_plan accounts for the contract scenarios and maps the original assertio
     [63, "Client request prepares atomic send"],
     [64, "No active cycle atomically claims authority and sends"],
     [77, "Owner response exists exactly once before reconciliation ID use"],
+    [201, "The M249 client hint trigger must be reclassified"],
   ]) {
     const start = assertions[number - 1].index;
     assert.ok(
