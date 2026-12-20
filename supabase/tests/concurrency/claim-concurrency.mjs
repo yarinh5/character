@@ -164,6 +164,28 @@ async function heartbeatLockOrder(observer, a, b, worker, ownerId, otherId) {
   console.log("PASS: heartbeat waits before allocating across operators, no retries.");
 }
 
+// The send path checks an operator FK while a stale sweep holds this row.
+// Both lock probes run on a different backend; neither may wait or retry.
+async function cycleOperatorReference(a, b, conversation, owner) {
+  const row = `FROM public.operators WHERE id=${quote(owner)}`;
+  await a.ok("BEGIN;");
+  try {
+    const result = await a.json(`SELECT private.finish_handling_cycle(
+      conversation_id, operator_id, 'timeout', now() + interval '1 day', id)
+      FROM public.conversation_handling_cycles
+      WHERE conversation_id=${quote(conversation)} AND ended_at IS NULL;`);
+    assert.equal(result.released, true);
+    const reference = await b.query(`SELECT id ${row} FOR KEY SHARE NOWAIT;`);
+    assert.equal(reference.sqlstate, "00000", "concurrent notification FK can reference operator");
+    assert.deepEqual(reference.lines, [owner]);
+    const writer = await b.query(`SELECT id ${row} FOR NO KEY UPDATE NOWAIT;`);
+    assert.equal(writer.sqlstate, "55P03", "concurrent operator writers remain excluded");
+  } finally {
+    await a.ok("ROLLBACK;");
+  }
+  console.log("PASS: cycle timeout admits operator references and excludes concurrent writers.");
+}
+
 async function scenario(observer, label, reversed) {
   const ids = Object.fromEntries(
     [
@@ -262,6 +284,9 @@ async function scenario(observer, label, reversed) {
     assert.equal(retry.already_claimed, true);
     assert.equal(retry.work_item_id, first.work_item_id);
     await a.ok("COMMIT;");
+    if (binding.engineId && baseline.migrations.includes("20261220152000")) {
+      await cycleOperatorReference(a, b, ids.conversation, winner);
+    }
     const state = await observer.json(`SELECT json_build_object(
       'items',(SELECT count(*) FROM public.conversation_work_items WHERE conversation_id=${quote(ids.conversation)}),
       'responsible',(SELECT responsible_operator_id FROM public.conversation_work_items WHERE id=${quote(ids.item)}),
