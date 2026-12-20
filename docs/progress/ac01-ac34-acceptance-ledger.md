@@ -1,5 +1,9 @@
 # AC01-AC34 acceptance ledger
 
+### WP12 local evidence | 2026-12-20 | launch gate open
+
+[Full results and evidence references](wp12-acceptance-status.md#local-mixed-load-2026-12-20). Branch `codex/wp12-realtime-delivery`, code `27f1610`, 248 local migrations. **300/30 passed** both original waves, accounting, delivery, queue visibility and the single open recipient chat probe. **1,000/100 failed** the delivery deadline: 827/1,000 sender events in-window; all 173 others arrived only in the diagnostic tail. Accounting matched separately. **2,000/100 not run.** No change to the historical feature receipts, launch decision or hosted database.
+
 ### Customer answers 1–15 | 2026-12-18 | full local HTTP and concurrency
 
 [Current report, runner inventory and evidence](character-acceptance-15-2026-12-17.md). Implementation `98e4b7a` directly follows `87cac28`. Test-only follow-up `34c2340` on `codex/character-client-changes`. This resolves the previously unrun local CLI gates below, not hosted acceptance.
