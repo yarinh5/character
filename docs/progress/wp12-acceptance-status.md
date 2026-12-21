@@ -1,5 +1,11 @@
 # WP12 acceptance status (2026-11-26)
 
+## Admin dashboard refresh on M252 (2026-12-21)
+
+[Local browser evidence](character-acceptance-15-2026-12-17.md), application `616586c`. The four-table subscription described in the December 8 entry was rejected by Realtime after joining because M252 does not publish the two financial tables. The dashboard now listens only to conversations and messages. The 250 ms coalescer is unchanged. Four actual changes produced one stats and one analytics refresh; the admin's displayed spend rose by 20 in 735 ms from purchase click, without a reload. A separate adjustment with no conversation events updated only analytics at the next 30-second foreground interval (3.368 seconds after that adjustment). The interval is not a delivery guarantee.
+
+This adds a periodic authorized aggregate read for an active admin dashboard. It changes neither the client/operator message path nor server publication, delivery or pricing. The observations are single functional samples, not latency percentiles. No new WP12 load tier was executed. Include the active dashboard refresh cost when verifying representative capacity; do not transfer historical load results to this UI revision.
+
 ## M252 clean local functional result (2026-12-21)
 
 [Integration record and test boundaries](character-acceptance-15-2026-12-17.md). The earlier local service blocker is closed for the clean 252-migration target. With real Auth, Storage, Edge and Realtime, the built client sent two distinct messages while only Realtime was unavailable. Each committed once with one debit. After reconnection the operator and admin each displayed both messages once, in order, in their original browser documents. A handler transfer also completed without reloading. The worker composer was unavailable when authorization could not be refreshed. The six concurrency runners passed against the same database code.

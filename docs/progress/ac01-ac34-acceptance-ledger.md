@@ -1,5 +1,11 @@
 # AC01-AC34 acceptance ledger
 
+### M252 | restart, paid viewing and live admin totals, 2026-12-21
+
+[Results and remaining limits](character-acceptance-15-2026-12-17.md). Application revision `616586c` updates only the admin dashboard and its regression tests. The verified eight-service target resumed with the same 252 migration IDs and synthetic balances. Two client tabs resumed a single paid photo after network loss and reload without renewing the original viewing deadline. A separate insufficient-balance attempt produced no debit or unlock. Final balances 60 and 50 matched the 20 ledger entries; five photo purchases matched five individual gift messages and debits. Eight reward allocations had distinct event/operator pairs.
+
+Realtime rejected the dashboard channel because the financial tables are not in the local publication. Subscribing only to published chat activity restored the live totals; a visible dashboard also refreshes its authorized aggregate every 30 seconds for standalone adjustments. Both paths were observed in the same admin document without a reload, with no new access to financial rows. Dashboard regressions: 17 passed / 2 failed before, 19/19 after. Full Vitest 1,304/1,304, typecheck and release build passed. The unchanged backend suites below were checked against their existing evidence, not rerun. Device-level capture prevention remains unresolved. This is a local review candidate, not a launch approval.
+
 ### M252 | clean local integration, 2026-12-21
 
 [Current results, all 15 decisions and scope limits](character-acceptance-15-2026-12-17.md). This supersedes the local service blockers below for a **clean installation only**. The isolated CLI stack applied the exact 252 migration IDs. Official pgTAP (2,531/2,531, 84 files) and all six concurrency runners passed on the unchanged database revision `27e3b25`. After the media and registration fixes, unfiltered HTTP passed 63/63 across nine files, with no skips. A separate browser fixture had affected four cases in an intermediate run; its shared-library membership was isolated for the suite and restored afterward. Vitest 1,302/1,302, offline 105/105, orchestration safety 35/35, Deno 2/2 and 5/5, typecheck and build passed. Application revision: `c7dafd8`.
