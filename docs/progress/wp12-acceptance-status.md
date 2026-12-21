@@ -1,5 +1,9 @@
 # WP12 acceptance status (2026-11-26)
 
+## M252 native installation correction
+
+Local revision `27e3b25` supersedes the M252 quote implementation below: a function-level custom setting failed under the non-superuser migration role. The wrappers now save and restore a transaction-local value around the original call; statement failure rolls it back. [Native PostgreSQL and contention evidence](character-acceptance-15-2026-12-17.md) establishes a clean installation, duplicate suppression and a write freeze across sessions. It is neither a full Supabase run nor a capacity result. The original WP12 scenarios and thresholds are unchanged.
+
 ## M252 clean installation scope
 
 The current owner decision replaces the local mixed-version rehearsal with clean-install acceptance. [Fresh local results and gaps](character-acceptance-15-2026-12-17.md) are for `5aeec47`. The earlier rollout and populated-database notes remain historical. No runtime change to load, notifications or Realtime was made in this verification pass. No WP12 tier was rerun, and the prior figures are not new capacity evidence for M252. Live API, concurrency, authenticated browser journeys and recipient delivery remain unverified on this clean target. Retain the original load gates for any affected code change.

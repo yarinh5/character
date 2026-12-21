@@ -1,5 +1,9 @@
 # AC01-AC34 acceptance ledger
 
+### M252 | native database evidence, local fix 27e3b25
+
+[Installation, pricing and three-session results](character-acceptance-15-2026-12-17.md). On isolated Supabase PostgreSQL 17.6, the ordinary migration role rejected a custom function setting (42501). Local, unpublished M252 now scopes the quote inside each of four invoker routines without extra grants. A fresh sequence of 252 migrations and a separate application after M251 converged. Native pgTAP via psql: 2,531/2,531 in 84 files. Offline: 105/105. Duplicate submission and maintenance blocking were observed across real database sessions. The CLI service suite, live HTTP, all six official concurrency runners and authenticated browser journeys remain open. No hosted, QA or deployment operation.
+
 ### M252 | clean installation, local integration pending
 
 [Current evidence by owner requirement](character-acceptance-15-2026-12-17.md) for `5aeec47`. The owner selected a fresh synthetic install rather than another M223 upgrade or historical restore. The earlier populated runs below are historical, not gates for this local path. No authorization to erase other environments.
