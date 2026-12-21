@@ -154,9 +154,22 @@ describe("signup email policy", () => {
       "https://project.example.test/auth/v1/settings",
       expect.objectContaining({
         headers: { apikey: "public" },
-        redirect: "error",
+        redirect: "manual",
       }),
     );
+  });
+
+  it("rejects an Auth settings redirect without following it or reading its body", async () => {
+    const redirect = Response.json(
+      { mailer_autoconfirm: false, external: { email: true } },
+      { status: 307, headers: { location: "https://other.example.test/settings" } },
+    );
+    const get = vi.fn().mockResolvedValue(redirect);
+    await expect(requireSignupEmailConfirmation(trusted, get)).rejects.toMatchObject({
+      code: "registration_unavailable",
+    });
+    expect(get).toHaveBeenCalledOnce();
+    expect(redirect.bodyUsed).toBe(false);
   });
 
   it.each([true, undefined])(
