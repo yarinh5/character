@@ -1,5 +1,13 @@
 # AC01-AC34 acceptance ledger
 
+### M252 | clean installation, local integration pending
+
+[Current evidence by owner requirement](character-acceptance-15-2026-12-17.md) for `5aeec47`. The owner selected a fresh synthetic install rather than another M223 upgrade or historical restore. The earlier populated runs below are historical, not gates for this local path. No authorization to erase other environments.
+
+Embedded PostgreSQL 17.5: 252 migrations, 84 files, 2,527 pgTAP assertions passed. A second in-memory profile with paid Gifts enabled passed 214 **overlapping** checks; the untouched default rejects the catalog with `stickers_disabled`. Vitest 1,301, Offline 104, orchestration safety 35, typecheck and build passed. Seventeen Edge entry points bundled with external imports excluded. Chromium checked public entry and fail-closed panel behavior at two viewport sizes. No live login, upload, payment or delivery is inferred.
+
+**OPEN**: local Supabase startup was denied before execution. The official database runner, all nine HTTP files, six concurrency runners and authenticated Client, Operator and Admin journeys still need the pinned local target. No automatic screenshot prevention or launch approval. No QA, cloud or load run.
+
 ### M252 | local price and maintenance candidate 671f22f
 
 [Controls, tests, cutover sequence and limitations](wp12-acceptance-status.md#m252-price-agreement-and-planned-maintenance). The previous unpriced send could be charged at a price the old UI did not display. The new server guard checks the version and new debits, protects pending uploads and preserves completed receipts. Planned write freeze and recovery are independent. No change to pricing, points, recipient eligibility or the historical migrations.

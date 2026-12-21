@@ -1,5 +1,9 @@
 # WP12 acceptance status (2026-11-26)
 
+## M252 clean installation scope
+
+The current owner decision replaces the local mixed-version rehearsal with clean-install acceptance. [Fresh local results and gaps](character-acceptance-15-2026-12-17.md) are for `5aeec47`. The earlier rollout and populated-database notes remain historical. No runtime change to load, notifications or Realtime was made in this verification pass. No WP12 tier was rerun, and the prior figures are not new capacity evidence for M252. Live API, concurrency, authenticated browser journeys and recipient delivery remain unverified on this clean target. Retain the original load gates for any affected code change.
+
 ## M252 price agreement and planned maintenance
 
 Local candidate `671f22f` (SQL `e708f2e`, building on M251). **NO-GO for live cutover.** No hosted or QA traffic, deployment, remote Git operation or production capacity claim. This supersedes the release marker in the historical entries below.
