@@ -92,15 +92,21 @@ END;
 $$;
 
 -- Existing send functions resolve authorization, idempotency and the actual
--- debit. Scope the displayed price to one call (SET restores it even on error).
+-- debit. A custom function SET clause needs privileges the migration role
+-- lacks. Restore the local quote on return; errors roll it back with the call.
 -- Only a NEW debit needs agreement. Receipt replays do not insert ledger rows.
 CREATE FUNCTION public.send_client_message(
   _conversation_id uuid, _content text, _idempotency_key uuid, _accepted_price_credits integer
 ) RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER
-SET search_path = '' SET character.accepted_price = '' AS $$
+SET search_path = '' AS $$
+DECLARE
+  previous_price text := coalesce(current_setting('character.accepted_price', true), '');
+  receipt jsonb;
 BEGIN
   PERFORM set_config('character.accepted_price', coalesce(_accepted_price_credits::text, 'missing'), true);
-  RETURN public.send_client_message(_conversation_id, _content, _idempotency_key);
+  receipt := public.send_client_message(_conversation_id, _content, _idempotency_key);
+  PERFORM set_config('character.accepted_price', previous_price, true);
+  RETURN receipt;
 END;
 $$;
 REVOKE ALL ON FUNCTION public.send_client_message(uuid, text, uuid, integer) FROM PUBLIC, anon, service_role;
@@ -109,10 +115,15 @@ GRANT EXECUTE ON FUNCTION public.send_client_message(uuid, text, uuid, integer) 
 CREATE FUNCTION public.purchase_attachment_gift(
   _attachment_id uuid, _gift_id uuid, _idempotency_key uuid, _accepted_price_credits integer
 ) RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER
-SET search_path = '' SET character.accepted_price = '' AS $$
+SET search_path = '' AS $$
+DECLARE
+  previous_price text := coalesce(current_setting('character.accepted_price', true), '');
+  receipt jsonb;
 BEGIN
   PERFORM set_config('character.accepted_price', coalesce(_accepted_price_credits::text, 'missing'), true);
-  RETURN public.purchase_attachment_gift(_attachment_id, _gift_id, _idempotency_key);
+  receipt := public.purchase_attachment_gift(_attachment_id, _gift_id, _idempotency_key);
+  PERFORM set_config('character.accepted_price', previous_price, true);
+  RETURN receipt;
 END;
 $$;
 REVOKE ALL ON FUNCTION public.purchase_attachment_gift(uuid, uuid, uuid, integer) FROM PUBLIC, anon, service_role;
@@ -121,10 +132,15 @@ GRANT EXECUTE ON FUNCTION public.purchase_attachment_gift(uuid, uuid, uuid, inte
 CREATE FUNCTION public.unlock_locked_message_attachment(
   _attachment_id uuid, _idempotency_key uuid, _accepted_price_credits integer
 ) RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER
-SET search_path = '' SET character.accepted_price = '' AS $$
+SET search_path = '' AS $$
+DECLARE
+  previous_price text := coalesce(current_setting('character.accepted_price', true), '');
+  receipt jsonb;
 BEGIN
   PERFORM set_config('character.accepted_price', coalesce(_accepted_price_credits::text, 'missing'), true);
-  RETURN public.unlock_locked_message_attachment(_attachment_id, _idempotency_key);
+  receipt := public.unlock_locked_message_attachment(_attachment_id, _idempotency_key);
+  PERFORM set_config('character.accepted_price', previous_price, true);
+  RETURN receipt;
 END;
 $$;
 REVOKE ALL ON FUNCTION public.unlock_locked_message_attachment(uuid, uuid, integer) FROM PUBLIC, anon, service_role;
@@ -133,10 +149,15 @@ GRANT EXECUTE ON FUNCTION public.unlock_locked_message_attachment(uuid, uuid, in
 CREATE FUNCTION public.open_paid_message_attachment(
   _attachment_id uuid, _idempotency_key text, _accepted_price_credits integer
 ) RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER
-SET search_path = '' SET character.accepted_price = '' AS $$
+SET search_path = '' AS $$
+DECLARE
+  previous_price text := coalesce(current_setting('character.accepted_price', true), '');
+  receipt jsonb;
 BEGIN
   PERFORM set_config('character.accepted_price', coalesce(_accepted_price_credits::text, 'missing'), true);
-  RETURN public.open_paid_message_attachment(_attachment_id, _idempotency_key);
+  receipt := public.open_paid_message_attachment(_attachment_id, _idempotency_key);
+  PERFORM set_config('character.accepted_price', previous_price, true);
+  RETURN receipt;
 END;
 $$;
 REVOKE ALL ON FUNCTION public.open_paid_message_attachment(uuid, text, integer) FROM PUBLIC, anon, service_role;

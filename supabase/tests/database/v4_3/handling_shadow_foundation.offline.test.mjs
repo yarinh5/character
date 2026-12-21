@@ -49,6 +49,30 @@ function definitionFromHeader(source, header) {
   return source.slice(start, end + 4);
 }
 
+test("M252 binds each debit quote without requiring privileged custom function settings", () => {
+  const migration = readMigration("20261221120000_priced_writes_and_planned_maintenance.sql");
+  for (const name of [
+    "send_client_message",
+    "purchase_attachment_gift",
+    "unlock_locked_message_attachment",
+    "open_paid_message_attachment",
+  ]) {
+    const fn = definition(migration, "public." + name);
+    assert.ok(fn, name);
+    assert.match(fn, /SECURITY INVOKER\s+SET search_path = '' AS \$\$/);
+    assert.doesNotMatch(fn, /\bSET\s+character\.accepted_price\b/i);
+    assert.match(
+      fn,
+      /previous_price text := coalesce\(current_setting\('character\.accepted_price', true\), ''\);/,
+    );
+    assert.ok(fn.includes("receipt := public." + name + "("), name);
+    assert.match(
+      fn,
+      /PERFORM set_config\('character\.accepted_price', previous_price, true\);\s+RETURN receipt;/,
+    );
+  }
+});
+
 for (const [name, previousFile] of writers) {
   test(name + " acquires the transaction barrier before business logic or row locks", () => {
     let effective;
@@ -73,11 +97,13 @@ for (const [name, previousFile] of writers) {
           "",
           "BEGIN",
           "  PERFORM set_config('character.accepted_price', coalesce(_accepted_price_credits::text, 'missing'), true);",
-          "  RETURN public.purchase_attachment_gift(_attachment_id, _gift_id, _idempotency_key);",
+          "  receipt := public.purchase_attachment_gift(_attachment_id, _gift_id, _idempotency_key);",
+          "  PERFORM set_config('character.accepted_price', previous_price, true);",
+          "  RETURN receipt;",
           "END;",
           "$$;",
         ].join("\n"),
-        "the overload can only bind the price and delegate to the protected writer",
+        "the overload can only scope the price around the protected writer",
       );
     }
     assert.ok(effective, name);

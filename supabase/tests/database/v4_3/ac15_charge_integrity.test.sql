@@ -1,7 +1,7 @@
 BEGIN;
 CREATE EXTENSION IF NOT EXISTS pgtap WITH SCHEMA extensions;
 SET LOCAL search_path = extensions, public, pg_catalog;
-SELECT plan(38);
+SELECT plan(42);
 
 CREATE FUNCTION pg_temp.cid(n integer) RETURNS uuid LANGUAGE sql IMMUTABLE AS $$
   SELECT ('ac151220-0000-4000-8000-' || lpad(n::text, 12, '0'))::uuid
@@ -38,6 +38,8 @@ SELECT throws_ok($$SELECT public.send_client_message(pg_temp.cid(31),'test',pg_t
   'PT409','price_changed','An unquoted HTTP call cannot spend');
 SELECT throws_ok($$SELECT public.send_client_message(pg_temp.cid(31),repeat('x',2000),pg_temp.cid(41),1)$$,
   'PT409','price_changed','A stale price cannot purchase a text');
+SELECT is(nullif(current_setting('character.accepted_price',true),''), NULL::text,
+          'A rejected quote does not survive the failed statement');
 SELECT throws_ok($$SELECT public.send_client_message(pg_temp.cid(32),U&'\+01F642',pg_temp.cid(42),NULL)$$,
   'PT409','price_changed','Emoji sends require a price too');
 RESET ROLE;
@@ -56,8 +58,16 @@ SELECT private.set_planned_maintenance(false);
 SET LOCAL ROLE authenticated;
 SELECT is(public.send_client_message(pg_temp.cid(31), repeat('x', 2000), pg_temp.cid(41),10)->>'balance',
           '40', 'A full-length text costs ten');
+SELECT is(nullif(current_setting('character.accepted_price',true),''), NULL::text,
+          'A successful quote is not left on the connection');
+SELECT throws_ok($$SELECT public.send_client_message(pg_temp.cid(32),'not quoted',pg_temp.cid(49))$$,
+  'PT409','price_changed','A second send cannot borrow a prior price in the same transaction');
+SELECT set_config('character.accepted_price','11',true);
 SELECT is(public.send_client_message(pg_temp.cid(31), repeat('x', 2000), pg_temp.cid(41),1)->>'balance',
           '40', 'A committed text receipt is not repriced');
+SELECT is(current_setting('character.accepted_price',true),'11',
+          'A receipt replay restores the enclosing call context');
+SELECT set_config('character.accepted_price','',true);
 SELECT is(public.send_client_message(pg_temp.cid(32), U&'\+01F642\+01F642', pg_temp.cid(42),10)->>'balance',
           '30', 'Multiple emoji in a separate conversation cost ten total');
 SELECT throws_ok($$SELECT public.create_client_media_upload_intent(pg_temp.cid(31),'image/webp')$$,
