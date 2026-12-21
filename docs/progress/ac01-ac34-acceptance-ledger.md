@@ -1,5 +1,11 @@
 # AC01-AC34 acceptance ledger
 
+### M252 | local price and maintenance candidate 671f22f
+
+[Controls, tests, cutover sequence and limitations](wp12-acceptance-status.md#m252-price-agreement-and-planned-maintenance). The previous unpriced send could be charged at a price the old UI did not display. The new server guard checks the version and new debits, protects pending uploads and preserves completed receipts. Planned write freeze and recovery are independent. No change to pricing, points, recipient eligibility or the historical migrations.
+
+Embedded PostgreSQL: 84 files / 2,527 assertions and 14 populated transition assertions passed. Vitest 1,301 and Offline 104 passed; build, TypeScript and changed-file quality checks passed. Chromium verified the Worker request boundary only. **Live acceptance remains OPEN**: official HTTP, six concurrency suites, old and new tabs against both database generations, two-session freeze, real media, reconnect, notifications and receipt/recipient reconciliation. No live Supabase, cloud, QA, migration rollout or commercial approval. Earlier results below retain their original scope.
+
 ### M251 | local candidate fce4216 | compatibility guard, live acceptance pending
 
 [Write contract evidence and remaining checks](wp12-acceptance-status.md#m251-write-contract--fce4216--local-only). The old M223 request shape was accepted at the new M250 price. A new migration and matching app/Edge changes add a per-request compatibility check. Real Chromium verified the built Worker boundary, not Supabase sessions. Vitest 1,291 passed, Offline 104 passed, TypeScript and build passed. No live HTTP, concurrency, M251 pgTAP or four-cell browser result; M250 remained stopped and M223 had no running stack. **Do not open live writes.**
