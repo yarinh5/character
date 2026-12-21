@@ -29,7 +29,7 @@ vi.mock("@tanstack/react-start", () => ({
     };
   },
 }));
-vi.mock("@/integrations/supabase/auth-middleware", () => ({ requireSupabaseAuth: {} }));
+vi.mock("@/lib/contract-auth", () => ({ requireSupabaseAuth: {} }));
 vi.mock("@/integrations/supabase/client.server", () => ({
   supabaseAdmin: {
     from: io.from,

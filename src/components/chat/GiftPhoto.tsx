@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Gift, LoaderCircle, LockKeyhole, Eye } from "lucide-react";
 import { toast } from "sonner";
+import { writeIssue } from "@/lib/write-contract";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import {
@@ -208,11 +209,13 @@ export function GiftPhoto({
     let purchaseId = purchased;
     try {
       if (!purchaseId) {
+        if (price === null) return;
         const key =
           receiptKey.current ?? (slot && sessionStorage.getItem(slot)) ?? createChatUuid();
         receiptKey.current = key;
         if (slot) sessionStorage.setItem(slot, key);
         const { data, error } = await supabase.rpc("purchase_attachment_gift", {
+          _accepted_price_credits: price,
           _attachment_id: attachmentId,
           _gift_id: giftId,
           _idempotency_key: key,
@@ -224,6 +227,11 @@ export function GiftPhoto({
           message?: StickerMessage;
         } | null;
         if (error || typeof receipt?.purchase_id !== "string") {
+          const issue = writeIssue(error?.message);
+          if (issue) {
+            toast.error(issue);
+            return;
+          }
           toast.error(
             error?.message?.includes("insufficient_credits")
               ? "אין מספיק קרדיטים לפתיחת התמונה."

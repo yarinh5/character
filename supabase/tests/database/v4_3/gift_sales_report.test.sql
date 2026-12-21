@@ -112,9 +112,15 @@ SELECT is((SELECT count(*) FROM public.get_conversation_stickers(pg_temp.fixture
   'Only paid Gifts in this catalog, both global');
 SELECT throws_ok($$ SELECT public.purchase_attachment_gift(current_setting('sales.attachment')::uuid, pg_temp.fixture(42), pg_temp.fixture(61)) $$,
   'P0001', 'gift_does_not_unlock_attachment', 'No sale for a rejected purchase');
-SELECT is((public.purchase_attachment_gift(current_setting('sales.attachment')::uuid, pg_temp.fixture(41), pg_temp.fixture(61))->>'balance')::int,
+SELECT throws_ok($$ SELECT public.purchase_attachment_gift(current_setting('sales.attachment')::uuid, pg_temp.fixture(41), pg_temp.fixture(61), 19) $$,
+  'PT409', 'price_changed', 'A different gift price cannot create a sale');
+RESET ROLE;
+SELECT is((SELECT balance FROM public.credit_wallets WHERE user_id=pg_temp.fixture(1)),100,'Rejected gift does not debit');
+SELECT is((SELECT count(*) FROM public.credit_transactions WHERE message_attachment_id=current_setting('sales.attachment')::uuid),0::bigint,'No partial gift transaction');
+SET LOCAL ROLE authenticated;
+SELECT is((public.purchase_attachment_gift(current_setting('sales.attachment')::uuid, pg_temp.fixture(41), pg_temp.fixture(61), 20)->>'balance')::int,
   80, 'The original 20-credit offer is paid once');
-SELECT is((public.purchase_attachment_gift(current_setting('sales.attachment')::uuid, pg_temp.fixture(41), pg_temp.fixture(61))->>'already_purchased')::boolean,
+SELECT is((public.purchase_attachment_gift(current_setting('sales.attachment')::uuid, pg_temp.fixture(41), pg_temp.fixture(61), 19)->>'already_purchased')::boolean,
   true, 'Replaying the receipt does not create another sale');
 SELECT is((public.send_client_sticker_message(pg_temp.fixture(31), pg_temp.fixture(42), pg_temp.fixture(62), 40)->>'balance')::int,
   40, 'The same customer buys an ordinary Gift while B is responsible');

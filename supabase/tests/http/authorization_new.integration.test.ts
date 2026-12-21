@@ -350,6 +350,7 @@ suite("V4-3-C HTTP NEW authorization", () => {
     const args = {
       _conversation_id: ids.conversation,
       _content: "concurrent client text",
+      _accepted_price_credits: 10,
       _idempotency_key: crypto.randomUUID(),
     };
     const send = () => ownerClient.rpc("send_client_message", args);

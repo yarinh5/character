@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { FunctionsHttpError } from "@supabase/supabase-js";
 import { ImagePlus, LoaderCircle, RotateCcw } from "lucide-react";
 import { toast } from "sonner";
+import { MESSAGE_CREDITS, writeIssue } from "@/lib/write-contract";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { supabase } from "@/integrations/supabase/client";
@@ -11,7 +12,7 @@ import { createChatUuid } from "@/lib/chatUuid";
 
 const ACCEPTED_MEDIA_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
 const MAX_SOURCE_BYTES = 10 * 1024 * 1024;
-const SEND_IMAGE_LABEL = "שליחת תמונה (10 קרדיטים)";
+const SEND_IMAGE_LABEL = `שליחת תמונה (${MESSAGE_CREDITS} קרדיטים)`;
 
 type ClientMediaMessage = {
   id: string;
@@ -31,7 +32,7 @@ type FinalizeResponse = {
   balance?: unknown;
 };
 
-type PendingFinalize = { uploadId: string; idempotencyKey: string };
+type PendingFinalize = { uploadId: string; idempotencyKey: string; price: number };
 
 type ClientMediaUploadButtonProps = {
   conversationId: string;
@@ -44,15 +45,15 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object";
 }
 
-async function isInsufficientCredits(error: unknown) {
-  if (!(error instanceof FunctionsHttpError)) return false;
+async function mediaErrorCode(error: unknown) {
+  if (!(error instanceof FunctionsHttpError)) return;
   const response = error.context;
-  if (!(response instanceof Response) || response.status !== 402) return false;
+  if (!(response instanceof Response) || ![402, 409, 503].includes(response.status)) return;
   try {
     const body: unknown = await response.clone().json();
-    return isRecord(body) && body.code === "insufficient_credits";
+    if (isRecord(body) && typeof body.code === "string") return body.code;
   } catch {
-    return false;
+    return;
   }
 }
 
@@ -82,7 +83,11 @@ export function ClientMediaUploadButton({
   const finalize = async (pending: PendingFinalize, requestVersion: number) => {
     const { data, error } = await supabase.functions
       .invoke("client-media-finalize", {
-        body: { upload_id: pending.uploadId, idempotency_key: pending.idempotencyKey },
+        body: {
+          upload_id: pending.uploadId,
+          idempotency_key: pending.idempotencyKey,
+          accepted_price_credits: pending.price,
+        },
       })
       .catch((error: unknown) => ({ data: null, error }));
     if (requestVersion !== requestVersionRef.current) return;
@@ -99,10 +104,16 @@ export function ClientMediaUploadButton({
       typeof attachment.id !== "string" ||
       attachment.message_id !== message.id
     ) {
-      const insufficientCredits = await isInsufficientCredits(error);
+      const code = await mediaErrorCode(error);
       if (requestVersion !== requestVersionRef.current) return;
+      const issue = writeIssue(code);
+      if (issue) {
+        setPendingFinalize(null);
+        setFeedback(issue);
+        return;
+      }
       setFeedback(
-        insufficientCredits
+        code === "insufficient_credits"
           ? "אין מספיק קרדיטים לשליחת תמונה."
           : "לא התקבל אישור לשליחת התמונה. אין צורך להעלות אותה שוב.",
       );
@@ -145,12 +156,21 @@ export function ClientMediaUploadButton({
     setFeedback("");
     try {
       const { data, error } = await supabase.functions.invoke("client-media-upload-intent", {
-        body: { conversation_id: conversationId, content_type: file.type },
+        body: {
+          conversation_id: conversationId,
+          content_type: file.type,
+          accepted_price_credits: MESSAGE_CREDITS,
+        },
       });
       if (requestVersion !== requestVersionRef.current) return;
       const intent = (data ?? {}) as IntentResponse;
       const uploadUrl = signedMediaUploadUrl(intent.upload_url, "client-media");
       if (error || typeof intent.upload_id !== "string" || !uploadUrl) {
+        const issue = writeIssue(await mediaErrorCode(error));
+        if (issue) {
+          if (requestVersion === requestVersionRef.current) setFeedback(issue);
+          return;
+        }
         throw new Error("upload_intent_invalid");
       }
 
@@ -163,7 +183,11 @@ export function ClientMediaUploadButton({
       if (requestVersion !== requestVersionRef.current) return;
       if (!upload.ok) throw new Error("source_upload_failed");
 
-      const pending = { uploadId: intent.upload_id, idempotencyKey: createChatUuid() };
+      const pending = {
+        uploadId: intent.upload_id,
+        idempotencyKey: createChatUuid(),
+        price: MESSAGE_CREDITS,
+      };
       setPendingFinalize(pending);
       await finalize(pending, requestVersion);
     } catch {

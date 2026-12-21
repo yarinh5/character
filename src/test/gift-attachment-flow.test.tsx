@@ -183,6 +183,7 @@ describe("WP07 Gift attachment flow", () => {
     expect(rpc).toHaveBeenNthCalledWith(1, "purchase_attachment_gift", {
       _attachment_id: attachment.id,
       _gift_id: giftRequired.required_gift_id,
+      _accepted_price_credits: 100,
       _idempotency_key: expect.any(String),
     });
     expect(rpc).toHaveBeenNthCalledWith(2, "open_attachment_gift_purchase", {

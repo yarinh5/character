@@ -4679,7 +4679,7 @@ export type Database = {
         Returns: Json;
       };
       open_paid_message_attachment: {
-        Args: { _attachment_id: string; _idempotency_key: string };
+        Args: { _attachment_id: string; _idempotency_key: string; _accepted_price_credits: number };
         Returns: Json;
       };
       open_attachment_gift_purchase: {
@@ -4857,8 +4857,17 @@ export type Database = {
         };
         Returns: Json;
       };
+      get_character_write_state: {
+        Args: Record<never, never>;
+        Returns: { paused: boolean; contract: string };
+      };
       send_client_message: {
-        Args: { _content: string; _conversation_id: string; _idempotency_key?: string };
+        Args: {
+          _content: string;
+          _conversation_id: string;
+          _idempotency_key: string;
+          _accepted_price_credits: number;
+        };
         Returns: Json;
       };
       send_client_sticker_message: {
@@ -4956,7 +4965,12 @@ export type Database = {
             Returns: Json;
           };
       purchase_attachment_gift: {
-        Args: { _attachment_id: string; _gift_id: string; _idempotency_key: string };
+        Args: {
+          _attachment_id: string;
+          _gift_id: string;
+          _idempotency_key: string;
+          _accepted_price_credits: number;
+        };
         Returns: Json;
       };
       remove_character_like: {
@@ -5051,7 +5065,7 @@ export type Database = {
         Returns: Json;
       };
       unlock_locked_message_attachment: {
-        Args: { _attachment_id: string; _idempotency_key: string };
+        Args: { _attachment_id: string; _idempotency_key: string; _accepted_price_credits: number };
         Returns: Json;
       };
       update_admin_media_tag: {

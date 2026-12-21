@@ -1,7 +1,7 @@
 BEGIN;
 CREATE EXTENSION IF NOT EXISTS pgtap WITH SCHEMA extensions;
 SET LOCAL search_path = extensions, public, pg_catalog;
-SELECT plan(57);
+SELECT plan(58);
 
 SELECT is(
   (SELECT value #>> '{}' FROM public.system_settings WHERE key = 'operator_points_rule_version'),
@@ -514,6 +514,9 @@ INSERT INTO private.restore_recovery_events
 VALUES ('00000000-0000-4000-8000-000000078954', 'wp08-lock', 'wp08-authority', 'wp08-snapshot',
   now(), '00000000-0000-4000-8000-000000078005');
 UPDATE private.restore_recovery_control SET access_state = 'blocked', current_event_id = '00000000-0000-4000-8000-000000078954';
+SELECT private.set_planned_maintenance(true);
+SELECT private.set_planned_maintenance(false);
+SELECT is((SELECT access_state::text FROM private.restore_recovery_control),'blocked','Maintenance release does not release restore protection');
 SET LOCAL ROLE authenticated;
 SELECT throws_like($$SELECT public.admin_adjust_operator_points('00000000-0000-4000-8000-000000078102',
   2, 'Recovery correction', '00000000-0000-4000-8000-000000078955')$$,

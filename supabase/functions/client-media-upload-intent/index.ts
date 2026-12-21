@@ -1,3 +1,4 @@
+import { mediaWriteHeaders } from "../_shared/write-contract.ts";
 import { clientMediaBrowserHeaders } from "../_shared/client-media-browser.ts";
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
@@ -51,7 +52,9 @@ Deno.serve(async (request) => {
   }
 
   const caller = createClient(supabaseUrl, publishableKey, {
-    global: { headers: { Authorization: authorization } },
+    global: {
+      headers: { ...mediaWriteHeaders(body.accepted_price_credits), Authorization: authorization },
+    },
     auth: { persistSession: false, autoRefreshToken: false },
   });
   const { data: userData, error: userError } = await caller.auth.getUser();
@@ -62,6 +65,10 @@ Deno.serve(async (request) => {
     _content_type: body.content_type,
   });
   const intent = Array.isArray(rows) ? rows[0] : null;
+  if (createError?.message === "price_changed" || createError?.message === "client_update_required")
+    return errorResponse(409, createError.message, headers);
+  if (createError?.message === "planned_maintenance")
+    return errorResponse(503, createError.message, headers);
   if (
     createError ||
     !intent ||

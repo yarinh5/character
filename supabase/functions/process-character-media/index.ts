@@ -1,12 +1,8 @@
-import { browserPostHeaders } from "../_shared/browser-post.ts";
-import { copyEncodedWebp, encodeGiftPreview } from "./gift-preview.ts";
+import { browserWriteHeaders } from "../_shared/browser-post.ts";
+import { createGiftPreview, writeCharacterWebp } from "./webp.ts";
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
-import {
-  ImageMagick,
-  initializeImageMagick,
-  MagickFormat,
-} from "npm:@imagemagick/magick-wasm@0.0.30";
+import { ImageMagick, initializeImageMagick } from "npm:@imagemagick/magick-wasm@0.0.30";
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const MAX_SOURCE_BYTES = 5 * 1024 * 1024;
@@ -96,7 +92,7 @@ function renderImage(
     return {
       width,
       height,
-      bytes: image.write(MagickFormat.Webp, copyEncodedWebp),
+      bytes: writeCharacterWebp(image),
     };
   });
 }
@@ -107,7 +103,7 @@ function parseMode(value: unknown): ProcessMode | null {
 }
 
 Deno.serve(async (request) => {
-  const headers = browserPostHeaders(
+  const headers = browserWriteHeaders(
     request,
     Deno.env.get("AUTH_REDIRECT_ALLOWED_ORIGINS"),
     "Authorization, Origin",
@@ -281,9 +277,7 @@ Deno.serve(async (request) => {
       // A missing teaser must never roll back a finalized asset or expose its clear preview.
       if (result.ingest_status === "ready" && !result.already_ready) {
         try {
-          const teaser = ImageMagick.read(processed.bytes, (image) =>
-            encodeGiftPreview(image, () => image.write(MagickFormat.Webp, copyEncodedWebp)),
-          );
+          const teaser = createGiftPreview(processed.bytes);
           if (teaser) {
             const { error } = await trusted.rpc("store_gift_preview_for_server", {
               _actor_user_id: userData.user.id,

@@ -13,6 +13,7 @@ import appCss from "../styles.css?url";
 import { AuthProvider } from "@/lib/auth";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { WriteAccessGate } from "@/components/WriteAccessGate";
 
 function NotFoundComponent() {
   return (
@@ -139,12 +140,21 @@ function RootShell({ children }: { children: React.ReactNode }) {
 
 function RootComponent() {
   const { queryClient } = Route.useRouteContext();
+  const protectedPanel = useRouterState({
+    select: (state) => /^\/(app|operator|admin)(\/|$)/.test(state.location.pathname),
+  });
 
   return (
     <QueryClientProvider client={queryClient}>
       <AuthProvider>
         <TooltipProvider>
-          <Outlet />
+          {protectedPanel ? (
+            <WriteAccessGate>
+              <Outlet />
+            </WriteAccessGate>
+          ) : (
+            <Outlet />
+          )}
           <Toaster position="top-center" richColors closeButton />
         </TooltipProvider>
       </AuthProvider>

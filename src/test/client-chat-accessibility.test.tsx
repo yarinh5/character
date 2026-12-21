@@ -403,6 +403,26 @@ describe("client chat accessibility regressions", () => {
     expect(screen.getByText(/נראה לאחרונה/).textContent).toBe(newestText);
   });
 
+  it.each(["price_changed", "client_update_required", "planned_maintenance"])(
+    "displays the agreed amount and never submits again on remount after %s",
+    async (message) => {
+      io.send.mockResolvedValue({ data: null, error: { message } });
+      const view = renderChat();
+      const draft = await screen.findByRole("textbox", { name: "הודעה" });
+      expect(screen.getByText(/קרדיטים לשליחה/)).toHaveTextContent("10 קרדיטים לשליחה");
+      fireEvent.change(draft, { target: { value: "confirm price" } });
+      fireEvent.click(screen.getByRole("button", { name: "שליחת הודעה" }));
+      await waitFor(() =>
+        expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("לרענן")),
+      );
+      expect(io.send.mock.calls[0][0]._accepted_price_credits).toBe(10);
+      view.unmount();
+      renderChat();
+      await screen.findByRole("textbox", { name: "הודעה" });
+      expect(io.send).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it("submits a message with a v4 idempotency key when the browser lacks randomUUID", async () => {
     vi.stubGlobal("crypto", { getRandomValues: crypto.getRandomValues.bind(crypto) });
     try {
@@ -498,6 +518,7 @@ describe("client chat accessibility regressions", () => {
     expect(second).toEqual({
       _conversation_id: "conversation-a",
       _content: emoji,
+      _accepted_price_credits: 10,
       _idempotency_key: expect.any(String),
     });
     expect(second._idempotency_key).not.toBe(first._idempotency_key);
@@ -527,6 +548,7 @@ describe("client chat accessibility regressions", () => {
     expect(first).toEqual({
       _conversation_id: "conversation-a",
       _content: pick.content,
+      _accepted_price_credits: 10,
       _idempotency_key: expect.any(String),
     });
     act(() => realtime.message?.({ eventType: "INSERT", new: pick }));

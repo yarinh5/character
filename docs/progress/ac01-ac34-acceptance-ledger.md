@@ -1,5 +1,49 @@
 # AC01-AC34 acceptance ledger
 
+### M252 | restart, paid viewing and live admin totals, 2026-12-21
+
+[Results and remaining limits](character-acceptance-15-2026-12-17.md). Application revision `616586c` updates only the admin dashboard and its regression tests. The verified eight-service target resumed with the same 252 migration IDs and synthetic balances. Two client tabs resumed a single paid photo after network loss and reload without renewing the original viewing deadline. A separate insufficient-balance attempt produced no debit or unlock. Final balances 60 and 50 matched the 20 ledger entries; five photo purchases matched five individual gift messages and debits. Eight reward allocations had distinct event/operator pairs.
+
+Realtime rejected the dashboard channel because the financial tables are not in the local publication. Subscribing only to published chat activity restored the live totals; a visible dashboard also refreshes its authorized aggregate every 30 seconds for standalone adjustments. Both paths were observed in the same admin document without a reload, with no new access to financial rows. Dashboard regressions: 17 passed / 2 failed before, 19/19 after. Full Vitest 1,304/1,304, typecheck and release build passed. The unchanged backend suites below were checked against their existing evidence, not rerun. Device-level capture prevention remains unresolved. This is a local review candidate, not a launch approval.
+
+### M252 | clean local integration, 2026-12-21
+
+[Current results, all 15 decisions and scope limits](character-acceptance-15-2026-12-17.md). This supersedes the local service blockers below for a **clean installation only**. The isolated CLI stack applied the exact 252 migration IDs. Official pgTAP (2,531/2,531, 84 files) and all six concurrency runners passed on the unchanged database revision `27e3b25`. After the media and registration fixes, unfiltered HTTP passed 63/63 across nine files, with no skips. A separate browser fixture had affected four cases in an intermediate run; its shared-library membership was isolated for the suite and restored afterward. Vitest 1,302/1,302, offline 105/105, orchestration safety 35/35, Deno 2/2 and 5/5, typecheck and build passed. Application revision: `c7dafd8`.
+
+- **Registration and media:** `4bba67e` corrected WebP output and transparent-source previews. `c7dafd8` fixed the Workers settings request while rejecting redirects. Local Mailpit confirmation, denial before verification, fresh login, onboarding and one signup grant were observed. This does not validate commercial SMTP.
+- **AC04, AC15, AC22 and AC31:** real Chromium sessions exercised admin-only takeover and media, handler transfer, stale price rejection, maintenance denial for connected sessions, five gift purchases, reply quotas and recovery of two messages in order exactly once in both receiving panels without reload. The separate credit journals reconciled to balances of 30 and 50. No repeated gift credits or message debits. An old contract was rejected via authenticated requests, not a historical browser deployment.
+- **Still open:** device-level screenshot prevention is not established (owner decision 10). Confirm catalog activation, approved city data, launch configuration, commercial email, capacity and recovery before release. Test-only flags were restored and all eight dedicated containers stopped without removing volumes. Neither blanket product acceptance nor a production authorization.
+
+### M252 | native database evidence, local fix 27e3b25
+
+[Installation, pricing and three-session results](character-acceptance-15-2026-12-17.md). On isolated Supabase PostgreSQL 17.6, the ordinary migration role rejected a custom function setting (42501). Local, unpublished M252 now scopes the quote inside each of four invoker routines without extra grants. A fresh sequence of 252 migrations and a separate application after M251 converged. Native pgTAP via psql: 2,531/2,531 in 84 files. Offline: 105/105. Duplicate submission and maintenance blocking were observed across real database sessions. The CLI service suite, live HTTP, all six official concurrency runners and authenticated browser journeys remain open. No hosted, QA or deployment operation.
+
+### M252 | clean installation, local integration pending
+
+[Current evidence by owner requirement](character-acceptance-15-2026-12-17.md) for `5aeec47`. The owner selected a fresh synthetic install rather than another M223 upgrade or historical restore. The earlier populated runs below are historical, not gates for this local path. No authorization to erase other environments.
+
+Embedded PostgreSQL 17.5: 252 migrations, 84 files, 2,527 pgTAP assertions passed. A second in-memory profile with paid Gifts enabled passed 214 **overlapping** checks; the untouched default rejects the catalog with `stickers_disabled`. Vitest 1,301, Offline 104, orchestration safety 35, typecheck and build passed. Seventeen Edge entry points bundled with external imports excluded. Chromium checked public entry and fail-closed panel behavior at two viewport sizes. No live login, upload, payment or delivery is inferred.
+
+**OPEN**: local Supabase startup was denied before execution. The official database runner, all nine HTTP files, six concurrency runners and authenticated Client, Operator and Admin journeys still need the pinned local target. No automatic screenshot prevention or launch approval. No QA, cloud or load run.
+
+### M252 | local price and maintenance candidate 671f22f
+
+[Controls, tests, cutover sequence and limitations](wp12-acceptance-status.md#m252-price-agreement-and-planned-maintenance). The previous unpriced send could be charged at a price the old UI did not display. The new server guard checks the version and new debits, protects pending uploads and preserves completed receipts. Planned write freeze and recovery are independent. No change to pricing, points, recipient eligibility or the historical migrations.
+
+Embedded PostgreSQL: 84 files / 2,527 assertions and 14 populated transition assertions passed. Vitest 1,301 and Offline 104 passed; build, TypeScript and changed-file quality checks passed. Chromium verified the Worker request boundary only. **Live acceptance remains OPEN**: official HTTP, six concurrency suites, old and new tabs against both database generations, two-session freeze, real media, reconnect, notifications and receipt/recipient reconciliation. No live Supabase, cloud, QA, migration rollout or commercial approval. Earlier results below retain their original scope.
+
+### M251 | local candidate fce4216 | compatibility guard, live acceptance pending
+
+[Write contract evidence and remaining checks](wp12-acceptance-status.md#m251-write-contract--fce4216--local-only). The old M223 request shape was accepted at the new M250 price. A new migration and matching app/Edge changes add a per-request compatibility check. Real Chromium verified the built Worker boundary, not Supabase sessions. Vitest 1,291 passed, Offline 104 passed, TypeScript and build passed. No live HTTP, concurrency, M251 pgTAP or four-cell browser result; M250 remained stopped and M223 had no running stack. **Do not open live writes.**
+
+### M250 | 2026-12-21 | populated integration follow-up
+
+[New results, blockers and release gates](wp12-acceptance-status.md#m250-integration-follow-up--f42d171--2026-12-21) on `f42d171`. Clean direct pgTAP 2,492/2,492; rich upgraded clone 2,339 OK, 58 failed, 95 not reached (three setup errors). Ten fixture-sensitive files passed 541 checks on independent upgraded seeds only. Connected SQL checks covered handoff, replay, recovery blocking and private hint visibility, not browser delivery. An old-format send remained valid at the new price: verify server-enforced maintenance and stale-session exclusion before cutover. Full Supabase DB wrapper, 62 HTTP cases, six concurrency runners and all four live UI/database combinations remain blocked. Prior passes below are historical. **No live upgrade or launch approval.**
+
+### M250 | 2026-12-21 | local SQL rehearsal passed, live stack acceptance open
+
+[Upgrade, recovery, compatibility and infrastructure evidence](wp12-acceptance-status.md#m250-upgrade-rehearsal--2026-12-21) on main `f228f2f` with a test-only handling inventory correction. Fresh install and populated upgrades from M223 and M246 converged. M238 interruption, separate T0 and T1 restores, replay, financial checks, private SQL hints and D03 handoff verified locally. T0 logical replay changed identity; prefer forward repair after writes. Old and new notification protocols require a coordinated cutover. Offline browser transport is not live Realtime. 2,492 SQL, 1,285 Vitest, 104 Offline and 39 safety checks passed; typecheck/build passed. Full pinned CLI DB wrapper, HTTP, six concurrency runners and live browser cutover remain open. No hosted change, commercial capacity sign-off or release approval.
+
 ### WP12 | cd9ba3a | local load passed, launch gate open
 
 **Local mixed load passed on `cd9ba3a`; hosted readiness is still open.** Two complete waves at 300/30 and 1,000/100 and a complete 2,000/100 boundary observation. The boundary is not a sustained or contracted capacity. [Final metrics and limits](wp12-acceptance-status.md#final-queue-aware-run-on-cd9ba3a). See the intervening results for the transport, locking, configuration and queue failures. No production, hosted Supabase or QA actions, no merge or push.

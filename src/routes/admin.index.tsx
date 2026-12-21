@@ -137,6 +137,8 @@ function AdminDashboardWorkspace({ adminId }: { adminId: string }) {
       if (!isDashboardAnalytics(value)) throw new Error("admin_dashboard_analytics_malformed");
       return value;
     },
+    // Standalone credit adjustments have no chat event or published ledger row.
+    refetchInterval: 30_000,
     retry: false,
   });
 
@@ -171,6 +173,7 @@ function AdminDashboardWorkspace({ adminId }: { adminId: string }) {
         refreshAnalytics = false;
       }, 250);
     };
+    // An unpublished table would invalidate this entire Realtime subscription.
     const ch = supabase
       .channel(`admin-dashboard-${adminId}`)
       .on("postgres_changes", { event: "*", schema: "public", table: "conversations" }, () => {
@@ -179,12 +182,6 @@ function AdminDashboardWorkspace({ adminId }: { adminId: string }) {
       .on("postgres_changes", { event: "*", schema: "public", table: "messages" }, () => {
         scheduleRefresh(false);
       })
-      .on("postgres_changes", { event: "*", schema: "public", table: "credit_transactions" }, () =>
-        scheduleRefresh(false),
-      )
-      .on("postgres_changes", { event: "*", schema: "public", table: "credit_wallets" }, () =>
-        scheduleRefresh(false),
-      )
       .subscribe();
     return () => {
       if (refreshTimer !== null) clearTimeout(refreshTimer);

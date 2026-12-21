@@ -1,5 +1,6 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
+import { WRITE_HEADERS } from "../_shared/write-contract.ts";
 import {
   type AccountDeletionJson,
   withAccountDeletionHttp,
@@ -37,7 +38,7 @@ async function handleRequest(request: Request, json: AccountDeletionJson) {
     return json(503, { code: "account_deletion_email_not_configured" });
   if (!authorization.startsWith("Bearer ")) return json(401, { code: "unauthorized" });
   const caller = createClient(url, publishable, {
-    global: { headers: { Authorization: authorization } },
+    global: { headers: { ...WRITE_HEADERS, Authorization: authorization } },
     auth: { persistSession: false, autoRefreshToken: false },
   });
   const trusted = createClient(url, service, {

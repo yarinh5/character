@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Eye, LoaderCircle, LockKeyhole } from "lucide-react";
 import { toast } from "sonner";
+import { writeIssue } from "@/lib/write-contract";
 import { Button } from "@/components/ui/button";
 import {
   AlertDialog,
@@ -143,7 +144,12 @@ function StandardAttachment({
         activeViewOnceSessionExpiry > Date.now() &&
         expiredViewOnceSessionKey !== activeViewOnceSessionKey));
   const canOpenLegacyPaid =
-    accessStatus === "ready" && isPaidOpen && access?.render_state === "paid_open_available";
+    accessStatus === "ready" &&
+    isPaidOpen &&
+    access?.render_state === "paid_open_available" &&
+    typeof access.price_credits_snapshot === "number" &&
+    Number.isSafeInteger(access.price_credits_snapshot) &&
+    access.price_credits_snapshot > 0;
   const activePaidSessionKey =
     access?.render_state === "paid_open_active" && access.session_expires_at
       ? `${attachment.id}:${access.session_expires_at}`
@@ -255,21 +261,29 @@ function StandardAttachment({
     access?.access_mode === "locked" &&
     access.render_state === "teaser" &&
     typeof access.price_credits_snapshot === "number" &&
+    Number.isSafeInteger(access.price_credits_snapshot) &&
+    access.price_credits_snapshot > 0 &&
     access.is_unlocked === false;
   const unlockPrice = canUnlock ? (access?.price_credits_snapshot ?? null) : null;
 
   const unlock = async () => {
-    if (!canUnlock || unlocking) return;
+    if (!canUnlock || unlocking || unlockPrice === null) return;
 
     const idempotencyKey = unlockIdempotencyKeyRef.current ?? createChatUuid();
     unlockIdempotencyKeyRef.current = idempotencyKey;
     setUnlocking(true);
     try {
       const { error } = await supabase.rpc("unlock_locked_message_attachment", {
+        _accepted_price_credits: unlockPrice,
         _attachment_id: attachment.id,
         _idempotency_key: idempotencyKey,
       });
       if (error) {
+        const issue = writeIssue(error.message);
+        if (issue) {
+          toast.error(issue);
+          return;
+        }
         toast.error("פתיחת התמונה לא הושלמה. בודקים את סטטוס הפתיחה.");
         const refreshedAccess = await refreshAccess();
         if (refreshedAccess?.is_unlocked) {
@@ -317,7 +331,12 @@ function StandardAttachment({
   };
 
   const openPaidAttachment = async () => {
-    if (!canOpenLegacyPaid || paidOpenPurchasing) return;
+    if (
+      !canOpenLegacyPaid ||
+      paidOpenPurchasing ||
+      typeof access?.price_credits_snapshot !== "number"
+    )
+      return;
     const unconfirmedMessage = "לא ניתן לפתוח את התמונה כרגע.";
     const idempotencyKey = paidOpenIdempotencyKeyRef.current ?? createChatUuid();
     paidOpenIdempotencyKeyRef.current = idempotencyKey;
@@ -325,6 +344,7 @@ function StandardAttachment({
     let rpcResponse: Awaited<ReturnType<typeof supabase.rpc>>;
     try {
       rpcResponse = await supabase.rpc("open_paid_message_attachment", {
+        _accepted_price_credits: access.price_credits_snapshot,
         _attachment_id: attachment.id,
         _idempotency_key: idempotencyKey,
       });
@@ -337,7 +357,10 @@ function StandardAttachment({
     const { data, error } = rpcResponse;
     if (error) {
       const message = error.message ?? "";
-      if (message.includes("insufficient_credits")) {
+      const issue = writeIssue(message);
+      if (issue) {
+        toast.error(issue);
+      } else if (message.includes("insufficient_credits")) {
         toast.error("אין מספיק קרדיטים לפתיחת התמונה.");
       } else if (message.includes("paid_image_requires_operator_context")) {
         toast.error("תמונה בתשלום זמינה רק לאחר שעובד הצטרף לשיחה.");

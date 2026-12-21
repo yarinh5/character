@@ -49,12 +49,62 @@ function definitionFromHeader(source, header) {
   return source.slice(start, end + 4);
 }
 
+test("M252 binds each debit quote without requiring privileged custom function settings", () => {
+  const migration = readMigration("20261221120000_priced_writes_and_planned_maintenance.sql");
+  for (const name of [
+    "send_client_message",
+    "purchase_attachment_gift",
+    "unlock_locked_message_attachment",
+    "open_paid_message_attachment",
+  ]) {
+    const fn = definition(migration, "public." + name);
+    assert.ok(fn, name);
+    assert.match(fn, /SECURITY INVOKER\s+SET search_path = '' AS \$\$/);
+    assert.doesNotMatch(fn, /\bSET\s+character\.accepted_price\b/i);
+    assert.match(
+      fn,
+      /previous_price text := coalesce\(current_setting\('character\.accepted_price', true\), ''\);/,
+    );
+    assert.ok(fn.includes("receipt := public." + name + "("), name);
+    assert.match(
+      fn,
+      /PERFORM set_config\('character\.accepted_price', previous_price, true\);\s+RETURN receipt;/,
+    );
+  }
+});
+
 for (const [name, previousFile] of writers) {
   test(name + " acquires the transaction barrier before business logic or row locks", () => {
     let effective;
+    let quoted;
     for (const file of files.filter((file) => file >= previousFile)) {
       const body = definition(readMigration(file), name);
+      if (
+        name === "public.purchase_attachment_gift" &&
+        body?.split(")")[0].includes("_accepted_price_credits integer")
+      ) {
+        quoted = body;
+        continue;
+      }
       if (body) effective = body;
+    }
+    if (name === "public.purchase_attachment_gift") {
+      assert.ok(quoted, "the price-bound overload must exist");
+      assert.match(quoted, /SECURITY INVOKER/);
+      assert.equal(
+        quoted.slice(quoted.indexOf("\nBEGIN\n")),
+        [
+          "",
+          "BEGIN",
+          "  PERFORM set_config('character.accepted_price', coalesce(_accepted_price_credits::text, 'missing'), true);",
+          "  receipt := public.purchase_attachment_gift(_attachment_id, _gift_id, _idempotency_key);",
+          "  PERFORM set_config('character.accepted_price', previous_price, true);",
+          "  RETURN receipt;",
+          "END;",
+          "$$;",
+        ].join("\n"),
+        "the overload can only scope the price around the protected writer",
+      );
     }
     assert.ok(effective, name);
     assert.match(
@@ -406,11 +456,11 @@ test("no_plan accounts for the contract scenarios and maps the original assertio
     fixture.indexOf("CREATE OR REPLACE FUNCTION pg_temp.wp01_handling_writer_candidates"),
   );
   assert.equal((helperBody.match(/RETURN NEXT (?:is|ok)\(/g) ?? []).length, 4);
-  assert.equal(assertions.length, 200);
+  assert.equal(assertions.length, 201);
   assert.equal(helpers.length, 14);
   assert.equal(
     assertions.length + helpers.length * 4,
-    256,
+    257,
     "static full-fixture count; not a live TAP result",
   );
   for (const [number, description] of [
@@ -422,6 +472,7 @@ test("no_plan accounts for the contract scenarios and maps the original assertio
     [63, "Client request prepares atomic send"],
     [64, "No active cycle atomically claims authority and sends"],
     [77, "Owner response exists exactly once before reconciliation ID use"],
+    [201, "The M249 client hint trigger must be reclassified"],
   ]) {
     const start = assertions[number - 1].index;
     assert.ok(

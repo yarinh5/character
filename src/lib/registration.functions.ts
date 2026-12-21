@@ -132,7 +132,8 @@ export async function requireSignupEmailConfirmation(
   try {
     const response = await get(new URL("/auth/v1/settings", url).href, {
       headers: { apikey: key },
-      redirect: "error",
+      // Workers do not implement "error". Never follow a redirect with the API key.
+      redirect: "manual",
       cache: "no-store",
       signal: AbortSignal.timeout(5000),
     });

@@ -44,6 +44,7 @@ import { Input } from "@/components/ui/input";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { ArrowRight, Send, Flag, EyeOff, Smile } from "lucide-react";
 import { toast } from "sonner";
+import { MESSAGE_CREDITS, writeIssue } from "@/lib/write-contract";
 
 export const Route = createFileRoute("/app/chat/$conversationId")({
   component: ChatPage,
@@ -481,11 +482,17 @@ function ClientChat({
         pendingText.current?.content === content ? pendingText.current.key : createChatUuid();
       pendingText.current = { content, key };
       const { data, error } = await supabase.rpc("send_client_message", {
+        _accepted_price_credits: MESSAGE_CREDITS,
         _conversation_id: conversationId,
         _content: content,
         _idempotency_key: key,
       });
       if (!mounted.current) return;
+      const issue = writeIssue(error?.message);
+      if (issue) {
+        toast.error(issue);
+        return;
+      }
       if (error?.message.includes("insufficient_credits")) {
         void trackAnalyticsEvent({
           eventName: "insufficient_credits_shown",
@@ -788,6 +795,9 @@ function ClientChat({
 
       {/* Composer */}
       <div className="border-t border-border bg-card p-3 shrink-0">
+        <p className="mb-2 text-xs text-muted-foreground">
+          הודעת טקסט, אימוג׳י או תמונה: {MESSAGE_CREDITS} קרדיטים לשליחה
+        </p>
         {creditBalance !== null && (
           <p className="text-xs text-muted-foreground mb-2 text-end">
             יתרת קרדיטים: {creditBalance}
