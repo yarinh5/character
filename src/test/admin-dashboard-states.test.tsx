@@ -248,6 +248,40 @@ beforeEach(() => {
 });
 
 describe("admin dashboard read states", () => {
+  it("subscribes only to published activity and refreshes analytics on messages", async () => {
+    mount();
+    expect(await screen.findByText("מאיה")).toBeInTheDocument();
+    const channel = io.channels[0];
+    // Realtime rejects the entire subscription if even one table isn't published.
+    const tables = channel.on.mock.calls.map(([, filter]) => filter.table);
+    expect(tables).toEqual(["conversations", "messages"]);
+    const readsBefore = io.readTable.mock.calls.length;
+    io.dashboardAnalytics.mockResolvedValue({ ...dashboardAnalytics, totalCreditsSpent: 190 });
+    act(() => channel.callbacks[tables.indexOf("messages")]());
+    expect(await screen.findByText("190")).toBeInTheDocument();
+    expect(io.readTable).toHaveBeenCalledTimes(readsBefore);
+  });
+
+  it("refreshes analytics for a standalone credit adjustment only while mounted", async () => {
+    vi.useFakeTimers();
+    try {
+      const view = mount();
+      await act(() => vi.advanceTimersByTimeAsync(1));
+      expect(io.dashboardAnalytics).toHaveBeenCalledTimes(1);
+      const readsBefore = io.readTable.mock.calls.length;
+      io.dashboardAnalytics.mockResolvedValue({ ...dashboardAnalytics, manualCreditsAdded: 190 });
+      await act(() => vi.advanceTimersByTimeAsync(30_000));
+      expect(io.dashboardAnalytics).toHaveBeenCalledTimes(2);
+      expect(screen.getByText("190")).toBeInTheDocument();
+      expect(io.readTable).toHaveBeenCalledTimes(readsBefore);
+      view.unmount();
+      await act(() => vi.advanceTimersByTimeAsync(30_000));
+      expect(io.dashboardAnalytics).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("coalesces a burst of conversation events into one stats and analytics refresh", async () => {
     const { client } = mount();
     expect(await screen.findByText("מאיה")).toBeInTheDocument();
