@@ -1,5 +1,11 @@
 # WP12 acceptance status (2026-11-26)
 
+## M252 clean local functional result (2026-12-21)
+
+[Integration record and test boundaries](character-acceptance-15-2026-12-17.md). The earlier local service blocker is closed for the clean 252-migration target. With real Auth, Storage, Edge and Realtime, the built client sent two distinct messages while only Realtime was unavailable. Each committed once with one debit. After reconnection the operator and admin each displayed both messages once, in order, in their original browser documents. A handler transfer also completed without reloading. The worker composer was unavailable when authorization could not be refreshed. The six concurrency runners passed against the same database code.
+
+This is functional evidence, **not a new load result**. Changes in `4bba67e` and `c7dafd8` affect image encoding and the signup settings request, not Realtime distribution, allocation or the load scenarios. No WP12 tier or latency percentile was remeasured. Prior capacity evidence and open representative infrastructure gates remain unchanged. No hosted target was used.
+
 ## M252 native installation correction
 
 Local revision `27e3b25` supersedes the M252 quote implementation below: a function-level custom setting failed under the non-superuser migration role. The wrappers now save and restore a transaction-local value around the original call; statement failure rolls it back. [Native PostgreSQL and contention evidence](character-acceptance-15-2026-12-17.md) establishes a clean installation, duplicate suppression and a write freeze across sessions. It is neither a full Supabase run nor a capacity result. The original WP12 scenarios and thresholds are unchanged.
