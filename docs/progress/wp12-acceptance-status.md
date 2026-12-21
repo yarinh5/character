@@ -1,5 +1,48 @@
 # WP12 acceptance status (2026-11-26)
 
+## M250 integration follow-up | f42d171 | 2026-12-21
+
+**NO-GO for live cutover.** New isolated results on `f42d171` (main `f228f2f`), not a repeat load test. The M223 UI baseline is `e23ee56`, not M246. No hosted, QA, production or real-user access. No historical migration, business rule, timeout or test expectation changed.
+
+### Environment and scope
+
+Ubuntu Docker 29.1.3 and Supabase CLI 2.95.4 were available. Compared local image identities for PostgreSQL 17.6.1.106, Kong 2.8.1, Auth 2.188.1, PostgREST 14.10, Realtime 2.86.3, Storage 1.54.1, Edge Runtime 1.73.13 and Mailpit 1.22.3. Matched M250 SQL and function sources. The existing eight services were stopped; verify actual schema and pre-test census before using that target. Prepared an independent M223 CLI directory, 223-file prefix, 27-file suffix and loopback-bound Docker network. Explicit unused subnet resolved Docker address pool exhaustion.
+
+The full stack start was rejected by the execution tool before the command ran (`rejected: blocked by policy`). No rule ID, CLI exit or runtime compatibility result. Historical 62-case HTTP runs and six runner logs match the test inventory but do not count here. Neither target was admitted for live tests. Do not substitute a running DB for the full service identity checks.
+
+### New results
+
+| Suite                                                                                                      |  Passed | Failed | Skipped | Blocked or not reached                    |
+| ---------------------------------------------------------------------------------------------------------- | ------: | -----: | ------: | ----------------------------------------- |
+| Fresh M250 pgTAP, 83 files via psql and repository TAP validator                                           |    2492 |      0 |       0 | 0                                         |
+| Rich populated M223 to M250 clone, all 83 files attempted                                                  |    2339 |     58 |       0 | 95 assertions not reached; 3 setup errors |
+| Same ten affected files on independent upgraded fixtures                                                   |     541 |      0 |       0 | 0                                         |
+| Vitest, 115 files                                                                                          |    1285 |      0 |       0 | 0                                         |
+| Offline                                                                                                    |     104 |      0 |       0 | 0                                         |
+| TypeScript, build, changed-file ESLint and Prettier                                                        | 4 gates |      0 |       0 | 0                                         |
+| Pinned Supabase DB wrapper                                                                                 |       0 |      0 |       0 | 1 runner                                  |
+| HTTP, nine files                                                                                           |       0 |      0 |       0 | 62 expected                               |
+| Claim, Handling Shadow, Cycle Bound Send, Read Access Revocation, Gift Purchase, Product Completion Review |       0 |      0 |       0 | 6 runners                                 |
+| Old/new UI against M223/M250, all three roles                                                              |       0 |      0 |       0 | 4 combinations                            |
+
+Direct SQL ran on Supabase PostgreSQL 17 without networking, ports or mounts. Restored the synthetic M223 backup in 3,739 ms. Used the matching managed-schema bootstrap, role ACL prerequisites and standard supautils settings, not elevated application permissions. Fresh installation took 3,258 ms; populated upgrades took 299 and 322 ms, one with three open SQL connections. Identical final migration digest to the rehearsal below, no invalid indexes. An archived Realtime day partition and normalized dump formatting do not establish literal dump equality. Five identities, three messages, one gift, two debits, three rewards and balance 199 survived. Assignments 1 to 4, notifications 2 to 5, three access versions changed; existing request replay did not charge again.
+
+On the rich clone 73 files passed in full (1,951 checks). The other ten are **not** green on that fixture. Two gift fixtures collide with existing Auth IDs; sales totals include prior gifts. Discovery, SLA and three WP11 administrative reports assume an empty or fixed global population. The handling inventory and media delivery checks encountered a fallback cycle and an attachment without delivery already in the M223 seed. Compared pre/post rows and ran the identical files on separately seeded upgraded databases (unrelated users or character data); 541 checks passed there, not additive to the original run. No erasure of the rich fixture or relaxation of expectations.
+
+### Connected SQL probes and cutover decision
+
+- Three connected SQL sessions retained their identity across upgrade. An operator without a work window could not read or send; opening a window restored authorized access. Two private hints and two ordered catch-up messages, one private update after marking two notices read, zero hints for an unrelated viewer. After handoff the prior assigned operator retained permitted read access but stale text and reserved-media sends failed with `handling_cycle_token_invalid`. New owner sent and earned one point; unrelated customer saw zero messages. These are SQL observations, not WebSocket, delivery latency, image bytes or UI results.
+- Two concurrent sessions contended on each replay key. One gift debit of 100 and one text debit of 10 (300 to 200 to 190), ten points across three gift entries, no incoming-message reward. Sixteen heartbeats, no deadlock. This targeted check does not replace the six runners.
+- **Old writers are not automatically excluded.** Both clients call the same unversioned `send_client_message(_conversation_id,_content,_idempotency_key)`. A connected client paid 1 before upgrade (199 to 198) and the same request shape with a fresh key succeeded for 10 after (198 to 188). The server cannot identify the UI build from this call. A page refresh or changing the site alone is not an enforceable cutover barrier.
+- On a dedicated clone the committed **restore recovery** gate denied six actions in three already-connected SQL sessions with `42501 system_recovery_blocked`: new/replayed client sends, worker reply, admin adjustment/retry and gift replay. Messages, balances, rewards, debits and purchases were stable; one notice was added. The 30-check restore/release TAP file covers authorized reopening in a transaction. This is not routine maintenance mode, a demonstration of every API route, or live return from maintenance.
+
+### Release prerequisites
+
+1. Complete both pinned local stacks and the official suites. Test old/old, new/old, old/new and new/new with live Auth, private Realtime, catch-up, media, notifications, queues, handoff, payment and worker credit across client, operator and admin. Keep mixed versions out of service until tested.
+2. Reconcile the historical M238 forecast privately before approval. Five eligible workers times three active characters means 15 eligible pairs. Six missing implies nine already covered; two of 11 stored rows are outside that cross-product. Adding six gives **17 total, not 17 active**. If all five gain access, one gains two and four gain one. The aggregate does not identify the six pairs, classify the other two as historical, or prove absence of intentional exclusions. Zero inferred exclusions is not approval.
+3. Prove a server-enforced write freeze, including existing sessions and direct API paths, and a stale-version exclusion mechanism before reopening. Test returning from maintenance in live browsers. Do not repurpose the restore gate. Verify backup and restore, drain writers, reconcile baseline and approved assignments, then apply only M224-M250 in order under isolation.
+4. Verify schema, access, balances and history before enabling matching functions and UI. Validate fresh sessions and rejection of stale writers before restoring traffic. On failure remain closed, preserve post-backup actions and reconcile them before recovery; never restore an old snapshot over new writes. No automatic approval for hosted changes.
+
 ## M250 upgrade rehearsal | 2026-12-21
 
 **SQL rehearsal passed. Keep hosted change and commercial launch on hold.** Local and remote main were `f228f2fe5b3e05207d42f9613dddecba867a2235`. No hosted or QA work. Only the handling inventory tests and reports changed on the rehearsal branch. Load results below are historical and were not rerun.

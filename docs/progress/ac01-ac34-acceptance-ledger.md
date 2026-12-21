@@ -1,5 +1,9 @@
 # AC01-AC34 acceptance ledger
 
+### M250 | 2026-12-21 | populated integration follow-up
+
+[New results, blockers and release gates](wp12-acceptance-status.md#m250-integration-follow-up--f42d171--2026-12-21) on `f42d171`. Clean direct pgTAP 2,492/2,492; rich upgraded clone 2,339 OK, 58 failed, 95 not reached (three setup errors). Ten fixture-sensitive files passed 541 checks on independent upgraded seeds only. Connected SQL checks covered handoff, replay, recovery blocking and private hint visibility, not browser delivery. An old-format send remained valid at the new price: verify server-enforced maintenance and stale-session exclusion before cutover. Full Supabase DB wrapper, 62 HTTP cases, six concurrency runners and all four live UI/database combinations remain blocked. Prior passes below are historical. **No live upgrade or launch approval.**
+
 ### M250 | 2026-12-21 | local SQL rehearsal passed, live stack acceptance open
 
 [Upgrade, recovery, compatibility and infrastructure evidence](wp12-acceptance-status.md#m250-upgrade-rehearsal--2026-12-21) on main `f228f2f` with a test-only handling inventory correction. Fresh install and populated upgrades from M223 and M246 converged. M238 interruption, separate T0 and T1 restores, replay, financial checks, private SQL hints and D03 handoff verified locally. T0 logical replay changed identity; prefer forward repair after writes. Old and new notification protocols require a coordinated cutover. Offline browser transport is not live Realtime. 2,492 SQL, 1,285 Vitest, 104 Offline and 39 safety checks passed; typecheck/build passed. Full pinned CLI DB wrapper, HTTP, six concurrency runners and live browser cutover remain open. No hosted change, commercial capacity sign-off or release approval.
