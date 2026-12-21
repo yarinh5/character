@@ -1,5 +1,9 @@
 # AC01-AC34 acceptance ledger
 
+### M251 | local candidate fce4216 | compatibility guard, live acceptance pending
+
+[Write contract evidence and remaining checks](wp12-acceptance-status.md#m251-write-contract--fce4216--local-only). The old M223 request shape was accepted at the new M250 price. A new migration and matching app/Edge changes add a per-request compatibility check. Real Chromium verified the built Worker boundary, not Supabase sessions. Vitest 1,291 passed, Offline 104 passed, TypeScript and build passed. No live HTTP, concurrency, M251 pgTAP or four-cell browser result; M250 remained stopped and M223 had no running stack. **Do not open live writes.**
+
 ### M250 | 2026-12-21 | populated integration follow-up
 
 [New results, blockers and release gates](wp12-acceptance-status.md#m250-integration-follow-up--f42d171--2026-12-21) on `f42d171`. Clean direct pgTAP 2,492/2,492; rich upgraded clone 2,339 OK, 58 failed, 95 not reached (three setup errors). Ten fixture-sensitive files passed 541 checks on independent upgraded seeds only. Connected SQL checks covered handoff, replay, recovery blocking and private hint visibility, not browser delivery. An old-format send remained valid at the new price: verify server-enforced maintenance and stale-session exclusion before cutover. Full Supabase DB wrapper, 62 HTTP cases, six concurrency runners and all four live UI/database combinations remain blocked. Prior passes below are historical. **No live upgrade or launch approval.**

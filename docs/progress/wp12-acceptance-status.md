@@ -1,5 +1,20 @@
 # WP12 acceptance status (2026-11-26)
 
+## M251 write contract | fce4216 | local only
+
+**NO-GO for live cutover.** M250 alone still accepts an old tab's text send at the new price. Candidate `fce4216` adds M251, not a rewrite of M223-M250. No migration applied to either Supabase stack. No hosted access.
+
+- The new UI supplies `X-Client-Info: character-web/m250` on REST, Edge and TanStack calls. This is a public compatibility marker, not authentication or build attestation. JWT checks, RLS, the operator window, recovery and billing remain authoritative. The pre-request check is scoped to this database and refuses to replace another configured hook. It requires an up-to-date caller on POST (including read RPCs sent by POST), PATCH, PUT and DELETE for anonymous/authenticated PostgREST roles. GET and service-role traffic remain distinct. Server functions and mutating browser Edge handlers reject stale POSTs. This is not a universal maintenance lock on Auth, direct Storage, previously signed uploads, SQL or privileged integrations.
+- **Actual browser evidence:** Chromium against the local built Worker returned 409 for missing and old markers. A compatible request reached input validation. The current registration form attached the marker automatically. Outbound network was denied; this did not sign up a user or exercise Supabase. In-memory PostgreSQL with explicit request settings rejected 32 incompatible combinations, admitted eight current ones, preserved an existing hook on conflict and still denied an unauthorized update. This is not evidence that PostgREST loaded the hook.
+- Vitest **1,291/1,291** in 116 files, Offline **104/104**, TypeScript and build passed. The first run found an unnecessary middleware dependency on read-only reports. Removed that dependency, kept the original dashboard test and reran the full suite.
+- **Blocked:** all eight pinned M250 containers remained exited and the M223 network had no attached containers. The execution tool rejected startup before process creation. No official HTTP run (62 prior cases plus one new stale-session case), six concurrency runners, new pgTAP gate or live old/new browser matrix. Do not carry forward a prior PASS. The M250 SQL figures below predate the hook.
+
+### Cutover checks still required
+
+1. Reconfirm the isolated M250 and M223 identities, census and code versions. Preserve the original M250 baseline. Rehearse the 27-file populated upgrade under a separate write freeze. Keep old sessions open to reproduce the M250 baseline before testing M251 on a separate candidate. Do not use the old 250-file runner manifest to certify a 251-file database.
+2. Check the effective PostgREST pre-request configuration, role privileges and reload support. Stop on a conflicting hook. Apply M251 locally, use matching Edge code, Worker and client, and run all gates against that revision. Verify that Kong forwards the header and PostgREST actually returns 409 for old sessions with no change in messages, debits or balance. Exercise all three panels, including operator transfer, reconnect and media. Reconcile any other authorized API consumers before switching.
+3. Keep writes closed until both stale-session rejection and normal current-client operations are proven. Account separately for Auth, Storage and outstanding signed grants. Never re-enable old writers against new prices as a rollback. Preserve post-snapshot data; restore service only after version, authorization and ledger reconciliation.
+
 ## M250 integration follow-up | f42d171 | 2026-12-21
 
 **NO-GO for live cutover.** New isolated results on `f42d171` (main `f228f2f`), not a repeat load test. The M223 UI baseline is `e23ee56`, not M246. No hosted, QA, production or real-user access. No historical migration, business rule, timeout or test expectation changed.
