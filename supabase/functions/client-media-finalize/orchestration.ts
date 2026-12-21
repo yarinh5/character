@@ -81,6 +81,10 @@ function assertOwnedPaths(
 function asFinalizeError(error: unknown) {
   if (error instanceof ClientMediaFinalizeError) return error;
   if (error instanceof ClientMediaOperationError) {
+    if (error.operationCode === "price_changed" || error.operationCode === "client_update_required")
+      return new ClientMediaFinalizeError(409, error.operationCode, error.certainty);
+    if (error.operationCode === "planned_maintenance")
+      return new ClientMediaFinalizeError(503, error.operationCode, error.certainty);
     if (error.operationCode.includes("insufficient_credits")) {
       return new ClientMediaFinalizeError(402, "insufficient_credits", error.certainty);
     }

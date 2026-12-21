@@ -1,4 +1,5 @@
 import { clientMediaBrowserHeaders } from "../_shared/client-media-browser.ts";
+import { mediaWriteHeaders } from "../_shared/write-contract.ts";
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { ClientMediaValidationError, validateAndSanitizeClientImage } from "./image-validation.ts";
@@ -69,6 +70,7 @@ Deno.serve(async (request) => {
   if (userError || !userData.user) return errorResponse(401, "unauthorized", headers);
 
   const trusted = createClient(supabaseUrl, serviceRoleKey, {
+    global: { headers: mediaWriteHeaders(body.accepted_price_credits) },
     auth: { persistSession: false, autoRefreshToken: false },
   });
   try {
@@ -191,6 +193,9 @@ Deno.serve(async (request) => {
       return errorResponse(error.status, error.code, headers);
     }
     const message = error instanceof Error ? error.message : "";
+    if (message === "price_changed" || message === "client_update_required")
+      return errorResponse(409, message, headers);
+    if (message === "planned_maintenance") return errorResponse(503, message, headers);
     if (message.includes("client_media_upload_not_available")) {
       return errorResponse(404, "client_media_finalize_not_available", headers);
     }

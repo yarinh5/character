@@ -16,7 +16,7 @@ const request = (info?: string, method = "POST") =>
   });
 
 describe("browser write contract", () => {
-  it.each([undefined, "supabase-js-web/2", "character-web/m223", "character-web/m250-old"])(
+  it.each([undefined, "supabase-js-web/2", "character-web/m223", "character-web/m250"])(
     "rejects stale server function and media writes (%s)",
     async (info) => {
       expect(rejectStaleWrite(request(info))?.status).toBe(409);
@@ -34,7 +34,7 @@ describe("browser write contract", () => {
     expect(browserWriteHeaders(request(undefined, "OPTIONS"), origin)).toMatchObject({
       status: 204,
     });
-    const current = request("character-web/m250");
+    const current = request("character-web/m252");
     expect(browserWriteHeaders(current, origin)).toBeInstanceOf(Headers);
     expect(rejectStaleWrite(current)).toBeUndefined();
   });

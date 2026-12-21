@@ -36,6 +36,7 @@ import {
 } from "@/hooks/useStickerSend";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { toast } from "sonner";
+import { writeIssue } from "@/lib/write-contract";
 
 type StickerPickerRole = "client" | "operator" | "admin";
 
@@ -46,8 +47,8 @@ function describeSendError(errorCode: string) {
   if (errorCode.includes("conversation_locked_by_other_operator"))
     return "השיחה נעולה כרגע לעובד אחר.";
   if (errorCode.includes("sticker_not_available")) return "הסטיקר אינו זמין יותר.";
-  if (errorCode.includes("sticker_price_changed"))
-    return "המחיר השתנה. יש לבחור שוב ולאשר את המחיר העדכני.";
+  const issue = writeIssue(errorCode);
+  if (issue) return issue;
   if (errorCode.includes("insufficient_credits")) return "אין לך מספיק קרדיטים לסטיקר הזה.";
   if (errorCode.includes("paid_sticker_requires_operator_context")) {
     return "סטיקר בתשלום זמין רק לאחר שעובד הצטרף לשיחה";

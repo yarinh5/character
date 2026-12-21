@@ -1682,6 +1682,22 @@ DELETE FROM private.gift_reward_events WHERE purchase_id IN (
       body: { conversation_id: ids.conversation, content_type: "image/png" },
     });
     expect(oldUpload.error?.context?.status).toBe(409);
+    const wrongPrice = await owner.rpc("send_client_message", {
+      _conversation_id: ids.conversation,
+      _content: "outdated price",
+      _idempotency_key: crypto.randomUUID(),
+      _accepted_price_credits: 1,
+    });
+    expect(wrongPrice.status).toBe(409);
+    expect(wrongPrice.error?.message).toBe("price_changed");
+    const stalePrice = await owner.functions.invoke("client-media-upload-intent", {
+      body: {
+        conversation_id: ids.conversation,
+        content_type: "image/png",
+        accepted_price_credits: 1,
+      },
+    });
+    expect(stalePrice.error?.context?.status).toBe(409);
     expect(await snapshot()).toEqual(before);
     expect((await owner.rpc("get_restore_recovery_access_state")).error).toBeNull();
   });
@@ -1695,7 +1711,11 @@ DELETE FROM private.gift_reward_events WHERE purchase_id IN (
     expect(walletBefore.error).toBeNull();
     expect(walletBefore.data?.balance).toBeGreaterThanOrEqual(10);
     const intent = await owner.functions.invoke("client-media-upload-intent", {
-      body: { conversation_id: ids.conversation, content_type: "image/png" },
+      body: {
+        conversation_id: ids.conversation,
+        content_type: "image/png",
+        accepted_price_credits: 10,
+      },
     });
     expect(intent.error).toBeNull();
     const uploadId = String((intent.data as { upload_id: string }).upload_id);
@@ -1723,7 +1743,7 @@ DELETE FROM private.gift_reward_events WHERE purchase_id IN (
 
     const idempotencyKey = "00000000-0000-4000-8000-000000061199";
     const finalized = await owner.functions.invoke("client-media-finalize", {
-      body: { upload_id: uploadId, idempotency_key: idempotencyKey },
+      body: { upload_id: uploadId, idempotency_key: idempotencyKey, accepted_price_credits: 10 },
     });
     expect(finalized.error).toBeNull();
     const first = finalized.data as {
@@ -1833,7 +1853,11 @@ DELETE FROM private.gift_reward_events WHERE purchase_id IN (
 
     expect(clientId).toMatch(wp06bUuid);
     const intent = await otherClient.functions.invoke("client-media-upload-intent", {
-      body: { conversation_id: ids.otherClientConversation, content_type: "image/png" },
+      body: {
+        conversation_id: ids.otherClientConversation,
+        content_type: "image/png",
+        accepted_price_credits: 10,
+      },
     });
     expect(intent.error).toBeNull();
     const uploadId = String((intent.data as { upload_id: string }).upload_id);
@@ -1862,6 +1886,7 @@ DELETE FROM private.gift_reward_events WHERE purchase_id IN (
       body: {
         upload_id: uploadId,
         idempotency_key: "00000000-0000-4000-8000-000000061198",
+        accepted_price_credits: 10,
       },
     });
     expect(finalized.error).not.toBeNull();
@@ -1951,6 +1976,7 @@ DELETE FROM private.gift_reward_events WHERE purchase_id IN (
     const purchased = await owner.rpc("purchase_attachment_gift", {
       _attachment_id: ids.paidAttachment,
       _gift_id: ids.giftSticker,
+      _accepted_price_credits: 7,
       _idempotency_key: giftPurchaseKey,
     });
     expect(purchased.error).toBeNull();
@@ -1985,6 +2011,7 @@ DELETE FROM private.gift_reward_events WHERE purchase_id IN (
     const purchaseReplay = await owner.rpc("purchase_attachment_gift", {
       _attachment_id: ids.paidAttachment,
       _gift_id: ids.giftSticker,
+      _accepted_price_credits: 7,
       _idempotency_key: giftPurchaseKey,
     });
     expect(purchaseReplay.error).toBeNull();

@@ -110,6 +110,7 @@ describe("client media upload", () => {
     expect(io.invoke).toHaveBeenNthCalledWith(2, "client-media-finalize", {
       body: {
         upload_id: intent.upload_id,
+        accepted_price_credits: 10,
         idempotency_key: "00000000-0000-4000-8000-000000000002",
       },
     });
@@ -150,7 +151,11 @@ describe("client media upload", () => {
 
     expect(io.invoke).toHaveBeenCalledTimes(1);
     expect(io.invoke).toHaveBeenCalledWith("client-media-upload-intent", {
-      body: { conversation_id: "conversation-1", content_type: "image/png" },
+      body: {
+        conversation_id: "conversation-1",
+        content_type: "image/png",
+        accepted_price_credits: 10,
+      },
     });
 
     await act(async () => {
@@ -186,12 +191,14 @@ describe("client media upload", () => {
       {
         body: {
           upload_id: intent.upload_id,
+          accepted_price_credits: 10,
           idempotency_key: "00000000-0000-4000-8000-000000000002",
         },
       },
       {
         body: {
           upload_id: intent.upload_id,
+          accepted_price_credits: 10,
           idempotency_key: "00000000-0000-4000-8000-000000000002",
         },
       },
@@ -237,6 +244,7 @@ describe("client media upload", () => {
       {
         body: {
           upload_id: intent.upload_id,
+          accepted_price_credits: 10,
           idempotency_key: "00000000-0000-4000-8000-000000000003",
         },
       },
@@ -259,6 +267,26 @@ describe("client media upload", () => {
     expect(io.invoke).toHaveBeenCalledTimes(1);
     expect(onSent).not.toHaveBeenCalled();
   });
+
+  it.each(["price_changed", "client_update_required", "planned_maintenance"])(
+    "does not re-send after %s during finalize",
+    async (code) => {
+      io.invoke.mockResolvedValueOnce({ data: intent, error: null }).mockResolvedValueOnce({
+        data: null,
+        error: new FunctionsHttpError(
+          Response.json({ code }, { status: code === "planned_maintenance" ? 503 : 409 }),
+        ),
+      });
+      const { onSent } = renderUpload();
+      await choose();
+      await screen.findByText(/יש לרענן/);
+      expect(
+        screen.queryByRole("button", { name: "ניסיון נוסף להשלמת שליחת התמונה" }),
+      ).not.toBeInTheDocument();
+      expect(io.invoke).toHaveBeenCalledTimes(2);
+      expect(onSent).not.toHaveBeenCalled();
+    },
+  );
 
   it("shows the server's insufficient-credit response instead of an ambiguous failure", async () => {
     io.invoke.mockImplementation(async (name) =>
