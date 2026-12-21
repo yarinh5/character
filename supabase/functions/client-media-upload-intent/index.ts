@@ -1,3 +1,4 @@
+import { WRITE_HEADERS } from "../_shared/write-contract.ts";
 import { clientMediaBrowserHeaders } from "../_shared/client-media-browser.ts";
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
@@ -51,7 +52,7 @@ Deno.serve(async (request) => {
   }
 
   const caller = createClient(supabaseUrl, publishableKey, {
-    global: { headers: { Authorization: authorization } },
+    global: { headers: { ...WRITE_HEADERS, Authorization: authorization } },
     auth: { persistSession: false, autoRefreshToken: false },
   });
   const { data: userData, error: userError } = await caller.auth.getUser();

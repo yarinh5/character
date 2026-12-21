@@ -1,3 +1,13 @@
+import { rejectStaleWrite } from "./write-contract.ts";
+
+export function browserWriteHeaders(...args: Parameters<typeof browserPostHeaders>) {
+  const headers = browserPostHeaders(...args);
+  if (headers instanceof Response) return headers;
+  // Leave missing credentials to the endpoint's existing unauthorized response.
+  if (!args[0].headers.has("Authorization")) return headers;
+  return rejectStaleWrite(args[0], headers) ?? headers;
+}
+
 export function browserPostHeaders(
   request: Request,
   configuredOrigins: string | undefined,

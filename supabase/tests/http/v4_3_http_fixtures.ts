@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { createClient, type SupabaseClient, type User } from "@supabase/supabase-js";
+import { WRITE_HEADERS } from "../../functions/_shared/write-contract";
 
 export type HttpClient = SupabaseClient;
 
@@ -56,6 +57,7 @@ export function verifiedLocalFixtureDbContainer(
 
 export function createAnonymousClient(): HttpClient {
   return createClient(localUrl, anonKey, {
+    global: { headers: WRITE_HEADERS },
     auth: { autoRefreshToken: false, persistSession: false, detectSessionInUrl: false },
   });
 }

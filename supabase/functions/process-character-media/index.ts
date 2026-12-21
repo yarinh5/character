@@ -1,4 +1,4 @@
-import { browserPostHeaders } from "../_shared/browser-post.ts";
+import { browserWriteHeaders } from "../_shared/browser-post.ts";
 import { copyEncodedWebp, encodeGiftPreview } from "./gift-preview.ts";
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
@@ -107,7 +107,7 @@ function parseMode(value: unknown): ProcessMode | null {
 }
 
 Deno.serve(async (request) => {
-  const headers = browserPostHeaders(
+  const headers = browserWriteHeaders(
     request,
     Deno.env.get("AUTH_REDIRECT_ALLOWED_ORIGINS"),
     "Authorization, Origin",

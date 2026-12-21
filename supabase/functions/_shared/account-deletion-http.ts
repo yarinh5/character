@@ -1,4 +1,4 @@
-import { browserPostHeaders } from "./browser-post.ts";
+import { browserWriteHeaders } from "./browser-post.ts";
 
 export type AccountDeletionJson = (status: number, body: Record<string, unknown>) => Response;
 
@@ -7,7 +7,7 @@ export function withAccountDeletionHttp(
   readAllowedOrigins: () => string | undefined,
 ) {
   return (request: Request) => {
-    const headers = browserPostHeaders(request, readAllowedOrigins());
+    const headers = browserWriteHeaders(request, readAllowedOrigins());
     if (headers instanceof Response) return headers;
     const json: AccountDeletionJson = (status, body) =>
       new Response(JSON.stringify(body), { status, headers });

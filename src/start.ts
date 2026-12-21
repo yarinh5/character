@@ -2,6 +2,19 @@ import { createStart, createMiddleware, createCsrfMiddleware } from "@tanstack/r
 
 import { renderErrorPage } from "./lib/error-page";
 import { attachSupabaseAuth } from "./integrations/supabase/auth-attacher";
+import { rejectStaleWrite, WRITE_HEADERS } from "../supabase/functions/_shared/write-contract";
+
+const clientContract = createMiddleware({ type: "function" }).client(({ next }) =>
+  next({ headers: WRITE_HEADERS }),
+);
+
+const checkContract = createMiddleware().server(({ request, handlerType, next }) => {
+  if (handlerType === "serverFn") {
+    const rejection = rejectStaleWrite(request);
+    if (rejection) return rejection;
+  }
+  return next();
+});
 
 const errorMiddleware = createMiddleware().server(async ({ next }) => {
   try {
@@ -23,6 +36,6 @@ const csrfMiddleware = createCsrfMiddleware({
 });
 
 export const startInstance = createStart(() => ({
-  requestMiddleware: [csrfMiddleware, errorMiddleware],
-  functionMiddleware: [attachSupabaseAuth],
+  requestMiddleware: [csrfMiddleware, checkContract, errorMiddleware],
+  functionMiddleware: [attachSupabaseAuth, clientContract],
 }));

@@ -1,6 +1,6 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
-import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import { requireSupabaseAuth } from "@/lib/contract-auth";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { beginAdminAudit } from "@/lib/audit.server";
 import { isAdminCreditAdjustmentReceipt } from "@/lib/admin-credit-adjustment";
