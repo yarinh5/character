@@ -192,6 +192,9 @@ CREATE TEMP TABLE wp01_handling_writer_inventory (
 
 INSERT INTO wp01_handling_writer_inventory (signature, classification, justification)
 VALUES
+  ('private.guard_planned_maintenance()', 'cutover_safe_non_handling', 'statement trigger only checks the maintenance flag and shared admission lock'),
+  ('public.send_client_message(uuid, text, uuid, integer)', 'delegated_writer', 'binds the displayed quote then delegates to the original idempotent text writer'),
+  ('public.purchase_attachment_gift(uuid, uuid, uuid, integer)', 'delegated_writer', 'binds the displayed quote then delegates to the original attachment gift writer'),
   ('private.assert_admin_media_owner(uuid)', 'relevant_guard', 'validates current documented takeover under the shared writer barrier'),
   ('private.conversation_media_catalog(uuid, boolean)', 'cutover_safe_non_handling', 'reads catalog and expires media reservations only; takeover check delegates to the barrier guard'),
   ('private.reserve_character_media_for_delivery(uuid, uuid, text, boolean)', 'cutover_safe_non_handling', 'records media reservations, never claims or modifies handling ownership'),

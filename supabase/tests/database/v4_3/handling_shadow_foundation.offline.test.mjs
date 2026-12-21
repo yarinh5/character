@@ -52,9 +52,33 @@ function definitionFromHeader(source, header) {
 for (const [name, previousFile] of writers) {
   test(name + " acquires the transaction barrier before business logic or row locks", () => {
     let effective;
+    let quoted;
     for (const file of files.filter((file) => file >= previousFile)) {
       const body = definition(readMigration(file), name);
+      if (
+        name === "public.purchase_attachment_gift" &&
+        body?.split(")")[0].includes("_accepted_price_credits integer")
+      ) {
+        quoted = body;
+        continue;
+      }
       if (body) effective = body;
+    }
+    if (name === "public.purchase_attachment_gift") {
+      assert.ok(quoted, "the price-bound overload must exist");
+      assert.match(quoted, /SECURITY INVOKER/);
+      assert.equal(
+        quoted.slice(quoted.indexOf("\nBEGIN\n")),
+        [
+          "",
+          "BEGIN",
+          "  PERFORM set_config('character.accepted_price', coalesce(_accepted_price_credits::text, 'missing'), true);",
+          "  RETURN public.purchase_attachment_gift(_attachment_id, _gift_id, _idempotency_key);",
+          "END;",
+          "$$;",
+        ].join("\n"),
+        "the overload can only bind the price and delegate to the protected writer",
+      );
     }
     assert.ok(effective, name);
     assert.match(

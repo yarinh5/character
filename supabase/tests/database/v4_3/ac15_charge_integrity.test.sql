@@ -1,7 +1,7 @@
 BEGIN;
 CREATE EXTENSION IF NOT EXISTS pgtap WITH SCHEMA extensions;
 SET LOCAL search_path = extensions, public, pg_catalog;
-SELECT plan(27);
+SELECT plan(38);
 
 CREATE FUNCTION pg_temp.cid(n integer) RETURNS uuid LANGUAGE sql IMMUTABLE AS $$
   SELECT ('ac151220-0000-4000-8000-' || lpad(n::text, 12, '0'))::uuid
@@ -29,12 +29,44 @@ ON CONFLICT (user_id) DO UPDATE SET balance = 50, lifetime_earned = 50, lifetime
 SET LOCAL ROLE authenticated;
 SET LOCAL "request.jwt.claim.role" = 'authenticated';
 SELECT set_config('request.jwt.claim.sub', pg_temp.cid(1)::text, true);
-SELECT is(public.send_client_message(pg_temp.cid(31), repeat('x', 2000), pg_temp.cid(41))->>'balance',
+SET LOCAL request.method = 'POST';
+SET LOCAL request.headers = '{"x-client-info":"character-web/m250"}';
+SELECT throws_ok($$SELECT public.send_client_message(pg_temp.cid(31),'old tab',pg_temp.cid(41),10)$$,
+  'PT409','client_update_required','Stale actor cannot write through a definer even before the pre-request hook reloads');
+SET LOCAL request.headers = '{"x-client-info":"character-web/m252"}';
+SELECT throws_ok($$SELECT public.send_client_message(pg_temp.cid(31),'test',pg_temp.cid(41))$$,
+  'PT409','price_changed','An unquoted HTTP call cannot spend');
+SELECT throws_ok($$SELECT public.send_client_message(pg_temp.cid(31),repeat('x',2000),pg_temp.cid(41),1)$$,
+  'PT409','price_changed','A stale price cannot purchase a text');
+SELECT throws_ok($$SELECT public.send_client_message(pg_temp.cid(32),U&'\+01F642',pg_temp.cid(42),NULL)$$,
+  'PT409','price_changed','Emoji sends require a price too');
+RESET ROLE;
+SELECT results_eq($$
+  SELECT balance, lifetime_spent, (SELECT count(*) FROM public.messages WHERE conversation_id IN (pg_temp.cid(31),pg_temp.cid(32))),
+    (SELECT count(*) FROM public.credit_transactions WHERE user_id=pg_temp.cid(1) AND type='message_spend'),
+    (SELECT count(*) FROM public.operator_score_events WHERE conversation_id IN (pg_temp.cid(31),pg_temp.cid(32)))
+  FROM public.credit_wallets WHERE user_id=pg_temp.cid(1)
+$$, $$VALUES (50,0,0::bigint,0::bigint,0::bigint)$$,'No partial message, points or money after rejection');
+SELECT private.set_planned_maintenance(true);
+SET LOCAL ROLE authenticated;
+SELECT throws_ok($$SELECT public.send_client_message(pg_temp.cid(31),'held',pg_temp.cid(41),10)$$,
+  'PT503','planned_maintenance','Already connected actor is blocked in the writer without the HTTP hook');
+RESET ROLE;
+SELECT private.set_planned_maintenance(false);
+SET LOCAL ROLE authenticated;
+SELECT is(public.send_client_message(pg_temp.cid(31), repeat('x', 2000), pg_temp.cid(41),10)->>'balance',
           '40', 'A full-length text costs ten');
-SELECT is(public.send_client_message(pg_temp.cid(32), U&'\+01F642\+01F642', pg_temp.cid(42))->>'balance',
+SELECT is(public.send_client_message(pg_temp.cid(31), repeat('x', 2000), pg_temp.cid(41),1)->>'balance',
+          '40', 'A committed text receipt is not repriced');
+SELECT is(public.send_client_message(pg_temp.cid(32), U&'\+01F642\+01F642', pg_temp.cid(42),10)->>'balance',
           '30', 'Multiple emoji in a separate conversation cost ten total');
+SELECT throws_ok($$SELECT public.create_client_media_upload_intent(pg_temp.cid(31),'image/webp')$$,
+  'PT409','price_changed','An intent without a price is blocked');
+SET LOCAL request.headers = '{"x-client-info":"character-web/m252","x-character-price":"10"}';
 SELECT set_config('ac15.upload', upload_id::text, true)
 FROM public.create_client_media_upload_intent(pg_temp.cid(31), 'image/webp');
+SET LOCAL request.method = '';
+SET LOCAL request.headers = '{}';
 
 SELECT throws_ok($$SELECT public.admin_reassign_conversation_once(pg_temp.cid(31), pg_temp.cid(13),
   'Move to B', pg_temp.cid(52))$$, 'P0001', 'admin_required', 'A client cannot initiate a transfer');
@@ -94,6 +126,11 @@ SET LOCAL ROLE service_role;
 SET LOCAL "request.jwt.claim.role" = 'service_role';
 SELECT set_config('ac15.b_headers', current_setting('request.headers'), true) IS NOT NULL;
 SET LOCAL request.headers = '{}';
+SET LOCAL request.method = 'POST';
+SET LOCAL request.headers = '{"x-client-info":"character-web/m252","x-character-price":"1"}';
+SELECT throws_ok($$SELECT public.claim_client_media_finalize_for_server(pg_temp.cid(1),current_setting('ac15.upload')::uuid)$$,
+  'PT409','price_changed','An upload cannot switch prices at claim');
+SET LOCAL request.headers = '{"x-client-info":"character-web/m252","x-character-price":"10"}';
 SELECT set_config('ac15.claim', claim_token::text, true) FROM public.claim_client_media_finalize_for_server(
   pg_temp.cid(1), current_setting('ac15.upload')::uuid);
 SELECT throws_ok($$SELECT public.finalize_client_media_upload_for_server(pg_temp.cid(1),
@@ -110,9 +147,17 @@ $$, $$VALUES (30,20,NULL::uuid,NULL::uuid,2::bigint,1::bigint)$$,
   'Blocked finalize leaves no new message, upload receipt or debit');
 UPDATE public.profiles SET status = 'active' WHERE user_id = pg_temp.cid(1);
 SET LOCAL ROLE service_role;
+SET LOCAL request.headers = '{"x-client-info":"character-web/m252","x-character-price":"1"}';
+SELECT throws_ok($$SELECT public.finalize_client_media_upload_for_server(pg_temp.cid(1), current_setting('ac15.upload')::uuid,
+  'image-1', 'image/webp', 1024, current_setting('ac15.claim')::uuid)$$,'PT409','price_changed','Final debit rechecks the upload quote');
+SET LOCAL request.headers = '{"x-client-info":"character-web/m252","x-character-price":"10"}';
 SELECT is(public.finalize_client_media_upload_for_server(pg_temp.cid(1), current_setting('ac15.upload')::uuid,
   'image-1', 'image/webp', 1024, current_setting('ac15.claim')::uuid)->>'balance', '20',
   'Restoring access permits one photo debit');
+SET LOCAL request.headers = '{}';
+SELECT is(public.finalize_client_media_upload_for_server(pg_temp.cid(1), current_setting('ac15.upload')::uuid,
+  'image-1', 'image/webp', 1024)->>'balance', '20','An existing image receipt survives a quote change');
+SET LOCAL request.method = '';
 RESET ROLE;
 UPDATE public.profiles SET status = 'blocked' WHERE user_id = pg_temp.cid(1);
 SET LOCAL ROLE service_role;
