@@ -1,5 +1,9 @@
 # WP12 acceptance status (2026-11-26)
 
+**M252 follow-up:** The [local delivery probe](m252-existing-project-cutover.md)
+checked scoped signals and authorized reads across fresh connections. This is
+not a new load run and does not change any capacity verdict below.
+
 ## Admin dashboard refresh on M252 (2026-12-21)
 
 [Local browser evidence](character-acceptance-15-2026-12-17.md), application `616586c`. The four-table subscription described in the December 8 entry was rejected by Realtime after joining because M252 does not publish the two financial tables. The dashboard now listens only to conversations and messages. The 250 ms coalescer is unchanged. Four actual changes produced one stats and one analytics refresh; the admin's displayed spend rose by 20 in 735 ms from purchase click, without a reload. A separate adjustment with no conversation events updated only analytics at the next 30-second foreground interval (3.368 seconds after that adjustment). The interval is not a delivery guarantee.
