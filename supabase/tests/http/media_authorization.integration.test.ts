@@ -224,6 +224,7 @@ COMMIT;
 
 suite("V4-3-D2 local media, Storage and signed URL authorization", () => {
   let service: HttpClient;
+  let existingGlobalIds: string[];
   const users: Array<{ id: string; email: string }> = [];
   const tracked = {
     storageObjects: [] as string[],
@@ -328,6 +329,14 @@ suite("V4-3-D2 local media, Storage and signed URL authorization", () => {
 
   beforeAll(async () => {
     service = createServiceClient();
+    // A new client also sees pre-existing global assets, never other characters' private media.
+    const globals = await service
+      .from("character_media_assets")
+      .select("id", { count: "exact" })
+      .eq("is_global", true);
+    if (globals.error) throw globals.error;
+    expect(globals.data).toHaveLength(globals.count!);
+    existingGlobalIds = globals.data.map((asset) => asset.id);
     const { data: existingObjects, error: existingObjectError } = await service.storage
       .from(bucket)
       .list(folder, { search: objectName });
@@ -1300,7 +1309,15 @@ DELETE FROM private.gift_reward_events WHERE purchase_id IN (
       _conversation_id: ids.conversation,
     });
     expect(catalog.error).toBeNull();
-    expect(catalog.data).toHaveLength(4);
+    expect(catalog.data?.map((asset) => asset.id).sort()).toEqual(
+      [
+        ...existingGlobalIds,
+        ids.permanentAsset,
+        ids.ownerSendAsset,
+        ids.otherSendAsset,
+        ids.raceAsset,
+      ].sort(),
+    );
     const permanent = catalog.data?.find((asset) => asset.id === ids.permanentAsset);
     expect(permanent).toMatchObject({ is_reservable: true, is_reserved_by_me: false });
     for (const row of catalog.data ?? []) {
