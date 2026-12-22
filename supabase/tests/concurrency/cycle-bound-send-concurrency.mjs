@@ -234,13 +234,69 @@ async function scenario(observer, label, reverse) {
     assert.equal(loser.sqlstate, "P0001");
     assert.equal(loser.message, "handling_cycle_token_invalid");
     await b.ok("ROLLBACK;");
+    if (reverse) {
+      // After a transfer the old lock is released, not deleted. Updating
+      // the holder checks the operator FK before the analytics trigger.
+      await observer.ok(`INSERT INTO public.conversation_locks
+        (conversation_id, locked_by_operator_id, locked_by_user_id, locked_at, expires_at, released_at)
+        VALUES (${quote(ids.conversation)}, ${quote(ids.operatorA)}, ${quote(ids.userA)},
+                now() - interval '1 minute', now() + interval '9 minutes', now());`);
+    }
     await firstWorker.begin(a);
+    // The same work window can open the chat while a follow-up holds its
+    // parent row. A lock upsert here would invert the send path's lock order.
+    await firstWorker.begin(b);
+    await a.ok(
+      `RESET ROLE; SELECT id FROM public.conversations WHERE id=${quote(ids.conversation)} FOR UPDATE; SET LOCAL ROLE authenticated;`,
+    );
+    pendingB = b.query(`SELECT public.acquire_conversation_lock(${quote(ids.conversation)});`);
+    pendingB.catch(() => {});
+    await waitForLock(observer, b.pid, a.pid, `${label}_open`);
+    assert.equal(
+      await observer.json(
+        `SELECT to_json(EXISTS (SELECT 1 FROM pg_locks WHERE pid=${b.pid} AND relation='public.conversation_locks'::regclass AND mode='RowExclusiveLock' AND granted));`,
+      ),
+      false,
+      "opening waits for the conversation before writing a lock",
+    );
     const retry = await a.json(
       `SELECT public.send_operator_message(${quote(ids.conversation)},${quote(`${run}_${label}_follow_up`)},${quote(winnerCycleId)}::uuid);`,
     );
     assert.ok(retry.message?.id, "winner can follow up with exact token");
     assert.equal(retry.cycle_id, winnerCycleId);
     await a.ok("COMMIT;");
+    const opened = await pendingB;
+    assert.equal(opened.failed, "false", opened.sqlstate);
+    assert.equal(JSON.parse(opened.lines.at(-1)).acquired, true);
+    await b.ok("COMMIT;");
+
+    // A release (or timeout) records analytics referencing the parent chat.
+    // It must not hold the child row when a concurrent reopen owns the parent.
+    if (reverse) {
+      await observer.ok(`UPDATE public.conversation_locks
+        SET locked_at=now()-interval '11 minutes', expires_at=now()-interval '1 minute'
+        WHERE conversation_id=${quote(ids.conversation)};`);
+    }
+    await firstWorker.begin(a);
+    await firstWorker.begin(b);
+    await a.ok(
+      `RESET ROLE; SELECT id FROM public.conversations WHERE id=${quote(ids.conversation)} FOR UPDATE; SET LOCAL ROLE authenticated;`,
+    );
+    const release = reverse ? "expire_conversation_lock" : "release_conversation_lock";
+    pendingB = b.query(`SELECT public.${release}(${quote(ids.conversation)});`);
+    pendingB.catch(() => {});
+    await waitForLock(observer, b.pid, a.pid, release);
+    const reopen = await a.json(
+      `SELECT public.acquire_conversation_lock(${quote(ids.conversation)});`,
+    );
+    assert.equal(reopen.acquired, true);
+    await a.ok("COMMIT;");
+    const released = await pendingB;
+    assert.equal(released.failed, "false", `${release}: ${released.sqlstate}`);
+    if (reverse) assert.equal(released.lines.at(-1), "f", "a renewed lock must not time out");
+    else assert.equal(JSON.parse(released.lines.at(-1)).released, true);
+    await b.ok("ROLLBACK;");
+    console.log(`${label}: reopen and ${release} serialized on the parent.`);
     const state = await observer.json(
       `SELECT json_build_object('active_cycles',(SELECT count(*) FROM public.conversation_handling_cycles WHERE conversation_id=${quote(ids.conversation)} AND ended_at IS NULL),'cycle_owner',(SELECT operator_id FROM public.conversation_handling_cycles WHERE id=${quote(winnerCycleId)}::uuid),'responsible',(SELECT responsible_operator_id FROM public.conversation_work_items WHERE id=${quote(ids.item)}::uuid),'assigned',(SELECT assigned_operator_id FROM public.conversations WHERE id=${quote(ids.conversation)}::uuid),'operator_messages',(SELECT count(*) FROM public.messages WHERE conversation_id=${quote(ids.conversation)} AND sender_type='operator'),'evidence',(SELECT count(*) FROM private.handling_send_authority_evidence WHERE conversation_id=${quote(ids.conversation)}),'effects',(SELECT json_agg(handling_effect ORDER BY handling_sequence) FROM public.messages WHERE conversation_id=${quote(ids.conversation)}));`,
     );
