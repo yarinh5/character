@@ -1,5 +1,10 @@
 # AC01-AC34 acceptance ledger
 
+**M252 review supplement:** Local browser coverage now includes paid gifts,
+locked media, replay, reward distribution, staff alerts and viewing expiry.
+The [rehearsal notes](m252-existing-project-cutover.md) separate that evidence
+from hosted migration and launch acceptance. Earlier results remain historical.
+
 ### M252 | restart, paid viewing and live admin totals, 2026-12-21
 
 [Results and remaining limits](character-acceptance-15-2026-12-17.md). Application revision `616586c` updates only the admin dashboard and its regression tests. The verified eight-service target resumed with the same 252 migration IDs and synthetic balances. Two client tabs resumed a single paid photo after network loss and reload without renewing the original viewing deadline. A separate insufficient-balance attempt produced no debit or unlock. Final balances 60 and 50 matched the 20 ledger entries; five photo purchases matched five individual gift messages and debits. Eight reward allocations had distinct event/operator pairs.

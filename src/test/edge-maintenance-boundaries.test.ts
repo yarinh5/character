@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { browserPostHeaders } from "../../supabase/functions/_shared/browser-post";
+import {
+  browserPostHeaders,
+  browserWriteHeaders,
+} from "../../supabase/functions/_shared/browser-post";
 import { clientMediaBrowserHeaders } from "../../supabase/functions/_shared/client-media-browser";
 import { hasWorkerBearer } from "../../supabase/functions/_shared/worker-auth";
 import { recoveryReleaseArguments } from "../../supabase/functions/process-restore-recovery/validation";
@@ -34,6 +37,11 @@ describe("browser media origins", () => {
     ["null", "null"],
     ["", ""],
     [approved, "*"],
+    ["*", "*"],
+    ["not-a-url", "not-a-url"],
+    ["file://", "file://"],
+    [`${approved}/`, `${approved}/`],
+    ["https://*.example.test", "https://*.example.test"],
   ])("denies preflight and POST for a disallowed browser origin", (origin, list) => {
     for (const method of ["OPTIONS", "POST"]) {
       const denied = check(origin, method, list);
@@ -51,6 +59,48 @@ describe("browser media origins", () => {
   });
 });
 
+describe("M252 browser write contract", () => {
+  const origin = "https://app.example.test";
+  const url = "https://edge.example.test/functions/v1/client-media-upload-intent";
+
+  it("permits the SDK preflight without accepting a price from a browser header", () => {
+    const required = ["apikey", "authorization", "content-type", "x-client-info"];
+    const response = browserWriteHeaders(
+      new Request(url, {
+        method: "OPTIONS",
+        headers: {
+          Origin: origin,
+          "Access-Control-Request-Method": "POST",
+          "Access-Control-Request-Headers": required.join(","),
+        },
+      }),
+      origin,
+    ) as Response;
+    expect(response.status).toBe(204);
+    expect(response.headers.get("Access-Control-Allow-Headers")?.split(/,\s*/).sort()).toEqual(
+      required,
+    );
+  });
+
+  it("keeps allowed stale POST errors readable and refuses unlisted origins first", () => {
+    const post = (version: string, from = origin) =>
+      browserWriteHeaders(
+        new Request(url, {
+          method: "POST",
+          headers: { Origin: from, Authorization: "Bearer synthetic", "X-Client-Info": version },
+        }),
+        origin,
+      );
+    expect(post("character-web/m252")).toBeInstanceOf(Headers);
+    const stale = post("character-web/m250") as Response;
+    expect(stale.status).toBe(409);
+    expect(stale.headers.get("Access-Control-Allow-Origin")).toBe(origin);
+    const denied = post("character-web/m252", "http://127.0.0.1:5173") as Response;
+    expect(denied.status).toBe(403);
+    expect(denied.headers.has("Access-Control-Allow-Origin")).toBe(false);
+  });
+});
+
 describe("client image upload origins", () => {
   const loopback = "http://127.0.0.1:5173";
   const configured = "https://app.example.test";
@@ -64,8 +114,8 @@ describe("client image upload origins", () => {
     );
   }
 
-  it.each([loopback, configured])("allows the exact local or configured origin: %s", (origin) => {
-    const result = check(origin, origin === configured ? configured : undefined) as Response;
+  it.each([loopback, configured])("allows each explicitly configured origin: %s", (origin) => {
+    const result = check(origin, `${configured}, ${loopback}`) as Response;
     expect(result.status).toBe(204);
     expect(result.headers.get("Access-Control-Allow-Origin")).toBe(origin);
   });
@@ -79,7 +129,19 @@ describe("client image upload origins", () => {
     },
   );
 
-  it("does not add the local exception to any other function", () => {
+  it.each([undefined, "", "*", configured])("does not add loopback to %s", (origins) => {
+    for (const method of ["OPTIONS", "POST"]) {
+      const request = new Request("https://edge.example.test/functions/v1/client-media-finalize", {
+        method,
+        headers: { Origin: loopback, Authorization: "Bearer synthetic" },
+      });
+      const result = clientMediaBrowserHeaders(request, origins) as Response;
+      expect(result.status).toBe(403);
+      expect(result.headers.has("Access-Control-Allow-Origin")).toBe(false);
+    }
+  });
+
+  it("denies unlisted local origins for other functions too", () => {
     const request = new Request("https://edge.example.test", {
       method: "OPTIONS",
       headers: { Origin: loopback },

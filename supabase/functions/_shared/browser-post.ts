@@ -1,5 +1,15 @@
 import { rejectStaleWrite } from "./write-contract.ts";
 
+function isWebOrigin(value: string) {
+  if (value.includes("*")) return false;
+  try {
+    const url = new URL(value);
+    return (url.protocol === "https:" || url.protocol === "http:") && url.origin === value;
+  } catch {
+    return false;
+  }
+}
+
 export function browserWriteHeaders(...args: Parameters<typeof browserPostHeaders>) {
   const headers = browserPostHeaders(...args);
   if (headers instanceof Response) return headers;
@@ -17,8 +27,7 @@ export function browserPostHeaders(
   const origin = request.headers.get("Origin");
   const allowed =
     origin !== null &&
-    origin !== "null" &&
-    origin !== "" &&
+    isWebOrigin(origin) &&
     configuredOrigins?.split(",").some((value) => value.trim() === origin);
   const headers = new Headers({ "Cache-Control": "private, no-store", Vary: vary });
   if (allowed) {
