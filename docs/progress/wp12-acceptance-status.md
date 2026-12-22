@@ -1,5 +1,33 @@
 # WP12 acceptance status (2026-11-26)
 
+## M252 | controlled delivery check, not a load result (2026-12-22)
+
+The [observer](../../scripts/m252-rehearsal/delivery-probe.mjs) requires a separate verified user session for delivery, a live change feed on the staff side, the expected message ID and an authorized refetch. The private bell signal is an invalidation, not the ID of the notification. The final local control observed both directions and an eligible notification (3/3); two wrong-account joins were rejected. A second response after 85 seconds did not create a duplicate within the 120-second notification window. Staff delivery used an admin who took over; this does not establish delivery to a population of operators or UI latency. No WP12 capacity gate changed. [Full rehearsal evidence and pre-open WebSocket sequence](m252-existing-project-cutover.md). Hosted partition, delivery and commercial capacity remain unverified.
+
+## M252 | current-partition stop condition (2026-12-22 10:04 UTC)
+
+The [read-only preflight](../../scripts/m252-writer-observation.sql) now records live and default partitions and two-hour media activity. At 10:03 UTC there were zero observed Realtime subscriptions, zero current/default message partitions and no recent media movement in the queried tables. Do not infer service failure or delivery from the idle state. A managed WebSocket connection may initialize partitions; wait for a controlled window before doing so. No HTTP send, write, load test or service change was performed.
+
+## M252 | cutover checkpoint (2026-12-22 09:37 UTC)
+
+[Cutover evidence](m252-existing-project-cutover.md). Exact assignment set and visibility verified for both offline upgrade paths; additional reads approved. No hosted load or delivery test. At the last read, the hosted eleven-table publication and seven message partitions still had no current or default partition (exclusive upper bound 2026-12-21 00:00 UTC). Hosted realtime.send catches insert errors and can return a warning. Prior isolated notification checks needed a current partition. Verify the managed service and a current partition before applying; require private recipient delivery, reconnect and revocation checks before reopening. This is not evidence of permanent failure or a change to historical WP12 throughput.
+
+## Hosted M223 preview and offline M252 rehearsal (2026-12-22 09:09 UTC)
+
+[Current evidence](m252-existing-project-cutover.md): the approved live read-only preview included M247–M250. The isolated restored target preserved eleven published tables and acquired two Realtime policies. A valid staff work window was required for the operator RLS checks; previously unavailable conversations became readable after assignment backfill. These reads were subsequently approved. No hosted traffic test or Realtime server operated against the restored data. Partition readiness, recipient delivery, reconnect, loss of access on reassignment and capacity require their own approved checks. No change to historical load results.
+
+## M252 history planning (2026-12-22 UTC)
+
+[Hosted read and offline CLI comparison](m252-existing-project-cutover.md). The same 29 migrations remain pending, including M247-M250. The latest idle Realtime observation still shows no subscriber and an exclusive upper partition bound of 2026-12-21 00:00 UTC. A migration dry-run is not delivery evidence. No hosted WebSocket, load, migration, deployment or capacity test was started; the approved cutover still requires a live recipient and permission check.
+
+## M223 to M252 retention rehearsal (2026-12-21 UTC)
+
+[In-place upgrade only](m252-existing-project-cutover.md). Reset and deletion are not authorized. On an offline populated PostgreSQL target upgraded through all 29 files, notification pgTAP went from 13/18 without the current UTC partition to 18/18 with the partition. No Realtime server was running in that database-only test. On the idle hosted instance the observed last partition ended at 2026-12-21 00:00 UTC, exclusive. Check [WebSocket initialization](https://supabase.com/docs/guides/realtime/broadcast), current partition, authorized receipt, revocation and reconnect during an approved cutover. No missing live messages were established here. No new WP12 load, delivery timings, capacity acceptance or cloud writes.
+
+## Existing Character project, M252 (2026-12-21)
+
+[Hosted preflight, no cutover](m252-existing-project-cutover.md). The selected project is on Free. The [published Realtime connection limit](https://supabase.com/docs/guides/realtime/limits) of 200 is below 330 simultaneous sockets for 300 clients and 30 operators even before admin connections. No hosted load, tier change, public release or new capacity claim. The earlier clean-stack check verified target identity, migration IDs and the API contract only. Keep the previous performance results with their original scopes.
+
 ## Admin dashboard refresh on M252 (2026-12-21)
 
 [Local browser evidence](character-acceptance-15-2026-12-17.md), application `616586c`. The four-table subscription described in the December 8 entry was rejected by Realtime after joining because M252 does not publish the two financial tables. The dashboard now listens only to conversations and messages. The 250 ms coalescer is unchanged. Four actual changes produced one stats and one analytics refresh; the admin's displayed spend rose by 20 in 735 ms from purchase click, without a reload. A separate adjustment with no conversation events updated only analytics at the next 30-second foreground interval (3.368 seconds after that adjustment). The interval is not a delivery guarantee.
